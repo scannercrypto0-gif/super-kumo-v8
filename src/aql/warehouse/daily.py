@@ -35,7 +35,8 @@ def import_retained(warehouse, directory, *, observed_ms, archive_limit=10000):
 
 
 def import_one_retained(warehouse, archive, *, source_day_ms, expected_zip_sha256,
-                        expected_checksum_sha256, observed_ms, report_root=None):
+                        expected_checksum_sha256, observed_ms, report_root=None,
+                        completion_observer=None):
     """Admit exactly one pinned retained archive after UTC-day and byte preflight."""
     need(type(source_day_ms) is int and source_day_ms > 0 and source_day_ms % 86_400_000 == 0,
          'DAILY_SOURCE_DAY_INVALID')
@@ -66,7 +67,15 @@ def import_one_retained(warehouse, archive, *, source_day_ms, expected_zip_sha25
     # Parse the exact captured bytes before opening the writer or mutating storage.
     parse_archive(raw, checksum, key, observed_ms)
     with warehouse.writer():
+        # The optional status observer is for a new admission, never replay.
+        need(completion_observer is None or
+             (callable(completion_observer) and report_root is not None),
+             'DAILY_STATUS_OBSERVER_SCOPE')
+        if completion_observer is not None:
+            need(not warehouse.path(f'catalog/{expected_zip_sha256}.json').exists(),
+                 'DAILY_STATUS_REIMPORT_DENIED_USE_REVALIDATION')
         imported = warehouse.import_archive(raw, checksum, key, observed_ms=observed_ms)
+        import_returned_ms = time.time_ns() // 1_000_000 if completion_observer else None
         report = warehouse.report()
         report.update(status='DAILY_RETAINED_IMPORT_FINISHED', this_run=[imported],
                       source_network_calls=0, scheduler_changes=0)
@@ -122,6 +131,10 @@ def import_one_retained(warehouse, archive, *, source_day_ms, expected_zip_sha25
             registry_watermark=registry.get('event_watermark'),
             source_day_ms=source_day_ms,
             task_state=None, reuse_committed_daily=True)  # No retimestamping on replay.
+        if completion_observer is not None:
+            # Only newly sampled execution timing; no original receipt changes.
+            completion_observer(report, dict(import_started_ms=observed_ms,
+                                            import_returned_ms=import_returned_ms))
     return report
 
 

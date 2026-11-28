@@ -452,7 +452,8 @@ def _daily(item, registry_item, now, *, source_item=None, expected=None, previou
         doc = item.get("doc") or {}
         last = doc.get("last_success") or {}
         worker_pin = last.get("daily_worker_receipt_sha256")
-        linked = (result["status"] not in {"FAILED", "HELD", "STALE"}
+        linked = (proof.get("evidence_kind") != "COMMITTED_EVIDENCE_REVALIDATION"
+                  and result["status"] not in {"FAILED", "HELD", "STALE"}
                   and doc.get("schema") == "aql.recurring-runtime.health.v1"
                   and doc.get("runtime_state") == "PIN_VERIFIED"
                   and doc.get("task_state") in {"Ready", "Running", "Completed"}
