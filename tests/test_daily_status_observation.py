@@ -106,6 +106,12 @@ def test_revalidate_exact_existing_proofs_without_import_or_source_write(evidenc
     assert snapshot['lanes']['daily']['status'] == 'UNKNOWN'
     assert snapshot['lanes']['daily']['reported']['source_link_verified'] is True
     assert snapshot['lanes']['daily']['reported']['producer_source']['worker_health'] == 'UNKNOWN'
+    from atlas_mcp_pilot import SnapshotReader
+    public=SnapshotReader.project_early(snapshot,'f'*64)['lanes']['daily']['last_validated_committed_progress']['producer_source']
+    assert public['evidence_kind']=='COMMITTED_EVIDENCE_REVALIDATION'
+    assert public['source_observation_ms']==START+DAY
+    assert public['observation_ms']>public['source_observation_ms']
+    assert public['current_registry_state']=='NOT_ATTESTED'
     assert all(p.read_bytes() == raw for p, raw in originals.items())
 
 

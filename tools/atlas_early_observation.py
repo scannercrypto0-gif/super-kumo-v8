@@ -32,6 +32,8 @@ MAX_PREVIOUS_AGE_MS = 1_800_000
 MAX_SNAPSHOT_AGE_MS = 300_000
 MAX_EXPECTED_WAIT_MS = 86_400_000
 MAX_REPORTED_RANGES = 32
+MAX_HISTORY_TERMINAL_BYTES = 512 * 1024
+MAX_TERMINAL_REPORTED_RANGES = 64
 
 
 def require(ok, code):
@@ -58,7 +60,8 @@ DAILY_FRESHNESS_STATES = {"LATEST_DUE_DAY_RECEIVED", "STALE", "UNKNOWN",
                           "WAITING_FOR_DUE_DAY", "NOT_MEASURED", "NO_CURRENT_ENTRY"}
 HISTORY_REPORT_STATES = {"CONTINUING", "COMPLETE", "COMPLETE_WITH_GAPS",
                          "FULL_HISTORY_BLOCKED_EXACT_SOURCE", "WAIT_FOR_SOURCE",
-                         "SOURCE_WAIT", "UNKNOWN", "FAILED", "RUNNING", "READY"}
+                         "SOURCE_WAIT", "UNKNOWN", "FAILED", "RUNNING", "READY",
+                         "PUBLISHED_SOURCE_SCAN_FINISHED_WITH_QUARANTINED_PARTITIONS"}
 LIVE_REPORT_STATES = {"HELD", "HOLD", "FAILED", "WS_OPERATOR_BLOCKED",
                       "AWAITING_EXISTING_SCHEDULE", "OBSERVING_CONTINUOUS_ACCEPTANCE",
                       "OBSERVING", "HEALTHY", "STALE", "UNKNOWN"}
@@ -113,10 +116,10 @@ def _load(path, max_bytes=MAX_FILE_BYTES):
     return {"doc": doc, "pin": pin, "bytes": size, "reason": None, "attempted": True}
 
 
-def _safe_ranges(value, code):
+def _safe_ranges(value, code, *, limit=MAX_REPORTED_RANGES):
     if value is None:
         return []
-    require(type(value) is list and len(value) <= MAX_REPORTED_RANGES, code)
+    require(type(value) is list and len(value) <= limit, code)
     result = []
     for pair in value:
         require(type(pair) is list and len(pair) == 2
@@ -158,7 +161,7 @@ def _prior(snapshot, lane):
     return value if type(value) is dict else None
 
 
-def _history(item, registry_item, previous, now, clock_ok, expected=None):
+def _history(item, registry_item, previous, now, clock_ok, expected=None, *, range_limit=MAX_REPORTED_RANGES):
     doc = item["doc"]
     if doc is None:
         return _unknown("history", item["reason"], item)
@@ -186,14 +189,14 @@ def _history(item, registry_item, previous, now, clock_ok, expected=None):
                          if type(doc.get(k)) is int), None)
         state, reason, age = _age_state(observed, now)
         cursor = dict(view.get("counters", {}))
-        history_ranges = _safe_ranges(doc.get("unresolved_gap_ranges"), "HISTORY_RANGES_INVALID")
+        history_ranges = _safe_ranges(doc.get("unresolved_gap_ranges"), "HISTORY_RANGES_INVALID", limit=range_limit)
         registry = registry_item["doc"]
         reg_view = None
         if registry is not None:
             reg_view = watchdog.registry_view(registry)
-            registry_gaps = _safe_ranges(registry.get("internal_gaps"), "REGISTRY_RANGES_INVALID")
+            registry_gaps = _safe_ranges(registry.get("internal_gaps"), "REGISTRY_RANGES_INVALID", limit=range_limit)
             registry_unavailable = _safe_ranges(registry.get("archive_unavailable_boundaries"),
-                                                "REGISTRY_RANGES_INVALID")
+                                                "REGISTRY_RANGES_INVALID", limit=range_limit)
             reg_age = registry.get("as_of_ms")
             rstate, _, _ = _age_state(reg_age, now)
             if rstate is not None:
@@ -615,11 +618,24 @@ def _overall(lanes):
 
 
 def build(paths, *, now_ms, monotonic_ns, boot_id, clock_uncertainty_ms,
-          previous=None, started_ns=None, cpu_started_ns=None, producer_pins=None):
+          previous=None, started_ns=None, cpu_started_ns=None, producer_pins=None,
+          history_terminal_sha256=None):
     started_ns = started_ns if started_ns is not None else time.perf_counter_ns()
     cpu_started_ns = cpu_started_ns if cpu_started_ns is not None else time.process_time_ns()
-    loaded = {name: _load(paths.get(name), MAX_PRODUCER_REPORT_BYTES if name == "daily_source" else MAX_FILE_BYTES)
+    terminal = history_terminal_sha256 is not None
+    require(not terminal or (type(history_terminal_sha256) is str
+            and watchdog.HEX64.fullmatch(history_terminal_sha256)), 'HISTORY_TERMINAL_PIN_REQUIRED')
+    loaded = {name: _load(paths.get(name), MAX_HISTORY_TERMINAL_BYTES if name == 'history' and terminal
+                        else MAX_PRODUCER_REPORT_BYTES if name == "daily_source" else MAX_FILE_BYTES)
               for name in ("history", "registry", "daily", "daily_source", "live")}
+    if terminal:
+        item = loaded['history']
+        require(item['pin'] == history_terminal_sha256 and item['doc'] is not None,
+                'HISTORY_TERMINAL_PIN_MISMATCH')
+        require(item['doc'].get('schema') == 'aql.warehouse.full-history-continuation.v1'
+                and item['doc'].get('source_class') == 'RETROSPECTIVE_NON_PIT'
+                and item['doc'].get('full_history_verified') is False
+                and item['doc'].get('trading_authority') == 'NONE', 'HISTORY_TERMINAL_SCOPE')
     prev_item = _load(paths.get("previous")) if paths.get("previous") is not None else None
     total = sum(item["bytes"] for item in loaded.values())
     if prev_item:
@@ -648,7 +664,8 @@ def build(paths, *, now_ms, monotonic_ns, boot_id, clock_uncertainty_ms,
     clock_ok = type(clock_uncertainty_ms) is int and 0 <= clock_uncertainty_ms <= 5_000
     lanes = {
         "history": _history(loaded["history"], loaded["registry"], previous, now_ms, clock_ok,
-                             expected=(producer_pins or {}).get("history")),
+                             expected=(producer_pins or {}).get("history"),
+                             range_limit=MAX_TERMINAL_REPORTED_RANGES if terminal else MAX_REPORTED_RANGES),
         "daily": _daily(loaded["daily"], loaded["registry"], now_ms,
                          source_item=loaded["daily_source"], previous=previous,
                          expected=(producer_pins or {}).get("daily")),
@@ -673,6 +690,8 @@ def build(paths, *, now_ms, monotonic_ns, boot_id, clock_uncertainty_ms,
                           "reason": item["reason"]}
                    for name, item in loaded.items()},
         "limits": {"max_explicit_files": MAX_FILES, "max_file_bytes": MAX_FILE_BYTES,
+                   "history_terminal_max_bytes": MAX_HISTORY_TERMINAL_BYTES if terminal else None,
+                   "history_range_limit": MAX_TERMINAL_REPORTED_RANGES if terminal else MAX_REPORTED_RANGES,
                    "max_total_bytes": MAX_TOTAL_BYTES, "max_refresh_wall_ms": MAX_REFRESH_WALL_MS,
                    "max_refresh_cpu_ms": MAX_REFRESH_CPU_MS,
                    "minimum_refresh_interval_ms": MIN_REFRESH_INTERVAL_MS},

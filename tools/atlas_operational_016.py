@@ -223,7 +223,8 @@ def monitor(config, *, cycles=2, now=lambda:time.time_ns()//1_000_000,
                     approved_output_root=out,sequence=sequence,now_ms=now(),
                     monotonic_ns=monotonic(),boot_id=wd.host_boot_id(),
                     clock_uncertainty_ms=config.get('clock_uncertainty_ms'),previous_name=previous,
-                    producer_pins=config.get('producer_pins'),producer_selectors=config.get('producer_selectors'))
+                    producer_pins=config.get('producer_pins'),producer_selectors=config.get('producer_selectors'),
+                    history_terminal_sha256=config.get('history_terminal_sha256'))
                 result['mcp_readback']=stdio_readback(out,result)
                 state['pairs'].append(dict(snapshot_name=result['snapshot_name'],manifest_name=result['manifest_name'],
                     snapshot_sha256=result['snapshot_sha256'],manifest_sha256=result['manifest_sha256'],observed_ms=now()))

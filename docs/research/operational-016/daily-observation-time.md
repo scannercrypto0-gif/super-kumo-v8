@@ -102,3 +102,81 @@ No owner data, active capture, original archive, live DB/WAL, task, trading,
 Holdout or G0 is opened. Existing Realtime/History limitations remain separate.
 CI and engineering review are not two real Windows MCP cycles or operational
 Audit acceptance.
+
+## Exact original History input, without alteration
+
+The independently recorded original terminal is 297,460 bytes and has 34
+nonpermitted ranges; its Registry includes 35 internal ranges including the
+permitted September gap. Both exceed the legacy per-file/range defaults.
+No receipt is shortened, retimestamped or replaced to make it fit.
+
+An explicit monitor config `history_terminal_sha256` pins the staged original
+terminal byte SHA. Only this exact matching retrospective, unverified-completeness
+continuation schema can use a 512 KiB History input and up to 64 History/Registry
+ranges. All other file limits, default 32 ranges, total input bytes/file count,
+output quota, refresh CPU/wall limits, seals and freshness rules stay unchanged.
+The snapshot exposes this profile in its limits; MCP preserves all up-to-64
+ranges rather than applying the legacy 32-range presentation truncation.
+Wrong pin/schema, excessive per-file/total input or more than 64 ranges still
+fail closed. This is source-report compatibility, never full-history acceptance.
+
+The owner's already-created v2 observation was independently reconciled against
+the reviewed helper bytes: Windows CRLF code SHA
+`f23129fe7d61d975642a623322f3dff724804e3e7111d56f9803942fbe67ae07`
+(LF `5e9ce3683d893b7d1e88cf393eb8379103e1f611b3fd578717d6a20748a039f8`)
+and exact input-derived config
+`cc8d5ef5a36761d5f29469f7b74f8d255803af8c9d90942e360ada78ad9e53bc`.
+Source worker and current live Registry state remain unknown/not attested.
+
+## One approved owner-local handoff
+
+Owner revised sequencing in #205/7240554291: complete scoped isolated execution
+and evidence first, independent Audit last. This does not authorize a main merge.
+`tools/atlas_operational_016_host.py` is the single foreground handoff, invoked
+with an exact reviewed/tested checkout, explicit MCP Python 3.12/3.13 and the
+existing owner Realtime Python 3.14.3 environment, plus `--execute-approved`.
+It changes no PowerShell execution policy, scheduled task, ACL or old capture.
+
+The handoff takes an OS lock so another controller cannot wait/launch in parallel.
+It waits for matching existing feed processes to disappear, without stopping
+them. Missing CIM visibility fails closed. Absence establishes non-overlap,
+not a successful 24-hour old capture. Once quiescent, it qualifies four fresh
+NTP samples using the existing bounded Windows clock formula, verifies runtime,
+service/config pins and exact original JSON inputs, reserves input/report space,
+and rechecks code/free-space immediately before consuming a durable one-time
+source authorization claim. Claim creation is exclusive and never deleted or
+reused after failure. Only then can one new isolated BTCUSDT/86,400-second source
+session start with the existing native bounded producer exporter. No automatic
+source relaunch exists; source retries remain solely the existing feed policy.
+
+The native monitor runs two automatic cycles at >=300-second cadence; the
+default metadata revalidation executes before the second. After another 300
+seconds and one last metadata readback, a new native monitor process resumes
+the same sealed config/output state into foreground-supervised continuous mode.
+Exactly three new Daily metadata observations are created, not an indefinitely
+growing input history. Source input capacity reserves 290 Realtime reports plus
+the three metadata observations. Later expired Daily observations remain stale.
+This is not a replacement for an independently observed recurring Daily worker.
+
+Private evidence includes deployment/config hashes, original source references,
+clock startup sample, actual source PID/run/startup digest, two-cycle receipt,
+first successful resumed readback, bounded early events and latest ongoing status.
+The native monitor retains its existing eight pairs/8 MB quota. Controller logs
+retain at most 256 KiB plus one current-status record; monitor diagnostics retain
+at most 64 KiB while still draining stderr. Source console output is not retained:
+the native capture DB/events and bounded producer reports remain source evidence.
+No raw args or private paths should be copied to public GitHub comments.
+
+The parent remains in the foreground; no reboot persistence/service/task is
+installed. Keep its console open. Process groups prevent an ordinary parent
+Ctrl-C from being forwarded to the capture. A consumed source claim is never
+replayed; if an operator exits, existing monitor config can only be resumed as
+a separately verified monitor-only operation. NTP qualification is explicitly
+startup-only, not continuous clock certification. Startup and second-cycle
+Realtime reports may truthfully be unknown/stale until the event-driven producer
+publishes later progress. Two refreshes are not 24-hour acceptance. Every host
+status explicitly keeps `operational_accepted=false` for independent final Audit.
+
+Mocks verify waiting, a single source claim/launch, three metadata reads, the
+300-second cadence and a new monitor-process resume without importer/source
+restart. These are orchestration tests, not Windows/source operational evidence.
