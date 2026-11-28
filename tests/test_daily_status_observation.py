@@ -277,3 +277,16 @@ def test_metadata_does_not_override_worker_failure_or_staleness(evidence,monkeyp
         boot_id='fixture',clock_uncertainty_ms=100,producer_pins={'daily':result['producer_pins']})
     assert snapshot['lanes']['daily']['status']==worker_state
     assert snapshot['lanes']['daily']['reported']['source_link_verified'] is True
+
+
+def test_negative_registry_event_time_is_not_a_valid_historical_observation(evidence):
+    e=evidence;doc=load_result(e,e['completion']);reg=copy.deepcopy(e['report']['registry'])
+    reg.pop('snapshot_sha256');reg['as_of_ms']=-1
+    reg['snapshot_sha256']=wd.digest(wd.canonical(reg))
+    doc['registry_sha256']=reg['snapshot_sha256']
+    doc['original_report']['registry_sha256']=reg['snapshot_sha256'];reseal(doc['original_report'])
+    doc['original_report_sha256']=wd.digest(wd.canonical(doc['original_report']))
+    doc['config_sha256']=wd.digest(wd.canonical(adapter.status_config(doc)));reseal(doc)
+    pins={**e['completion']['producer_pins'],'config_sha256':doc['config_sha256']}
+    with pytest.raises(ValueError,match='SOURCE_CLOCK'):
+        adapter.daily_source(doc,reg,pins,e['clock'][0])

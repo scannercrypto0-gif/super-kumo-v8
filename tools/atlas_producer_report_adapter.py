@@ -133,6 +133,9 @@ def daily_status(report, registry, expected, now):
     proof = _daily_source_link(original, registry,
         {'code_sha256': expected['source_code_sha256'], 'config_sha256': expected['source_config_sha256']},
         now, historical=True)
+    source_observed = original['source_receipt'].get('observed_ms')
+    need(type(source_observed) is int and 0 < source_observed <= original['observation_ms']
+         and registry['as_of_ms'] >= 0, 'DAILY_STATUS_SOURCE_CLOCK')
     need(report.get('warehouse_report_sha256') == original.get('receipt_sha256')
          and report.get('source_catalog_sha256') == watchdog.digest(watchdog.canonical(original['source_receipt']))
          and report.get('registry_sha256') == registry['snapshot_sha256']
