@@ -159,7 +159,7 @@ the three metadata observations. Later expired Daily observations remain stale.
 This is not a replacement for an independently observed recurring Daily worker.
 
 Private evidence includes deployment/config hashes, original source references,
-clock startup sample, actual source PID/run/startup digest, two-cycle receipt,
+clock startup samples and their captured-text digest, actual source PID/run/startup digest, two-cycle receipt,
 first successful resumed readback, bounded early events and latest ongoing status.
 The native monitor retains its existing eight pairs/8 MB quota. Controller logs
 retain at most 256 KiB plus one current-status record; monitor diagnostics retain
@@ -180,3 +180,23 @@ status explicitly keeps `operational_accepted=false` for independent final Audit
 Mocks verify waiting, a single source claim/launch, three metadata reads, the
 300-second cadence and a new monitor-process resume without importer/source
 restart. These are orchestration tests, not Windows/source operational evidence.
+
+The first two native pairs and first resumed pair are frozen before native
+retention can remove them. Exact Snapshot/Manifest bytes and all four referenced
+producer JSON inputs, original Daily report, source catalog and warehouse import
+receipt are preserved with sealed reference indexes. Original noncanonical
+History bytes stay unchanged. This archive is bounded to three pairs, 64 files
+and 3 MiB; all controller-private evidence together remains bounded to 8 MiB.
+
+After the owned source child exits, a fresh read-only CIM check must establish
+quiescence before the existing native observation verifier opens only that new
+capture database read-only. The DB/WAL/SHM set is limited to 64 MiB and must stay
+unchanged across verification. Exact run, code, config and no-trading bindings
+are checked; the native verification time is retained without retiming. One
+bounded native proof (8 MiB maximum) and a fixed private evidence ZIP (128 MiB
+maximum, no SQLite or active monitor files) are written inside the owned capture.
+The monitor continues independently; a blocked verifier is recorded once, never
+used to relaunch the source or announce acceptance. Original databases and the
+warehouse are not opened by this final source verification. Independent final
+Audit must assess coverage, clock and recovery evidence, rather than interpreting
+the existence of a ZIP as a successful 24-hour observation.

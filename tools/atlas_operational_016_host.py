@@ -7,6 +7,8 @@ No 24h, live Registry, worker-health or operational-audit acceptance is implied.
 """
 import argparse
 import json
+import importlib.util
+import zipfile
 import math
 import os
 from pathlib import Path
@@ -90,7 +92,8 @@ def qualified_clock(notify):
                                    '/samples:4', '/period:1', '/packetinfo'], timeout=15)
             except subprocess.TimeoutExpired: raise ValueError('HOST_CLOCK_PROBE_TIMEOUT')
             except (OSError, ValueError): raise ValueError('HOST_CLOCK_PROBE_FAILED')
-            return dict(parse_clock(raw), attempts=attempt)
+            return dict(parse_clock(raw), attempts=attempt, raw_samples=raw,
+                        raw_sha256=wd.digest(raw.encode('utf-8')), transcript_encoding='UTF8_CAPTURED_TEXT')
         except ValueError as exc:
             reason = str(exc)
             notify(dict(status='CLOCK_PREFLIGHT_FAILED', attempt=attempt, reason=reason))
@@ -124,6 +127,213 @@ def direct_inventory(root):
         early.require(len(entries) < 512, 'HOST_REPORT_ENTRY_BOUND')
         entries.append(path)
     return entries
+
+
+def evidence_budget(root, reserve=0):
+    total = 0; files = 0
+    for directory, dirs, names in os.walk(root, followlinks=False):
+        early.checked_root(directory, 'HOST_EVIDENCE_ROOT')
+        early.require(len(dirs) <= 4, 'HOST_EVIDENCE_DIRECTORY_BOUND')
+        for name in names:
+            try: bits = (Path(directory) / name).lstat()
+            except FileNotFoundError: continue  # Concurrent native retention lowers usage.
+            files += 1; total += bits.st_size
+            early.require(stat.S_ISREG(bits.st_mode) and not (getattr(bits, 'st_file_attributes', 0) & 1024),
+                          'HOST_EVIDENCE_LINK')
+            early.require(files <= 128 and total + reserve <= 8 * 1024 * 1024, 'HOST_EVIDENCE_BUDGET')
+    return total
+
+
+def exact_bytes(path, expected, bound):
+    # Existing JSON reader rejects duplicate keys, links/reparse points and races.
+    doc, actual, size = early.read_bounded(path, bound)
+    early.require(actual == expected, 'HOST_FREEZE_PIN')
+    target = Path(path); early.checked_root(target.parent, 'HOST_FREEZE_PARENT')
+    before = target.lstat()
+    early.require(stat.S_ISREG(before.st_mode) and before.st_nlink == 1
+                  and not (getattr(before, 'st_file_attributes', 0) & 1024), 'HOST_FREEZE_LINK')
+    with target.open('rb') as stream:
+        opened = os.fstat(stream.fileno())
+        early.require(early._identity(opened) == early._identity(before), 'HOST_FREEZE_REPLACED')
+        raw = stream.read(bound + 1)
+    early.require(early._identity(target.lstat()) == early._identity(before)
+                  and len(raw) == size <= bound and wd.digest(raw) == expected, 'HOST_FREEZE_REPLACED')
+    return doc, raw
+
+
+def freeze_acceptance(evidence, output, inputs, config, result):
+    """Freeze three actual native pairs and exact pinned JSON proofs, never DBs."""
+    root = Path(evidence) / 'acceptance'; root.mkdir(exist_ok=True)
+    early.checked_root(root, 'HOST_ACCEPTANCE_ROOT')
+    owned = list(root.iterdir()); pair_name = f"pair-{result['sequence']:012d}.json"
+    early.require(not (root / pair_name).exists() and len(list(root.glob('pair-*.json'))) < 3,
+                  'HOST_ACCEPTANCE_PAIR_BOUND')
+    early.require(len(owned) <= 64 and all(p.is_file() and not p.is_symlink()
+                  and p.stat().st_nlink == 1 for p in owned), 'HOST_ACCEPTANCE_FILE_BOUND')
+    early.require(sum(p.stat().st_size for p in owned) <= 3 * 1024 * 1024, 'HOST_ACCEPTANCE_BYTE_BOUND')
+    out = early.checked_root(output, 'HOST_FREEZE_OUTPUT_ROOT')
+    inp = early.checked_root(inputs, 'HOST_FREEZE_INPUT_ROOT')
+    early.require(config['input_root'] == str(inp) and config['output_root'] == str(out), 'HOST_FREEZE_CONFIG_ROOT')
+    planned = {}; references = {}
+    def collect(role, path, pin, bound):
+        doc, raw = exact_bytes(path, pin, bound)
+        planned[pin] = raw; references[role] = dict(file=pin + '.json', sha256=pin, bytes=len(raw))
+        return doc
+    names = {}
+    for key in ('snapshot_name', 'manifest_name'):
+        expected_name = f"early-{result['sequence']:012d}" + ('.json' if key == 'snapshot_name' else '.manifest.json')
+        early.require(result[key] == expected_name, 'HOST_FREEZE_NATIVE_NAME'); names[key] = expected_name
+    snap = collect('snapshot', out / names['snapshot_name'], result['snapshot_sha256'], early.MAX_FILE_BYTES)
+    manifest = collect('manifest', out / names['manifest_name'], result['manifest_sha256'], early.MAX_FILE_BYTES)
+    wd.sealed_hash(snap, 'sha256', 'HOST_FREEZE_SNAPSHOT_SEAL')
+    wd.sealed_hash(manifest, 'manifest_sha256', 'HOST_FREEZE_MANIFEST_SEAL')
+    early.require(snap.get('schema') == early.SCHEMA
+                  and manifest.get('schema') == 'atlas.mcp.early-source-manifest.v1'
+                  and manifest.get('snapshot_file_sha256') == result['snapshot_sha256']
+                  and manifest.get('snapshot_path') == str((out / names['snapshot_name']).absolute()), 'HOST_FREEZE_MANIFEST_BINDING')
+    entries = direct_inventory(inp)
+    fixed = dict(history=inp / (HISTORY + '.json'), registry=inp / ('snapshot-' + REGISTRY + '.json'))
+    for lane in ('history', 'registry', 'daily_source', 'live'):
+        item = snap.get('inputs', {}).get(lane, {})
+        early.require(item.get('present') is True and type(item.get('file_sha256')) is str
+                      and wd.HEX64.fullmatch(item['file_sha256']), 'HOST_FREEZE_INPUT_MISSING')
+        pin = item['file_sha256']; bound = early.MAX_HISTORY_TERMINAL_BYTES if lane == 'history' else early.MAX_FILE_BYTES if lane == 'registry' else 8192
+        if lane in fixed:
+            early.require(config.get('paths', {}).get(lane) == str(fixed[lane]), 'HOST_FREEZE_FIXED_INPUT')
+            candidates = [fixed[lane]]
+        else:
+            prefix = config.get('producer_selectors', {}).get(lane)
+            expected = 'daily-' + STATUS_ID + '-' if lane == 'daily_source' else 'realtime-' + config['producer_pins']['live']['run_id'] + '-'
+            early.require(prefix == expected, 'HOST_FREEZE_SELECTOR_SCOPE')
+            candidates = [p for p in entries if re.fullmatch(re.escape(prefix) + r'[0-9]{1,16}\.json', p.name)]
+        matches = []
+        for path in candidates:
+            _, actual, _ = early.read_bounded(path, bound)
+            if actual == pin: matches.append(path)
+        early.require(len(matches) == 1, 'HOST_FREEZE_SOURCE_NOT_FOUND')
+        collect(lane, matches[0], pin, bound)
+        early.require(item.get('bytes') == len(planned[pin]), 'HOST_FREEZE_INPUT_SIZE')
+    collect('original_daily', inp / 'daily-38cd0008a93fca70-001795651200000.json', ORIGINAL, 8192)
+    collect('source_catalog', WAREHOUSE / 'catalog' / (ZIP + '.json'), CATALOG, 8192)
+    collect('warehouse_receipt', WAREHOUSE / 'receipts' / (WAREHOUSE_RECEIPT + '.json'), WAREHOUSE_RECEIPT, 1024 * 1024)
+    index = dict(schema='atlas.operational016.acceptance-freeze.v1', sequence=result['sequence'],
+        native_snapshot_name=names['snapshot_name'], native_manifest_name=names['manifest_name'],
+        config_sha256=wd.digest(wd.canonical(config)), references=references,
+        operational_accepted=False, frozen_ms=utc_ms(), trading_authority='NONE')
+    index['sha256'] = wd.digest(wd.canonical(index)); index_raw = wd.canonical(index)
+    new = {pin: raw for pin, raw in planned.items() if not (root / (pin + '.json')).exists()}
+    early.require(len(owned) + len(new) + 1 <= 64
+                  and sum(p.stat().st_size for p in owned) + sum(map(len, new.values())) + len(index_raw) <= 3 * 1024 * 1024,
+                  'HOST_ACCEPTANCE_BUDGET')
+    evidence_budget(evidence, sum(map(len, new.values())) + len(index_raw))
+    for pin, raw in planned.items():
+        target = root / (pin + '.json')
+        if target.exists(): exact_bytes(target, pin, 1024 * 1024)
+        else:
+            with target.open('xb') as stream: stream.write(raw); stream.flush(); os.fsync(stream.fileno())
+    new_json(root / pair_name, index)
+    return dict(pair_file=pair_name, pair_sha256=wd.digest(index_raw), frozen_files=len(references))
+
+
+def source_file_state(capture):
+    root = early.checked_root(capture, 'HOST_FINAL_CAPTURE_ROOT'); state = {}
+    for name in ('market-feed.sqlite', 'market-feed.sqlite-wal', 'market-feed.sqlite-shm'):
+        path = root / name
+        if path.exists() or path.is_symlink():
+            bits = path.lstat()
+            early.require(stat.S_ISREG(bits.st_mode) and bits.st_nlink == 1
+                          and not (getattr(bits, 'st_file_attributes', 0) & 1024), 'HOST_FINAL_SOURCE_LINK')
+            state[name] = early._identity(bits)
+    early.require('market-feed.sqlite' in state and sum(v[2] for v in state.values()) <= 64*1024*1024,
+                  'HOST_FINAL_SOURCE_SIZE')
+    return state
+
+
+def load_final_verifier(repo):
+    path = Path(repo) / 'tools/realtime_market_feed/observation_evidence.py'
+    early.checked_root(path.parent, 'HOST_FINAL_VERIFIER_ROOT')
+    spec = importlib.util.spec_from_file_location('atlas_owned_016_final_verifier', path)
+    module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
+    early.require(Path(module.__file__).resolve() == path.resolve()
+                  and module.VERIFIER_CODE_SHA256 == wd.digest(path.read_bytes()), 'HOST_FINAL_VERIFIER_PIN')
+    return module
+
+
+def collect_final_source(capture, repo, run_id, pins, exit_code, expected_commit):
+    """Caller has just observed own child exit and an empty read-only CIM result."""
+    validate_checkout(repo, expected_commit)
+    before = source_file_state(capture); verifier = load_final_verifier(repo)
+    body = verifier.build_observation_evidence(Path(capture)/'market-feed.sqlite', run_id)
+    early.require(source_file_state(capture) == before, 'HOST_FINAL_SOURCE_CHANGED')
+    run = body.get('run', {}); verification = body.get('verification', {})
+    early.require(body.get('schema') == 'atlas.realtime-market-feed.observation-evidence.v2'
+        and run.get('run_id') == run_id and run.get('producer_code_sha256') == pins['code_sha256']
+        and run.get('config_sha256') == pins['config_sha256'] and run.get('symbols') == ['btcusdt']
+        and run.get('requested_observe_seconds') == 86400
+        and run.get('source_id') == 'BINANCE_SPOT_PUBLIC_WEBSOCKET'
+        and type(body.get('orders')) is int and body['orders'] == 0 and body.get('trading_authority') == 'NONE'
+        and verification.get('run_id') == run_id
+        and verification.get('verifier_code_sha256') == verifier.VERIFIER_CODE_SHA256
+        and verification.get('method') == 'READ_ONLY_SQLITE_REOPEN_AND_RECOMPUTE'
+        and type(verification.get('verified_at_ms')) is int, 'HOST_FINAL_EVIDENCE_BINDING')
+    core = {k:v for k,v in body.items() if k != 'verification'}
+    early.require(verification.get('evidence_sha256') == wd.digest(wd.canonical(core)), 'HOST_FINAL_EVIDENCE_SEAL')
+    raw = wd.canonical(body); early.require(len(raw) <= 8*1024*1024, 'HOST_FINAL_EVIDENCE_SIZE')
+    pin = wd.digest(raw); path = Path(capture)/('source-final-' + pin + '.json'); new_json(path, body)
+    return dict(status='SOURCE_FINAL_EVIDENCE_COLLECTED', source_final_evidence_collected=True,
+        path=str(path), sha256=pin, bytes=len(raw), source_exit_code=exit_code,
+        verified_at_ms=verification['verified_at_ms'], operational_accepted=False,
+        operational_24h='NOT_ATTESTED_PENDING_AUDIT', trading_authority='NONE')
+
+
+def finalize_source_once(state, child, capture, repo, run_id, pins, commit, notify):
+    if state.get('attempted') or child.poll() is None: return
+    try:
+        if feed_processes():
+            notify(dict(status='SOURCE_FINAL_WAIT_FOR_CIM_QUIESCENCE')); return
+    except (ValueError, OSError, subprocess.SubprocessError):
+        notify(dict(status='SOURCE_FINAL_WAIT_CIM_UNAVAILABLE')); return
+    state['attempted'] = True
+    try: result = collect_final_source(capture, repo, run_id, pins, child.poll(), commit)
+    except Exception as exc:
+        reason = str(exc) if re.fullmatch('[A-Z0-9_]+', str(exc)) else type(exc).__name__
+        result = dict(status='SOURCE_FINAL_EVIDENCE_BLOCKED', reason=reason,
+            source_exit_code=child.poll(), operational_accepted=False, trading_authority='NONE')
+    state['result'] = result
+    new_json(Path(capture)/'final-source-result.json', result); notify(result)
+
+
+def fixed_final_bundle(evidence, capture, source_result, claim):
+    """Only fixed/frozen JSON evidence; no active monitor files, logs or SQLite."""
+    evidence = early.checked_root(evidence, 'HOST_BUNDLE_EVIDENCE_ROOT')
+    capture = early.checked_root(capture, 'HOST_BUNDLE_CAPTURE_ROOT'); planned = {}
+    def add(name, path, bound, pin=None):
+        if pin is None: _, pin, _ = early.read_bounded(path, bound)
+        _, raw = exact_bytes(path, pin, bound); planned[name] = raw
+    native = Path(source_result['path'])
+    early.require(native.parent.resolve() == capture, 'HOST_BUNDLE_SOURCE_SCOPE')
+    add('source/native-observation.json', native, 8*1024*1024, source_result['sha256'])
+    for name in ('deployment.json','monitor-config.json','two-cycles.json','first-resumed-readback.json','current-status.json'):
+        add('host/'+name, evidence/name, early.MAX_FILE_BYTES)
+    add('host/source-claim.json', claim, 65536)
+    add('source/final-source-result.json', capture/'final-source-result.json', 65536)
+    acceptance = early.checked_root(evidence/'acceptance', 'HOST_BUNDLE_ACCEPTANCE_ROOT')
+    files = list(acceptance.iterdir())
+    early.require(len(files) <= 64 and len(list(acceptance.glob('pair-*.json'))) == 3, 'HOST_BUNDLE_FROZEN_PAIRS')
+    for path in files:
+        early.require(re.fullmatch(r'(?:[a-f0-9]{64}|pair-[0-9]{12})\.json', path.name), 'HOST_BUNDLE_ACCEPTANCE_NAME')
+        add('acceptance/'+path.name, path, 1024*1024)
+    manifest = dict(schema='atlas.operational016.final-private-bundle.v1',
+        files=[dict(name=name,sha256=wd.digest(raw),bytes=len(raw)) for name,raw in sorted(planned.items())],
+        operational_accepted=False, operational_24h='NOT_ATTESTED_PENDING_AUDIT', trading_authority='NONE')
+    planned['bundle-manifest.json'] = wd.canonical(manifest)
+    early.require(sum(map(len,planned.values())) + len(planned)*4096 <= 128*1024*1024, 'HOST_BUNDLE_SIZE')
+    target = capture/'ATLAS-016-private-audit-evidence.zip'
+    with zipfile.ZipFile(target, 'x', compression=zipfile.ZIP_STORED) as archive:
+        for name,raw in planned.items(): archive.writestr(name,raw)
+    early.require(target.stat().st_size <= 128*1024*1024, 'HOST_BUNDLE_SIZE')
+    return dict(status='FINAL_PRIVATE_BUNDLE_READY', path=str(target), sha256=wd.digest(target.read_bytes()),
+        bytes=target.stat().st_size, operational_accepted=False, trading_authority='NONE')
 
 
 def validate_checkout(repo, expected):
@@ -215,6 +425,7 @@ def execute_locked(args):
     log = evidence / 'host-events.jsonl'
     def notify(value):
         value = dict(value, host_observed_ms=utc_ms(), operational_accepted=False, trading_authority='NONE')
+        evidence_budget(evidence, 65536)
         current = evidence / 'current-status.json'; pending = evidence / '.status.pending'
         pending.write_bytes(wd.canonical(value)); os.replace(pending, current)
         raw = wd.canonical(value) + b'\n'
@@ -264,6 +475,10 @@ def execute_locked(args):
     notify(dict(status='ONE_SOURCE_SESSION_STARTED', source_pid=child.pid, source_authorization_consumed=True))
     live, startup_sha = startup_report(inp, live_pins, started, child, notify)
     live_pins['run_id'] = live['run_id']
+    final_state = {}
+    def final_tick():
+        finalize_source_once(final_state, child, capture, repo, live['run_id'], live_pins, args.expected_commit, notify)
+    final_tick()
     config = dict(schema='atlas.operational016.config.v1', input_root=str(inp), output_root=str(output),
         protected_roots=[str(p) for p in protected], activation_ref=AUTH, retention_authorization_ref=AUTH,
         clock_uncertainty_ms=clock['uncertainty_ms'], history_terminal_sha256=HISTORY,
@@ -280,16 +495,19 @@ def execute_locked(args):
         operational_24h_accepted=False, operational_audit='NOT_PERFORMED', trading_authority='NONE'))
     def automatic_wait(seconds):
         early.require(seconds == 300, 'HOST_MONITOR_CADENCE')
-        for _ in range(10): time.sleep(30); notify(dict(status='AUTOMATIC_CADENCE_WAIT', source_running=child.poll() is None))
+        for _ in range(10):
+            time.sleep(30); final_tick(); notify(dict(status='AUTOMATIC_CADENCE_WAIT', source_running=child.poll() is None))
         revalidate(sequence + 1)
     first = time.monotonic()
     results = operational.monitor(config, cycles=2, wait=automatic_wait, notify=notify)
     early.require(len(results) == 2 and time.monotonic() - first >= 300
                   and all(r.get('status') == 'REFRESH_PUBLISHED_REPORT_ONLY' for r in results)
                   and results[1]['sequence'] > results[0]['sequence'], 'HOST_TWO_CYCLES_NOT_PROVEN')
-    new_json(evidence / 'two-cycles.json', dict(results=results, elapsed_seconds=time.monotonic()-first,
+    frozen = [freeze_acceptance(evidence, output, inp, config, result) for result in results]
+    new_json(evidence / 'two-cycles.json', dict(results=results, frozen_acceptance=frozen, elapsed_seconds=time.monotonic()-first,
         source_running=child.poll() is None, audit='NOT_PERFORMED', real_24h='NOT_ATTESTED'))
-    for _ in range(10): time.sleep(30); notify(dict(status='WAITING_MONITOR_ONLY_RESTART', source_running=child.poll() is None))
+    for _ in range(10):
+        time.sleep(30); final_tick(); notify(dict(status='WAITING_MONITOR_ONLY_RESTART', source_running=child.poll() is None))
     revalidate(sequence + 2)
     # A NEW native monitor process proves lock release and durable-state resume.
     monitor = subprocess.Popen([str(python_mcp), '-B', str(repo / 'tools/atlas_operational_016.py'),
@@ -305,8 +523,14 @@ def execute_locked(args):
         for line in iter(lambda: monitor.stdout.readline(65537), ''): messages.put(line)
         messages.put(None)
     threading.Thread(target=read_lines, daemon=True).start()
-    readbacks = 0
+    readbacks = 0; bundle_attempted = False
     while True:
+        final_tick()
+        if readbacks and not bundle_attempted and final_state.get('result', {}).get('status') == 'SOURCE_FINAL_EVIDENCE_COLLECTED':
+            bundle_attempted = True
+            try: notify(fixed_final_bundle(evidence, capture, final_state['result'], claim))
+            except (ValueError, OSError) as exc:
+                notify(dict(status='FINAL_PRIVATE_BUNDLE_BLOCKED', reason=type(exc).__name__))
         try: line = messages.get(timeout=30)
         except queue.Empty:
             if monitor.poll() is not None: break
@@ -320,7 +544,8 @@ def execute_locked(args):
             early.require(value.get('status') == 'REFRESH_PUBLISHED_REPORT_ONLY'
                           and type(value.get('sequence')) is int and value['sequence'] > results[-1]['sequence']
                           and value.get('mcp_readback', {}).get('writes_refused') is True, 'HOST_MONITOR_RESUME_NOT_PROVEN')
-            new_json(evidence / 'first-resumed-readback.json', dict(result=value, observed_ms=utc_ms(),
+            frozen_resume = freeze_acceptance(evidence, output, inp, config, value)
+            new_json(evidence / 'first-resumed-readback.json', dict(result=value, frozen_acceptance=frozen_resume, observed_ms=utc_ms(),
                 monitor_pid=monitor.pid, source_running=child.poll() is None))
         notify(dict(status='CONTINUOUS_READBACK', monitor_result=value, monitor_pid=monitor.pid,
                     source_running=child.poll() is None, clock_scope='STARTUP_ONLY', readback_count=readbacks))

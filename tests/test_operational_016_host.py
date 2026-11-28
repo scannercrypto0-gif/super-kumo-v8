@@ -193,6 +193,7 @@ def test_full_orchestration_waits_claims_once_and_resumes_only_monitor(tmp_path,
         for value in values:notify(value)
         return values
     monkeypatch.setattr(host.operational,'monitor',cycles)
+    monkeypatch.setattr(host,'freeze_acceptance',lambda *a:dict(pair_file='generated-orchestration-mock-only.json'))
     monkeypatch.setattr(host,'startup_report',lambda *a:(dict(run_id='c'*32),'d'*64))
     launches=[]
     source=SimpleNamespace(pid=201,poll=lambda:None)
@@ -220,3 +221,212 @@ def test_full_orchestration_waits_claims_once_and_resumes_only_monitor(tmp_path,
         host.execute(args)
     assert len(launches)==2 and len(metadata)==3
 
+
+
+@pytest.fixture
+def frozen_run(tmp_path, monkeypatch):
+    from tests.test_daily_status_observation import evidence as daily_evidence
+    e = daily_evidence.__wrapped__(tmp_path, monkeypatch)
+    inp = e['observations']; output = tmp_path / 'native-monitor'; output.mkdir()
+    evidence = tmp_path / 'host-evidence'; evidence.mkdir()
+    original = e['inputs']['original_path'].read_bytes()
+    (inp / 'daily-38cd0008a93fca70-001795651200000.json').write_bytes(original)
+    reg = e['report']['registry']; rp = inp / ('snapshot-' + reg['snapshot_sha256'] + '.json')
+    rp.write_bytes(e['inputs']['registry_path'].read_bytes())
+    history = dict(schema='aql.warehouse.full-history-continuation.v1', source_class='RETROSPECTIVE_NON_PIT',
+        trading_authority='NONE', full_history_verified=False, finished_ms=e['clock'][0]-1000000,
+        unresolved_gap_ranges=[], unresolved_source_obstacles=[], archives_imported=1,
+        inserted_rows=12, source_scan_exhausted=True, all_published_partitions_ingested=False)
+    history_raw = json.dumps(history, indent=2).encode()  # Preserve noncanonical originals too.
+    history_pin = host.wd.digest(history_raw); hp = inp / (history_pin + '.json'); hp.write_bytes(history_raw)
+    feed_dir = tmp_path / 'generated-feed'; feed_dir.mkdir()
+    realtime_root, lp = report(feed_dir)
+    (inp / lp.name).write_bytes(lp.read_bytes())
+    for key, value in dict(HISTORY=history_pin, REGISTRY=reg['snapshot_sha256'],
+        ORIGINAL=e['inputs']['original_sha256'], CATALOG=e['inputs']['catalog_sha256'],
+        WAREHOUSE_RECEIPT=e['inputs']['warehouse_sha256'], WAREHOUSE=e['wh'].root,
+        ZIP=e['report']['this_run'][0]['source_sha256'], STATUS_ID=e['completion']['producer_identity']).items():
+        monkeypatch.setattr(host, key, value)
+    config = dict(input_root=str(inp), output_root=str(output), paths=dict(history=str(hp), registry=str(rp)),
+        producer_selectors=dict(daily_source='daily-' + host.STATUS_ID + '-', live='realtime-' + 'c'*32 + '-'),
+        producer_pins=dict(daily=e['completion']['producer_pins'],
+                           live=dict(code_sha256='a'*64, config_sha256='b'*64, run_id='c'*32)))
+    def produce(sequence):
+        return host.operational.refresh.refresh_once(config['paths'], approved_input_root=inp,
+            approved_output_root=output, sequence=sequence, now_ms=e['clock'][0] + sequence*300000,
+            monotonic_ns=1, boot_id='generated', clock_uncertainty_ms=100,
+            producer_pins=config['producer_pins'], producer_selectors=config['producer_selectors'],
+            history_terminal_sha256=history_pin)
+    return dict(evidence=evidence, output=output, inputs=inp, config=config,
+                history_raw=history_raw, history=hp, live=inp/lp.name, produce=produce)
+
+
+def freeze(run, result):
+    return host.freeze_acceptance(run['evidence'], run['output'], run['inputs'], run['config'], result)
+
+
+def test_freeze_retains_exact_native_pairs_and_all_original_proofs(frozen_run):
+    r = frozen_run; result = r['produce'](0)
+    frozen = freeze(r, result); root = r['evidence'] / 'acceptance'
+    index = json.loads((root/frozen['pair_file']).read_bytes())
+    assert len(index['references']) == 9  # Pair + four inputs + three original Daily proofs.
+    assert (root/index['references']['history']['file']).read_bytes() == r['history_raw']
+    snap = root/index['references']['snapshot']['file']
+    manifest = root/index['references']['manifest']['file']
+    assert snap.read_bytes() == (r['output']/result['snapshot_name']).read_bytes()
+    assert manifest.read_bytes() == (r['output']/result['manifest_name']).read_bytes()
+    # Original output may later be pruned; the frozen artifact remains independent.
+    (r['output']/result['snapshot_name']).unlink(); (r['output']/result['manifest_name']).unlink()
+    assert snap.is_file() and manifest.is_file() and index['operational_accepted'] is False
+
+
+def test_freeze_three_pair_maximum_and_no_repeat(frozen_run):
+    r = frozen_run
+    for sequence in range(3): freeze(r, r['produce'](sequence))
+    with pytest.raises(ValueError, match='PAIR_BOUND'): freeze(r, r['produce'](3))
+    assert len(list((r['evidence']/'acceptance').glob('pair-*.json'))) == 3
+
+
+@pytest.mark.parametrize('fault', ['tamper', 'missing', 'hardlink'])
+def test_freeze_missing_changed_or_linked_source_never_commits_pair(frozen_run, fault):
+    r = frozen_run; result = r['produce'](0)
+    if fault == 'tamper': r['history'].write_bytes(r['history_raw'] + b' ')
+    elif fault == 'missing': r['history'].unlink()
+    else:
+        import os
+        os.link(r['live'], r['inputs']/'unexpected-hardlink')
+    with pytest.raises((ValueError, OSError)): freeze(r, result)
+    assert not list((r['evidence']/'acceptance').glob('pair-*.json'))
+
+
+def test_freeze_manifest_pin_and_native_name_binding(frozen_run):
+    r = frozen_run; result = r['produce'](0)
+    bad = dict(result, snapshot_name='../arbitrary.sqlite')
+    with pytest.raises(ValueError, match='NATIVE_NAME'): freeze(r, bad)
+    manifest = r['output']/result['manifest_name']; manifest.write_bytes(manifest.read_bytes()+b' ')
+    with pytest.raises(ValueError, match='HOST_FREEZE_PIN'): freeze(r, result)
+
+
+@pytest.mark.parametrize('fault', ['files', 'bytes'])
+def test_freeze_acceptance_caps_are_enforced(frozen_run, fault):
+    r = frozen_run; result = r['produce'](0); root = r['evidence']/'acceptance'; root.mkdir()
+    if fault == 'files':
+        for i in range(65): (root/str(i)).write_bytes(b'{}')
+    else: (root/'too-big').write_bytes(b'x'*(3*1024*1024+1))
+    with pytest.raises(ValueError, match='HOST_ACCEPTANCE_'): freeze(r, result)
+    assert not list(root.glob('pair-*.json'))
+
+
+def test_whole_host_evidence_budget_is_independently_bounded(tmp_path):
+    (tmp_path/'too-big').write_bytes(b'x'*(8*1024*1024+1))
+    with pytest.raises(ValueError, match='HOST_EVIDENCE_BUDGET'): host.evidence_budget(tmp_path)
+
+
+def test_successful_clock_preserves_private_recomputable_transcript(monkeypatch):
+    raw = samples()
+    monkeypatch.setattr(host, 'run_checked', lambda *a, **kw: raw)
+    value = host.qualified_clock(lambda event: None)
+    assert value['raw_samples'] == raw and value['raw_sha256'] == host.wd.digest(raw.encode('utf-8'))
+    assert value['scope'] == 'STARTUP_ONLY' and value['attempts'] == 1
+
+
+def test_evidence_budget_tolerates_native_pruning_race(tmp_path, monkeypatch):
+    monkeypatch.setattr(host.os, 'walk', lambda *a, **kw: [(str(tmp_path), [], ['already-pruned.json'])])
+    assert host.evidence_budget(tmp_path) == 0
+
+
+@pytest.fixture
+def final_source(tmp_path, monkeypatch):
+    capture = tmp_path/'realtime-market-feed-016-generated'; capture.mkdir()
+    database = capture/'market-feed.sqlite'; database.write_bytes(b'generated-not-a-database')
+    repo = tmp_path/'candidate'; verifier_path = repo/'tools/realtime_market_feed/observation_evidence.py'
+    verifier_path.parent.mkdir(parents=True); verifier_path.write_bytes(b'generated-verifier-code')
+    code = host.wd.digest(verifier_path.read_bytes()); calls = []
+    pins = dict(code_sha256='a'*64, config_sha256='b'*64)
+    core = dict(schema='atlas.realtime-market-feed.observation-evidence.v2',
+        run=dict(run_id='c'*32, producer_code_sha256='a'*64, config_sha256='b'*64,
+            symbols=['btcusdt'], requested_observe_seconds=86400, source_id='BINANCE_SPOT_PUBLIC_WEBSOCKET'),
+        orders=0, trading_authority='NONE', events=[], events_complete=True)
+    body = dict(core, verification=dict(run_id='c'*32, verifier_code_sha256=code,
+        method='READ_ONLY_SQLITE_REOPEN_AND_RECOMPUTE', verified_at_ms=123456,
+        evidence_sha256=host.wd.digest(host.wd.canonical(core))))
+    def build(path, run_id): calls.append((path,run_id)); return body
+    module = SimpleNamespace(__file__=str(verifier_path), VERIFIER_CODE_SHA256=code,
+                             build_observation_evidence=build)
+    monkeypatch.setattr(host,'validate_checkout',lambda *a:None)
+    monkeypatch.setattr(host,'load_final_verifier',lambda *a:module)
+    return dict(capture=capture,database=database,repo=repo,pins=pins,body=body,calls=calls,module=module)
+
+
+def final_collect(e):
+    return host.collect_final_source(e['capture'],e['repo'],'c'*32,e['pins'],0,'d'*40)
+
+
+def test_own_source_final_native_time_and_body_preserved_once(final_source):
+    e=final_source; raw=host.wd.canonical(e['body']); result=final_collect(e)
+    assert e['calls']==[(e['database'],'c'*32)]
+    assert Path(result['path']).read_bytes()==raw and result['sha256']==host.wd.digest(raw)
+    assert result['verified_at_ms']==123456 and result['operational_accepted'] is False
+    assert result['operational_24h']=='NOT_ATTESTED_PENDING_AUDIT'
+
+
+@pytest.mark.parametrize('fault',['code','run','orders','seal','oversize'])
+def test_final_source_wrong_proof_rejected_without_native_output(final_source,fault):
+    e=final_source
+    if fault=='code': e['body']['run']['producer_code_sha256']='f'*64
+    elif fault=='run': e['body']['run']['run_id']='f'*32
+    elif fault=='orders': e['body']['orders']=True
+    elif fault=='seal': e['body']['verification']['evidence_sha256']='f'*64
+    else:
+        e['body']['large']='x'*(8*1024*1024+1)
+        e['body']['verification']['evidence_sha256']=host.wd.digest(host.wd.canonical({k:v for k,v in e['body'].items() if k!='verification'}))
+    with pytest.raises(ValueError,match='HOST_FINAL_'): final_collect(e)
+    assert not list(e['capture'].glob('source-final-*.json'))
+
+
+def test_final_source_size_link_and_file_mutation_fail_closed(final_source,monkeypatch):
+    e=final_source
+    def mutate(path,run_id): path.write_bytes(b'changed'); return e['body']
+    e['module'].build_observation_evidence=mutate
+    with pytest.raises(ValueError,match='SOURCE_CHANGED'): final_collect(e)
+    e['database'].write_bytes(b'x'*(64*1024*1024+1))
+    with pytest.raises(ValueError,match='SOURCE_SIZE'): final_collect(e)
+
+
+def test_final_hook_waits_without_loading_verifier_then_attempts_only_once(final_source,monkeypatch):
+    e=final_source; state={}; events=[]; child=SimpleNamespace(poll=lambda:0)
+    pids=iter([[9],[]]); monkeypatch.setattr(host,'feed_processes',lambda:next(pids))
+    host.finalize_source_once(state,child,e['capture'],e['repo'],'c'*32,e['pins'],'d'*40,events.append)
+    assert not state and not e['calls'] and events[-1]['status']=='SOURCE_FINAL_WAIT_FOR_CIM_QUIESCENCE'
+    host.finalize_source_once(state,child,e['capture'],e['repo'],'c'*32,e['pins'],'d'*40,events.append)
+    host.finalize_source_once(state,child,e['capture'],e['repo'],'c'*32,e['pins'],'d'*40,events.append)
+    assert len(e['calls'])==1 and state['attempted'] and state['result']['source_exit_code']==0
+    assert (e['capture']/'final-source-result.json').is_file()
+
+
+def test_final_hook_unknown_cim_never_reads_database(final_source,monkeypatch):
+    e=final_source; events=[]; state={}
+    def no_access(): raise OSError('CIM_UNAVAILABLE')
+    monkeypatch.setattr(host,'feed_processes',no_access)
+    host.finalize_source_once(state,SimpleNamespace(poll=lambda:0),e['capture'],e['repo'],'c'*32,e['pins'],'d'*40,events.append)
+    assert not state and not e['calls'] and events[-1]['status']=='SOURCE_FINAL_WAIT_CIM_UNAVAILABLE'
+
+
+def test_fixed_final_bundle_excludes_active_monitor_and_database(frozen_run,tmp_path):
+    r=frozen_run
+    for sequence in range(3): freeze(r,r['produce'](sequence))
+    for name in ('deployment.json','monitor-config.json','two-cycles.json','first-resumed-readback.json','current-status.json'):
+        host.new_json(r['evidence']/name,dict(schema='generated',operational_accepted=False))
+    capture=tmp_path/'new-capture'; capture.mkdir(); native=capture/'native.json'; host.new_json(native,dict(verified_at_ms=123456))
+    host.new_json(capture/'final-source-result.json',dict(status='SOURCE_FINAL_EVIDENCE_COLLECTED'))
+    (capture/'market-feed.sqlite').write_bytes(b'never-archive-database')
+    claim=tmp_path/'claim.json';host.new_json(claim,dict(source_launches=1))
+    result=host.fixed_final_bundle(r['evidence'],capture,dict(path=str(native),sha256=host.wd.digest(native.read_bytes())),claim)
+    import zipfile
+    with zipfile.ZipFile(result['path']) as archive:
+        names=archive.namelist(); manifest=json.loads(archive.read('bundle-manifest.json'))
+        assert 'source/native-observation.json' in names and 'host/source-claim.json' in names
+        assert all('.sqlite' not in name and not name.startswith('monitor/') for name in names)
+        for item in manifest['files']:
+            assert host.wd.digest(archive.read(item['name']))==item['sha256']
+    assert result['operational_accepted'] is False and Path(result['path']).stat().st_size<128*1024*1024
