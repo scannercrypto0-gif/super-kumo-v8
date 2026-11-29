@@ -210,12 +210,53 @@ def execute(args):
     if args.preflight_only:
         return dict(base,status="017_PREFLIGHT_VERIFIED_NO_RESEARCH_RUN")
     result = run(**plan)
-    need(result["secretary"]["status"] == "WAIT_RESEARCH_REVIEW" and
-         result["secretary"]["trading_authority"] == "NONE",
+    wait = result["secretary"]
+    need(wait["status"] == "WAIT_RESEARCH_REVIEW" and
+         wait["trading_authority"] == "NONE",
          "017_SECRETARY_WAIT_OR_NO_AUTHORITY")
-    return dict(base,status="017_BOUNDED_RETROSPECTIVE_RESEARCH_COMPLETED",
-                manual_strategy_only=True,discoverer="NOT_RUN_SEPARATE_PROOF_REQUIRED",
-                result=result,orders=0)
+    # An immutable, privacy-scoped evidence receipt survives process replay.
+    # Transient invocation receipts can change; only canonical experiment and
+    # durable Secretary-route parents define this stable evidence identity.
+    evidence = dict(schema="aql.017.owner-private-research-evidence.v1",
+                    plan_sha256=plan_hash, export_sha256=pin,
+                    registry_sha256=args.registry_sha256,
+                    query_sha256=query["query_sha256"],
+                    source_use_reference_sha256=sha256(args.rights_reference.encode("utf-8")).hexdigest(),
+                    strategy_sha256=STRATEGY_SHA,
+                    experiment_id=wait["experiment_id"],
+                    factory_package_sha256=wait["factory_package_sha256"],
+                    secretary_route_sha256=wait["secretary_route_sha256"],
+                    secretary_status=wait["status"],
+                    signal_census=result["opportunities"],
+                    modeled_summary=result["modeled"],
+                    historical_pit="NOT_ATTESTED", scientific_oos="NOT_ATTESTED",
+                    discoverer="NOT_RUN_SEPARATE_PROOF_REQUIRED",
+                    trading_authority="NONE", orders=0)
+    evidence_raw = json.dumps(evidence,sort_keys=True,separators=(",",":"),
+                              allow_nan=False).encode("utf-8")
+    evidence_sha = sha256(evidence_raw).hexdigest()
+    write_immutable(output/"private-research-evidence.json",evidence_raw)
+    need(sha256((output/"private-research-evidence.json").read_bytes()).hexdigest()
+         == evidence_sha,"017_EVIDENCE_READBACK_DRIFT")
+    public = dict(schema="aql.017.sanitized-research-status.v1",
+                  status="017_BOUNDED_RETROSPECTIVE_RESEARCH_COMPLETED",
+                  private_evidence_sha256=evidence_sha,
+                  plan_sha256=plan_hash,export_sha256=pin,
+                  registry_sha256=args.registry_sha256,
+                  query_sha256=source_query_pin(query),
+                  strategy_sha256=STRATEGY_SHA,
+                  experiment_id=wait["experiment_id"],
+                  factory_package_sha256=wait["factory_package_sha256"],
+                  secretary_route_sha256=wait["secretary_route_sha256"],
+                  secretary_status="WAIT_RESEARCH_REVIEW",
+                  opportunity_counts=result["opportunities"],
+                  scientific_oos="NOT_ATTESTED",historical_pit="NOT_ATTESTED",
+                  discoverer="NOT_RUN_SEPARATE_PROOF_REQUIRED",orders=0,
+                  evidence_class="OWNER_HOST_RUN_PENDING_INDEPENDENT_AUDIT")
+    write_immutable(output/"sanitized-research-status.json",
+                    json.dumps(public,sort_keys=True,separators=(",",":"),
+                               allow_nan=False).encode("utf-8"))
+    return public
 
 
 def main():
