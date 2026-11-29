@@ -155,3 +155,26 @@ def test_interrupted_export_publish_never_exposes_partial_file(tmp_path, monkeyp
     write_immutable(target, b'{"sealed":true}')
     with pytest.raises(ValueError, match="017_OUTPUT_CONFLICT"):
         write_immutable(target, b'{}')
+
+
+def test_prepare_private_intake_is_pinned_replay_and_never_runs_factory(tmp_path):
+    import json
+    from tools.atlas_017_owner_one_shot import prepare_intake
+
+    args = prepare(tmp_path)
+    result = prepare_intake(args)
+    assert result == prepare_intake(args)
+    assert result["status"] == "CORE_017_SOURCE_INTAKE_READY"
+    assert result["original_run"] == "NOT_STARTED"
+    assert not (args.output / "results").exists()
+    raw = (args.output / result["private_intake_name"]).read_bytes()
+    assert sha256(raw).hexdigest() == result["private_intake_sha256"]
+    intake = json.loads(raw)
+    assert intake["schema"] == "aql.017.private-owner-intake.v1"
+    assert intake["environment"]["ATLAS017_DETACHED_ROOT"] == str(args.detached_root)
+    assert intake["environment"]["ATLAS017_REGISTRY_SHA256"] == args.registry_sha256
+    assert "ATLAS017_DETACHED_EXPORT" not in intake["environment"]
+
+    args.rights_reference = ""
+    with pytest.raises(ValueError, match="017_MISSING_RIGHTS"):
+        prepare_intake(args)

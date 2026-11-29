@@ -5,6 +5,7 @@ writes, historical PIT/OOS claims, scheduler, broker or new evaluation engine.
 """
 from __future__ import annotations
 import argparse
+from copy import copy
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from hashlib import sha256
@@ -317,6 +318,43 @@ def execute(args):
     return public
 
 
+def prepare_intake(args):
+    """Build the private launcher input only after the native source preflight."""
+    preflight = copy(args)
+    preflight.preflight_only = True
+    checked = execute(preflight)
+    need(checked["status"] == "017_PREFLIGHT_VERIFIED_NO_RESEARCH_RUN",
+         "017_INTAKE_PREFLIGHT_REQUIRED")
+    env = dict(
+        ATLAS017_REGISTRY_SHA256=args.registry_sha256,
+        ATLAS017_CUSTODY_REFERENCE=args.custody_reference,
+        ATLAS017_RIGHTS_REFERENCE=args.rights_reference,
+        ATLAS017_ALLOWED_START_MS=str(args.allowed_start_ms),
+        ATLAS017_ALLOWED_END_MS=str(args.allowed_end_ms),
+        ATLAS017_HOLDOUT_START_MS=str(args.holdout_start_ms),
+        ATLAS017_VALID_UNTIL_MS=str(args.valid_until_ms),
+        ATLAS017_OUTPUT_ROOT=str(safe(args.output)),
+    )
+    if args.export is not None:
+        env.update(ATLAS017_DETACHED_EXPORT=str(safe(args.export)),
+                   ATLAS017_EXPORT_SHA256=args.export_sha256)
+    else:
+        env["ATLAS017_DETACHED_ROOT"] = str(safe(args.detached_root))
+    document = {"schema": "aql.017.private-owner-intake.v1", "environment": env}
+    raw = json.dumps(document, sort_keys=True, separators=(",", ":"),
+                     allow_nan=False).encode("utf-8")
+    need(len(raw) <= 16384, "017_INTAKE_SIZE")
+    name = "private-owner-intake.json"
+    target = safe(args.output) / name
+    write_immutable(target, raw)
+    pin = sha256(raw).hexdigest()
+    need(sha256(target.read_bytes()).hexdigest() == pin, "017_INTAKE_READBACK_DRIFT")
+    return dict(checked, status="CORE_017_SOURCE_INTAKE_READY",
+                private_intake_name=name, private_intake_sha256=pin,
+                original_run="NOT_STARTED")
+
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--detached-root",type=Path)
@@ -330,10 +368,12 @@ def main():
     parser.add_argument("--valid-until-ms",type=int,required=True)
     parser.add_argument("--holdout-start-ms",type=int,required=True)
     parser.add_argument("--output",type=Path,required=True)
-    parser.add_argument("--preflight-only",action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--preflight-only", action="store_true")
+    mode.add_argument("--prepare-intake", action="store_true")
     args = parser.parse_args()
     try:
-        result = execute(args)
+        result = prepare_intake(args) if args.prepare_intake else execute(args)
     except (ValueError, OSError, KeyError, TypeError) as exc:
         print(json.dumps(dict(status="BLOCKED_EXACT",reason=str(exc),
                               original_run="NOT_COMPLETED")),file=sys.stderr)
