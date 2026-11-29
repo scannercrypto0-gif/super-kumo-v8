@@ -114,6 +114,24 @@ def detached_export(args, output):
          not any(root.glob("bars/*.sqlite-shm")) and
          not any(root.glob("bars/*.sqlite-journal")),
          "017_NOT_QUIESCENT_DETACHED_SNAPSHOT")
+    # Metadata-only ceiling BEFORE Registry's full source-provenance traversal.
+    # Larger detached stores require an already sanctioned <=8MiB native export.
+    file_count, total_bytes = 0, 0
+    for section in ("catalog", "bars", "raw", "receipts", "quarantine"):
+        folder = root/section
+        if not folder.exists():
+            continue
+        for directory, dirs, files in os.walk(folder, followlinks=False):
+            for name in dirs:
+                safe(Path(directory)/name)
+            for name in files:
+                item = safe(Path(directory)/name)
+                need(item.is_file() and item.stat().st_nlink == 1,
+                     "017_UNSAFE_DETACHED_FILE")
+                file_count += 1
+                total_bytes += item.stat().st_size
+                need(file_count <= 1024 and total_bytes <= 256*1024*1024,
+                     "017_DETACHED_SOURCE_RESOURCE_CAP_USE_EXPORT")
     warehouse = HistoricalWarehouse(root, test_root=True)
     registry = snapshot(warehouse)
     need(registry["snapshot_sha256"] == args.registry_sha256 and
