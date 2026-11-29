@@ -39,3 +39,6 @@ try{
 }finally{
     if((Split-Path -Leaf $root) -match '^atlas-child-failure-[0-9a-f]{32}$'){Remove-Item -LiteralPath $root -Recurse -Force}
 }
+
+# The nonzero native exit above is an expected fixture outcome.
+exit 0
