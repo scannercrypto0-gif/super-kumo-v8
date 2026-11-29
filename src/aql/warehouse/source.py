@@ -15,6 +15,27 @@ import os
 
 from .storage import need, seal
 
+
+class TransferBudget:
+    """Cooperative acquisition deadline and strict received-body byte ceiling."""
+    def __init__(self, *, max_seconds, max_bytes, clock=time.monotonic):
+        need(type(max_seconds) is int and 1 <= max_seconds <= 86400, "SOURCE_TIME_BOUND")
+        need(type(max_bytes) is int and 1 <= max_bytes <= 150000000000, "SOURCE_WIRE_BOUND")
+        self.clock, self.deadline, self.maximum, self.received = clock, clock()+max_seconds, max_bytes, 0
+        self.max_seconds = max_seconds
+
+    def check(self):
+        need(self.clock() < self.deadline, "SOURCE_RUN_DEADLINE")
+
+    def read(self, response, maximum):
+        self.check()
+        need(self.received < self.maximum, "SOURCE_RUN_BYTES")
+        raw = response.read(min(maximum, self.maximum-self.received))
+        self.received += len(raw)
+        self.check()
+        return raw
+
+
 HOST = 'https://data.binance.vision/'
 LIST_HOST = 'https://s3-ap-northeast-1.amazonaws.com/data.binance.vision'
 KEY = re.compile(r'data/spot/(monthly|daily)/klines/BTCUSDT/1m/(BTCUSDT-1m-(\d{4}-\d{2}(?:-\d{2})?)\.zip)')
@@ -28,27 +49,49 @@ class NoRedirect(HTTPRedirectHandler):
 
 
 class VisionHTTP:
-    def __init__(self, *, authority, opener=None):
+    def __init__(self, *, authority, opener=None, budget=None):
         need(type(authority) is dict and all(type(authority.get(k)) is str
              and authority[k].strip() for k in ('bulk_download_ref', 'source_rights_ref',
                                                'network_permission_ref')), 'SOURCE_AUTHORIZATION_REQUIRED')
         self.authority = dict(authority)
         self.opener = opener or build_opener(NoRedirect()).open
         self.last = 0.0
+        self.budget = budget
+        self.checksums = {}
 
     def open(self, url, headers=None):
         need(url.startswith(HOST + 'data/spot/') or url.startswith(LIST_HOST + '?'),
              'SOURCE_HOST_DENIED')
+        if self.budget: self.budget.check()
         delay = max(0, 0.25 - (time.monotonic() - self.last))
         if delay:
             time.sleep(delay)
         self.last = time.monotonic()
-        return self.opener(Request(url, headers=headers or {}), timeout=30)
+        if self.budget: self.budget.check()
+        timeout = min(30, max(0.001, self.budget.deadline-self.budget.clock())) if self.budget else 30
+        return self.opener(Request(url, headers=headers or {}), timeout=timeout)
+
+    def read(self, response, maximum):
+        return self.budget.read(response, maximum) if self.budget else response.read(maximum)
+
+    def publisher_pin(self, key):
+        need(KEY.fullmatch(key) is not None, "ARCHIVE_KEY_INVALID")
+        name = KEY.fullmatch(key).group(2)
+        checksum = self.small(HOST + key + ".CHECKSUM", 512)
+        matched = re.fullmatch(rb"([a-fA-F0-9]{64})[ \t]+\*?" + re.escape(name.encode()) + rb"\s*", checksum)
+        need(matched is not None, "PUBLISHER_CHECKSUM_SCHEMA")
+        self.checksums[key] = checksum
+        return matched.group(1).decode().lower()
 
     def small(self, url, maximum):
+        if self.budget:
+            # Small metadata requires its complete bounded read, never a prefix
+            # clipped by the run ceiling and mistaken for the complete object.
+            self.budget.check()
+            need(self.budget.maximum-self.budget.received >= maximum+1, 'SOURCE_RUN_BYTES')
         with self.open(url) as response:
             need(response.status == 200, 'SOURCE_HTTP_STATUS')
-            raw = response.read(maximum + 1)
+            raw = self.read(response, maximum + 1)
         need(len(raw) <= maximum, 'SOURCE_RESPONSE_BOUND')
         return raw
 
@@ -92,7 +135,9 @@ class VisionHTTP:
     def acquire(self, warehouse, key, *, expected_size=None):
         need(KEY.fullmatch(key) is not None, 'ARCHIVE_KEY_INVALID')
         name = KEY.fullmatch(key).group(2)
-        checksum = self.small(HOST + key + '.CHECKSUM', 512)
+        if key not in self.checksums:
+            self.publisher_pin(key)
+        checksum = self.checksums.pop(key)
         matched = re.fullmatch(rb'([a-fA-F0-9]{64})[ \t]+\*?' + re.escape(name.encode()) + rb'\s*', checksum)
         need(matched is not None, 'PUBLISHER_CHECKSUM_SCHEMA')
         pin = matched.group(1).decode().lower()
@@ -129,14 +174,14 @@ class VisionHTTP:
                     with part.open('ab' if offset else 'wb') as stream:
                         remaining = total - offset
                         while remaining:
-                            block = response.read(min(1024 * 1024, remaining))
+                            block = self.read(response, min(1024 * 1024, remaining))
                             need(block, 'DOWNLOAD_INTERRUPTED')
                             warehouse.budget(len(block))
                             stream.write(block)
                             stream.flush()
                             os.fsync(stream.fileno())
                             remaining -= len(block)
-                        need(not response.read(1), 'SOURCE_LENGTH_OVERFLOW')
+                        need(not self.read(response, 1), 'SOURCE_LENGTH_OVERFLOW')
             if seal(part.read_bytes()) != pin:
                 destination = warehouse.path(f'quarantine/{pin}-{seal(part.read_bytes())}.zip')
                 need(not destination.exists(), 'QUARANTINE_ALREADY_PRESENT')

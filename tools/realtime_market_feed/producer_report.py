@@ -64,7 +64,7 @@ class RealtimeReporter:
         self._last_gap_count = 0
         self._stopped = False
 
-    def publish(self, state, *, observed_ms, published_ms, force=False):
+    def publish(self, state, *, observed_ms, published_ms, force=False, _isolation_token=None, _isolation_directory=None):
         _need(type(observed_ms) is int and observed_ms > 0 and
               type(published_ms) is int and published_ms >= observed_ms,
               "REALTIME_REPORT_CLOCK")
@@ -144,7 +144,17 @@ class RealtimeReporter:
             _need(destination.is_file() and destination.stat().st_nlink == 1 and
                   destination.read_bytes() == raw, "REALTIME_REPORT_REPLAY_CONFLICT")
         else:
-            fd, name = tempfile.mkstemp(prefix=".realtime-pending-", dir=root)
+            if _isolation_token is not None:
+                _need(type(_isolation_token) is str and re.fullmatch(r"[0-9a-f]{32}", _isolation_token),
+                      "REALTIME_REPORT_ISOLATION_TOKEN")
+                temporary_root = _safe_path(_isolation_directory)
+                _need(temporary_root.parent == root and
+                      temporary_root.name == ".optional-report-"+_isolation_token+".d" and
+                      temporary_root.is_dir(), "REALTIME_REPORT_ISOLATION_TOKEN")
+                name = temporary_root/"pending"
+                fd = os.open(name, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            else:
+                fd, name = tempfile.mkstemp(prefix=".realtime-pending-", dir=root)
             try:
                 with os.fdopen(fd, "wb") as stream:
                     stream.write(raw); stream.flush(); os.fsync(stream.fileno())
@@ -163,3 +173,30 @@ class RealtimeReporter:
         self._stopped = stopped
         return dict(name=destination.name, sha256=hashlib.sha256(raw).hexdigest(),
                     sequence=body["sequence"])
+
+
+def publish_isolated(report_root, *, protected_root, state, observed_ms,
+                     published_ms, sequence, prior=None, _isolation_token=None, _isolation_directory=None):
+    """One transient worker; native parent supplies only its commit-memory cursor.
+
+    No source DB opens or directory search occur here. The externally consumed
+    report remains the existing schema and cannot become native authority.
+    """
+    _need(type(sequence) is int and 0 <= sequence < MAX_REPORTS_PER_RUN,
+          "REALTIME_REPORT_SEQUENCE")
+    reporter = RealtimeReporter(report_root, protected_root)
+    reporter.sequence = sequence
+    if prior is not None:
+        _need(type(prior) is dict and type(prior.get("state")) is dict and
+              type(prior.get("observed_ms")) is int,
+              "REALTIME_REPORT_PRIOR")
+        previous = prior["state"]
+        reporter.last_observed_ms = prior["observed_ms"]
+        reporter.run_id = previous.get("run_id")
+        reporter._last_commit = (previous.get("committed_final_bars_this_run"),
+            previous.get("last_committed_ms"), previous.get("last_final_close_ms"),
+            previous.get("last_receipt_sha256"), previous.get("last_source_event_sha256"))
+        reporter._last_gap_count = previous.get("gaps_detected_this_run")
+        reporter._stopped = previous.get("run_stopped", False)
+    return reporter.publish(state, observed_ms=observed_ms, published_ms=published_ms,
+                            force=True, _isolation_token=_isolation_token, _isolation_directory=_isolation_directory)

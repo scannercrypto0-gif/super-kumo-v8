@@ -1,0 +1,33 @@
+name: Operational019 WS diagnostics offline
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/operational-019-ws-diagnostics.yml'
+      - 'tools/atlas_ws_runtime_imports.py'
+      - 'tools/atlas_ws_child_failure.psm1'
+      - 'tools/test_atlas_ws_runtime_imports.py'
+      - 'tools/test_atlas_ws_child_failure.ps1'
+
+permissions:
+  contents: read
+
+jobs:
+  diagnostics:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install pytest
+      - run: python -m pytest -q tools/test_atlas_ws_runtime_imports.py
+      - run: ./tools/test_atlas_ws_child_failure.ps1
+        shell: pwsh
+      - if: runner.os == 'Windows'
+        run: ./tools/test_atlas_ws_child_failure.ps1
+        shell: powershell

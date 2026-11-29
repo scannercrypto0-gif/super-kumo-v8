@@ -111,10 +111,10 @@ def early_enum(value, key):
     return value if type(value) is str and value in allowed else "UNRECOGNIZED"
 
 
-def early_ranges(value):
+def early_ranges(value, *, limit=32):
     if type(value) is not list:
         return []
-    return [pair for pair in value[:32]
+    return [pair for pair in value[:limit]
             if type(pair) is list and len(pair) == 2
             and all(type(x) is int and x >= 0 for x in pair)
             and pair[0] < pair[1]]
@@ -420,6 +420,10 @@ class SnapshotReader:
         if type(raw_lanes) is not dict or set(raw_lanes) != set(LANES):
             raise ValueError("EARLY_LANES_INVALID")
         lanes = {}
+        limits = snapshot.get('limits') or {}
+        terminal_ranges = (64 if limits.get('history_terminal_max_bytes') == 512 * 1024
+                           and limits.get('history_range_limit') == 64
+                           and is_sha256((snapshot.get('inputs') or {}).get('history', {}).get('file_sha256')) else 32)
         for name in LANES:
             raw = raw_lanes[name]
             if type(raw) is not dict or raw.get("lane") != name or raw.get("status") not in allowed:
@@ -431,11 +435,11 @@ class SnapshotReader:
             if name == "history":
                 counters = report.get("counters") if type(report.get("counters")) is dict else {}
                 gaps = {"unresolved_ranges": bounded_int(report.get("unresolved_gaps")) or 0,
-                        "unresolved_gap_ranges": early_ranges(report.get("unresolved_gap_ranges")),
+                        "unresolved_gap_ranges": early_ranges(report.get("unresolved_gap_ranges"), limit=terminal_ranges),
                         "source_obstacles": bounded_int(report.get("source_obstacles")) or 0,
                         "registry_gaps": bounded_int(counters.get("registry_gaps")) or 0,
-                        "registry_gap_ranges": early_ranges(report.get("registry_gap_ranges")),
-                        "registry_unavailable_ranges": early_ranges(report.get("registry_unavailable_ranges"))}
+                        "registry_gap_ranges": early_ranges(report.get("registry_gap_ranges"), limit=terminal_ranges),
+                        "registry_unavailable_ranges": early_ranges(report.get("registry_unavailable_ranges"), limit=terminal_ranges)}
                 progress = {key: value for key, value in counters.items()
                             if key in {"archives_imported", "inserted_rows", "event_watermark",
                                        "physical_rows", "source_count", "last_open_ms",
@@ -459,7 +463,10 @@ class SnapshotReader:
                         if k in {"source_day_ms", "source_key", "source_zip_sha256", "checksum_sha256",
                             "source_receipt_sha256", "import_receipt_sha256", "warehouse_report_sha256",
                             "registry_snapshot_sha256", "registry_event_watermark", "observation_ms", "sequence",
-                            "report_file_sha256", "worker_health", "trust_scope"}}
+                            "report_file_sha256", "worker_health", "trust_scope", "evidence_kind",
+                            "source_observation_ms", "original_published_ms", "registry_event_as_of_ms",
+                            "registry_observed_ms", "import_started_ms", "import_returned_ms",
+                            "source_catalog_sha256", "observation_scope", "current_registry_state"}}
             else:
                 progress = {"source_class": "FORWARD_UNQUALIFIED" if raw.get("source_schema") == "aql.realtime.producer-bounded-report.v1" else "LIVE_CAPTURE",
                             "status": early_enum(report.get("status"), "live_status"),
