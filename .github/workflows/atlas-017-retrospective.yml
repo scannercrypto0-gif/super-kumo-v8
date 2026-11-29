@@ -6,6 +6,7 @@ on:
       - research_wp_r0/aql_warehouse_research_export_v1.py
       - tools/atlas_017_research.py
       - tools/atlas_017_owner_one_shot.py
+      - tools/RUN-017-ONE-SHOT.ps1
       - tools/atlas_h_generic_secretary_bridge.py
       - tools/scanner_strategy_f/research_strategy_plugin.py
       - tests/test_atlas_017_research.py
@@ -33,3 +34,11 @@ jobs:
       - run: python -m pip install pytest==9.0.2
       - run: python -B -m pytest -q tests/test_atlas_017_research.py tests/test_atlas_017_owner_one_shot.py
       - run: python -B tests/check_generic_h_real_research_authority.py
+      - name: Parse owner one-shot PowerShell (Windows only)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $tokens = $null
+          $errors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile('tools/RUN-017-ONE-SHOT.ps1', [ref]$tokens, [ref]$errors) | Out-Null
+          if ($errors.Count -ne 0) { throw ($errors | Out-String) }
