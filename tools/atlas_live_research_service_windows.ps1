@@ -43,23 +43,59 @@ function Archive-ExecutionClaim([string]$Outcome) {
 }
 
 function Invoke-CapturedCycle([string]$Python,[string[]]$Arguments) {
-    # PS5 native stderr must be captured, not promoted to a terminating
-    # NativeCommandError before the original exit code can be recorded.
-    $previousAction=$ErrorActionPreference
+    $start=[Diagnostics.ProcessStartInfo]::new()
+    $start.FileName=$Python
+    # ProcessStartInfo.Arguments is the common PS5/PS7 API. Quote according to
+    # the native argv rules, including trailing backslashes and literal quotes.
+    $encoded=foreach($argument in $Arguments){
+        '"'+(($argument -replace '(\\*)"', '$1$1\"') -replace '(\\+)$', '$1$1')+'"'
+    }
+    $start.Arguments=$encoded -join ' '
+    $start.WorkingDirectory=(Get-Location).ProviderPath
+    $start.UseShellExecute=$false
+    $start.RedirectStandardOutput=$true
+    $start.RedirectStandardError=$true
+    $start.StandardOutputEncoding=[Text.Encoding]::UTF8
+    $start.StandardErrorEncoding=[Text.Encoding]::UTF8
+    $start.EnvironmentVariables['PYTHONIOENCODING']='utf-8'
+    $process=[Diagnostics.Process]::Start($start)
     try {
-        $ErrorActionPreference='Continue'
-        $rows=@(& $Python @Arguments 2>&1)
-        $code=$LASTEXITCODE
-    } finally {$ErrorActionPreference=$previousAction}
-    if($null -eq $code){$code=-1}
-    return [pscustomobject]@{exit_code=[int]$code;records=@($rows)}
+        $streams=@(
+            @{reader=$process.StandardOutput;prefix=[Text.StringBuilder]::new();buffer=[char[]]::new(4096);truncated=$false},
+            @{reader=$process.StandardError;prefix=[Text.StringBuilder]::new();buffer=[char[]]::new(4096);truncated=$false}
+        )
+        foreach($stream in $streams){
+            $stream.task=$stream.reader.ReadAsync($stream.buffer,0,$stream.buffer.Length)
+        }
+        while($true){
+            $pending=@($streams | Where-Object { $null -ne $_.task })
+            if(!$pending.Count){break}
+            $index=[Threading.Tasks.Task]::WaitAny([Threading.Tasks.Task[]]@($pending | ForEach-Object {$_.task}))
+            $stream=$pending[$index]
+            $count=$stream.task.GetAwaiter().GetResult()
+            if(!$count){$stream.task=$null;continue}
+            $retain=[Math]::Min($count,65536-$stream.prefix.Length)
+            if($retain){$null=$stream.prefix.Append($stream.buffer,0,$retain)}
+            if($retain -lt $count){$stream.truncated=$true}
+            $stream.task=$stream.reader.ReadAsync($stream.buffer,0,$stream.buffer.Length)
+        }
+        $process.WaitForExit()
+        $stdout=$streams[0].prefix.ToString()
+        $stderr=$streams[1].prefix.ToString()
+        $records=foreach($text in @($stdout,$stderr)){
+            if($text.Length){$text.TrimEnd([char]10,[char]13) -split '\r?\n'}
+        }
+        return [pscustomobject]@{exit_code=$process.ExitCode;records=@($records);
+            stdout=$stdout;
+            truncated=($streams[0].truncated -or $streams[1].truncated)}
+    } finally {$process.Dispose()}
 }
 
-function New-ChildFailureRecord([string]$Phase,[int]$ChildExitCode,[object[]]$Output,[string]$ConfigPin,[string]$CyclePin,[long]$SlotMs,[long]$ObservedMs) {
+function New-ChildFailureRecord([string]$Phase,[int]$ChildExitCode,[object[]]$Output,[string]$ConfigPin,[string]$CyclePin,[long]$SlotMs,[long]$ObservedMs,[bool]$CaptureTruncated=$false) {
     if($Phase -cnotin @('PLAN','LIVE') -or $ChildExitCode -eq 0 -or
         $ConfigPin -cnotmatch '^[a-f0-9]{64}$' -or $CyclePin -cnotmatch '^[a-f0-9]{64}$' -or
         $SlotMs -le 0 -or $SlotMs%900000L -ne 0 -or $ObservedMs -lt $SlotMs){throw 'LIVE_SERVICE_FAILURE_EVIDENCE_SCOPE'}
-    $text=[Text.StringBuilder]::new();$truncated=$false;$captured=0
+    $text=[Text.StringBuilder]::new();$truncated=$CaptureTruncated;$captured=0
     foreach($item in $Output){
         if($captured -ge 512 -or $text.Length -ge 65536){$truncated=$true;break}
         $line=[string]$item
@@ -99,7 +135,7 @@ function New-ChildFailureRecord([string]$Phase,[int]$ChildExitCode,[object[]]$Ou
     return $body
 }
 
-function Save-ChildFailureRecord([string]$State,[string]$Phase,[int]$ChildExitCode,[object[]]$Output,[long]$SlotMs) {
+function Save-ChildFailureRecord([string]$State,[string]$Phase,[int]$ChildExitCode,[object[]]$Output,[long]$SlotMs,[bool]$CaptureTruncated=$false) {
     $expected=[IO.Path]::GetFullPath((Join-Path $segments ([string]$SlotMs)))
     if([IO.Path]::GetFullPath($State) -cne $expected){throw 'LIVE_SERVICE_FAILURE_EVIDENCE_PATH'}
     $cursor=[IO.DirectoryInfo]::new($expected)
@@ -110,7 +146,7 @@ function Save-ChildFailureRecord([string]$State,[string]$Phase,[int]$ChildExitCo
     }
     $cycle=Join-Path $cfg.tree 'tools/atlas_live_research_cycle.py'
     $cyclePin=(Get-FileHash -LiteralPath $cycle -Algorithm SHA256).Hash.ToLowerInvariant()
-    $record=New-ChildFailureRecord $Phase $ChildExitCode $Output $ConfigSha256 $cyclePin $SlotMs ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())
+    $record=New-ChildFailureRecord $Phase $ChildExitCode $Output $ConfigSha256 $cyclePin $SlotMs ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()) $CaptureTruncated
     $null=[IO.Directory]::CreateDirectory($expected)
     $destination=Join-Path $expected ('child-failure-'+$Phase+'-'+$record.sha256+'.json')
     $bytes=[Text.Encoding]::UTF8.GetBytes(($record|ConvertTo-Json -Compress))
@@ -384,11 +420,12 @@ try {
         $planCapture=Invoke-CapturedCycle $cfg.python @('-B','-m','tools.atlas_live_research_cycle','plan','--slot',[string]$slot,'--bars','8','--sustained-research')
         $planRaw=@($planCapture.records);$planCode=$planCapture.exit_code
         if($planCode){
-            try{Save-ChildFailureRecord $state 'PLAN' $planCode $planRaw $slot}
+            try{Save-ChildFailureRecord $state 'PLAN' $planCode $planRaw $slot $planCapture.truncated}
             catch{Record 'CHILD_FAILURE_EVIDENCE_UNAVAILABLE' 'LIVE_SERVICE_FAILURE_EVIDENCE_WRITE_FAILED' $slot}
             throw 'LIVE_SERVICE_PLAN_FAILED'
         }
-        $plan=($planRaw -join "`n") | ConvertFrom-Json
+        if($planCapture.truncated){throw 'LIVE_SERVICE_PLAN_OUTPUT_BOUND'}
+        $plan=$planCapture.stdout | ConvertFrom-Json
         $qualPath=Join-Path $root 'qualification.json'
         @{plan_sha256=$plan.sha256;endpoint=$plan.plan.endpoint;state_path=$state;raw_retention_ms=0;
             clock_checked_ms=$checked;clock_uncertainty_ms=$uncertainty;source_rights_ref=$cfg.source_rights_ref;
@@ -414,16 +451,18 @@ try {
         $liveCapture=Invoke-CapturedCycle $cfg.python @('-B','-m','tools.atlas_live_research_cycle','live','--slot',[string]$slot,'--bars','8','--sustained-research','--state',$state,'--pin',$plan.sha256,'--pilot-qualification',$qualPath,'--pilot-qualification-sha256',$pin)
         $result=@($liveCapture.records);$code=$liveCapture.exit_code
         if ($code) {
-            try{Save-ChildFailureRecord $state 'LIVE' $code $result $slot}
+            try{Save-ChildFailureRecord $state 'LIVE' $code $result $slot $liveCapture.truncated}
             catch{Record 'CHILD_FAILURE_EVIDENCE_UNAVAILABLE' 'LIVE_SERVICE_FAILURE_EVIDENCE_WRITE_FAILED' $slot}
             $reason='LIVE_SERVICE_SEGMENT_FAILED'
             foreach($line in $result) {
+                if($liveCapture.truncated){break}
                 if ([string]$line -match '^ValueError: (PILOT_STOP_[A-Za-z0-9_]{1,120})$') {$reason=$Matches[1]}
             }
             $segmentFailure=$true
             throw $reason
         }
-        $last=$result[-1] | ConvertFrom-Json
+        if($liveCapture.truncated){throw 'LIVE_SERVICE_SEGMENT_OUTPUT_BOUND'}
+        $last=($liveCapture.stdout.TrimEnd([char]10,[char]13) -split '\r?\n')[-1] | ConvertFrom-Json
         if ($last.status -eq 'STOPPED_BY_OPERATOR') {
             if (!(Test-Path -LiteralPath $stop)) {New-Item -ItemType File -Path $stop | Out-Null}
             Record 'STOPPED' 'OPERATOR_STOP_REQUESTED' $slot
