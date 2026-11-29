@@ -87,3 +87,16 @@ def test_sealed_holdout_and_expired_rights_denied(tmp_path):
     args.valid_until_ms = 4102444800000
     with pytest.raises(ValueError, match="017_MISSING_RIGHTS_OR_EXTERNAL_CUSTODY_EVIDENCE"):
         execute(args)
+
+
+def test_detached_snapshot_containing_sealed_holdout_never_traversed(tmp_path):
+    wh = warehouse(tmp_path/"detached")
+    raw, checksum = fixture(count=1440)
+    with wh.writer():
+        wh.import_archive(raw, checksum, KEY, observed_ms=START+DAY)
+    native = wh.query("15m",START,START+480*60000,
+                      cutoff_ms=START+DAY,include_registry=True)
+    args = options(tmp_path,native["registry"]["snapshot_sha256"])
+    args.holdout_start_ms = START+480*60000
+    with pytest.raises(ValueError, match="017_DETACHED_ROOT_CONTAINS_SEALED_HOLDOUT_USE_EXPORT"):
+        execute(args)
