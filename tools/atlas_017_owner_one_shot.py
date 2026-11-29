@@ -5,6 +5,7 @@ writes, historical PIT/OOS claims, scheduler, broker or new evaluation engine.
 """
 from __future__ import annotations
 import argparse
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from hashlib import sha256
 import json
@@ -13,6 +14,7 @@ from pathlib import Path
 import shutil
 import stat
 import sys
+import tempfile
 
 from research_wp_r0.strategy_definition import StrategyDefinition
 from research_wp_r0.aql_warehouse_research_export_v1 import query_export, need
@@ -67,11 +69,40 @@ def write_immutable(path, raw):
     if path.exists():
         need(path.is_file() and path.stat().st_nlink == 1 and
              path.read_bytes() == raw, "017_OUTPUT_CONFLICT")
-    else:
-        with path.open("xb") as stream:
+        return
+    fd, temporary = tempfile.mkstemp(prefix=".017-pending-", dir=path.parent)
+    try:
+        with os.fdopen(fd, "wb") as stream:
             stream.write(raw)
             stream.flush()
             os.fsync(stream.fileno())
+        try:
+            os.link(temporary, path)
+        except FileExistsError:
+            path = safe(path)
+            need(path.is_file() and path.stat().st_nlink == 1
+                 and path.read_bytes() == raw, "017_OUTPUT_CONFLICT")
+    finally:
+        Path(temporary).unlink(missing_ok=True)
+
+
+@contextmanager
+def detached_read_lock(root):
+    """Reserve the existing Warehouse writer byte without invoking writer recovery."""
+    target = safe(root / "catalog/writer.lock")
+    need(target.is_file() and target.stat().st_nlink == 1, "017_DETACHED_LOCK_INVALID")
+    with target.open("r+b") as stream:
+        try:
+            if os.name == "nt":
+                import msvcrt
+                msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            raise ValueError("017_DETACHED_WRITER_BUSY") from exc
+        # Both kernels release the range/flock when the handle closes.
+        yield
 
 
 def frozen_assets():
@@ -104,61 +135,62 @@ def detached_export(args, output):
     from aql.warehouse.registry import snapshot
 
     root = safe(args.detached_root)
-    need(root.is_dir() and
-         os.path.normcase(str(root)) != os.path.normcase(str(Path("E:/ATLAS/DataWarehouse").absolute())),
+    live = Path("E:/ATLAS/DataWarehouse").absolute()
+    need(root.is_dir() and not root.is_relative_to(live) and not live.is_relative_to(root),
          "017_LIVE_ROOT_OR_INVALID_CUSTODY")
     need(not root.is_relative_to(output) and not output.is_relative_to(root),
          "017_OUTPUT_SOURCE_OVERLAP")
-    need((root/"catalog/warehouse-policy.json").is_file() and
-         not any(root.glob("bars/*.sqlite-wal")) and
-         not any(root.glob("bars/*.sqlite-shm")) and
-         not any(root.glob("bars/*.sqlite-journal")),
-         "017_NOT_QUIESCENT_DETACHED_SNAPSHOT")
-    # Metadata-only ceiling BEFORE Registry's full source-provenance traversal.
-    # Larger detached stores require an already sanctioned <=8MiB native export.
-    file_count, total_bytes = 0, 0
-    for section in ("catalog", "bars", "raw", "receipts", "quarantine"):
-        folder = root/section
-        if not folder.exists():
-            continue
-        for directory, dirs, files in os.walk(folder, followlinks=False):
-            for name in dirs:
-                safe(Path(directory)/name)
-            for name in files:
-                item = safe(Path(directory)/name)
-                need(item.is_file() and item.stat().st_nlink == 1,
-                     "017_UNSAFE_DETACHED_FILE")
-                file_count += 1
-                total_bytes += item.stat().st_size
-                need(file_count <= 1024 and total_bytes <= 256*1024*1024,
-                     "017_DETACHED_SOURCE_RESOURCE_CAP_USE_EXPORT")
-    # Read ONLY the externally pinned Registry metadata before the native
-    # verifier traverses data. Refuse a detached root containing Holdout bars.
-    registry_file = safe(root/"catalog"/"registry"/
-                         ("snapshot-" + args.registry_sha256 + ".json"))
-    need(registry_file.is_file() and registry_file.stat().st_size <= 1024*1024,
-         "017_REGISTRY_METADATA_BUDGET")
-    registry_meta = json.loads(registry_file.read_bytes())
-    from aql.warehouse.storage import canonical
-    need(registry_meta.get("snapshot_sha256") == args.registry_sha256
-         and sha256(canonical({k:v for k,v in registry_meta.items()
-                               if k != "snapshot_sha256"})).hexdigest() == args.registry_sha256,
-         "017_REGISTRY_METADATA_PIN")
-    need(registry_meta.get("last_open_ms") is not None and
-         registry_meta["last_open_ms"] + 60000 <= args.holdout_start_ms,
-         "017_DETACHED_ROOT_CONTAINS_SEALED_HOLDOUT_USE_EXPORT")
-    warehouse = HistoricalWarehouse(root, test_root=True)
-    registry = snapshot(warehouse)
-    need(registry["snapshot_sha256"] == args.registry_sha256 and
-         registry["source_class"] == "RETROSPECTIVE_NON_PIT" and
-         registry["trading_authority"] == "NONE", "017_REGISTRY_EXTERNAL_PIN_DRIFT")
-    start,end = selected_window(registry,args.allowed_start_ms,args.allowed_end_ms)
-    need(end <= registry["as_of_ms"],"017_AVAILABILITY_CUTOFF")
-    native = warehouse.query("15m",start,end,cutoff_ms=registry["as_of_ms"],
-                             max_bars=MAX_BARS,include_registry=True)
-    raw = json.dumps(native,sort_keys=True,separators=(",",":"),
-                     allow_nan=False).encode("utf-8")
-    need(len(raw) <= 8*1024*1024,"017_EXPORT_SIZE")
+    with detached_read_lock(root):
+        need((root/"catalog/warehouse-policy.json").is_file() and
+             not any(root.glob("bars/*.sqlite-wal")) and
+             not any(root.glob("bars/*.sqlite-shm")) and
+             not any(root.glob("bars/*.sqlite-journal")),
+             "017_NOT_QUIESCENT_DETACHED_SNAPSHOT")
+        # Metadata-only ceiling BEFORE Registry's full source-provenance traversal.
+        # Larger detached stores require an already sanctioned <=8MiB native export.
+        file_count, total_bytes = 0, 0
+        for section in ("catalog", "bars", "raw", "receipts", "quarantine"):
+            folder = root/section
+            if not folder.exists():
+                continue
+            for directory, dirs, files in os.walk(folder, followlinks=False):
+                for name in dirs:
+                    safe(Path(directory)/name)
+                for name in files:
+                    item = safe(Path(directory)/name)
+                    need(item.is_file() and item.stat().st_nlink == 1,
+                         "017_UNSAFE_DETACHED_FILE")
+                    file_count += 1
+                    total_bytes += item.stat().st_size
+                    need(file_count <= 1024 and total_bytes <= 256*1024*1024,
+                         "017_DETACHED_SOURCE_RESOURCE_CAP_USE_EXPORT")
+        # Read ONLY the externally pinned Registry metadata before the native
+        # verifier traverses data. Refuse a detached root containing Holdout bars.
+        registry_file = safe(root/"catalog"/"registry"/
+                             ("snapshot-" + args.registry_sha256 + ".json"))
+        need(registry_file.is_file() and registry_file.stat().st_size <= 1024*1024,
+             "017_REGISTRY_METADATA_BUDGET")
+        registry_meta = json.loads(registry_file.read_bytes())
+        from aql.warehouse.storage import canonical
+        need(registry_meta.get("snapshot_sha256") == args.registry_sha256
+             and sha256(canonical({k:v for k,v in registry_meta.items()
+                                   if k != "snapshot_sha256"})).hexdigest() == args.registry_sha256,
+             "017_REGISTRY_METADATA_PIN")
+        need(registry_meta.get("last_open_ms") is not None and
+             registry_meta["last_open_ms"] + 60000 <= args.holdout_start_ms,
+             "017_DETACHED_ROOT_CONTAINS_SEALED_HOLDOUT_USE_EXPORT")
+        warehouse = HistoricalWarehouse(root, test_root=True)
+        registry = snapshot(warehouse)
+        need(registry["snapshot_sha256"] == args.registry_sha256 and
+             registry["source_class"] == "RETROSPECTIVE_NON_PIT" and
+             registry["trading_authority"] == "NONE", "017_REGISTRY_EXTERNAL_PIN_DRIFT")
+        start,end = selected_window(registry,args.allowed_start_ms,args.allowed_end_ms)
+        need(end <= registry["as_of_ms"],"017_AVAILABILITY_CUTOFF")
+        native = warehouse.query("15m",start,end,cutoff_ms=registry["as_of_ms"],
+                                 max_bars=MAX_BARS,include_registry=True)
+        raw = json.dumps(native,sort_keys=True,separators=(",",":"),
+                         allow_nan=False).encode("utf-8")
+        need(len(raw) <= 8*1024*1024,"017_EXPORT_SIZE")
     folder = output/"exports"
     folder.mkdir(exist_ok=True)
     path = folder/"native-query.json"
@@ -167,6 +199,17 @@ def detached_export(args, output):
     query = query_export(path,expected_sha256=pin)
     need(query["manifest_integrity_sha256"] == args.registry_sha256,
          "017_EXPORT_REGISTRY_DRIFT")
+    receipt = dict(schema="aql.017.detached-export-custody.v1", export_sha256=pin,
+                   registry_sha256=args.registry_sha256, query_sha256=query["query_sha256"],
+                   start_ms=start, end_exclusive_ms=end, cutoff_ms=registry["as_of_ms"],
+                   registry_event_watermark=registry["event_watermark"],
+                   source_file_count=file_count, source_bytes=total_bytes,
+                   coordination="DETACHED_WAREHOUSE_NATIVE_EXCLUSIVE_LOCK",
+                   custody_reference_sha256=sha256(args.custody_reference.encode()).hexdigest(),
+                   rights_reference_sha256=sha256(args.rights_reference.encode()).hexdigest(),
+                   holdout_start_ms=args.holdout_start_ms, valid_until_ms=args.valid_until_ms,
+                   trading_authority="NONE")
+    write_immutable(folder / "custody.json", canonical(receipt))
     return path,pin,query
 
 

@@ -100,3 +100,58 @@ def test_detached_snapshot_containing_sealed_holdout_never_traversed(tmp_path):
     args.holdout_start_ms = START+480*60000
     with pytest.raises(ValueError, match="017_DETACHED_ROOT_CONTAINS_SEALED_HOLDOUT_USE_EXPORT"):
         execute(args)
+
+
+def test_detached_export_refuses_busy_native_writer_without_source_changes(tmp_path):
+    import subprocess
+    import sys
+
+    args = prepare(tmp_path)
+    source = args.detached_root
+
+    def hashes():
+        return {p.relative_to(source): sha256(p.read_bytes()).hexdigest()
+                for p in source.rglob("*") if p.is_file()}
+
+    before = hashes()
+    code = """
+from pathlib import Path
+import sys
+from tests.test_warehouse import warehouse
+with warehouse(Path(sys.argv[1])).writer():
+    print("LOCKED", flush=True)
+    sys.stdin.readline()
+"""
+    with subprocess.Popen([sys.executable, "-B", "-c", code, str(source)],
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as worker:
+        try:
+            assert worker.stdout.readline().strip() == "LOCKED"
+            with pytest.raises(ValueError, match="017_DETACHED_WRITER_BUSY"):
+                execute(args)
+            assert not (args.output / "exports").exists()
+        finally:
+            worker.stdin.write("\n")
+            worker.stdin.flush()
+        assert worker.wait(timeout=10) == 0
+    result = execute(args)
+    assert result["status"] == "017_PREFLIGHT_VERIFIED_NO_RESEARCH_RUN"
+    assert (args.output / "exports/custody.json").is_file()
+    assert hashes() == before
+
+
+def test_interrupted_export_publish_never_exposes_partial_file(tmp_path, monkeypatch):
+    from tools.atlas_017_owner_one_shot import write_immutable
+
+    target = tmp_path / "export.json"
+    with monkeypatch.context() as patcher:
+        def fail_link(*_):
+            raise OSError("interrupted before publication")
+        patcher.setattr("os.link", fail_link)
+        with pytest.raises(OSError, match="interrupted"):
+            write_immutable(target, b'{"sealed":true}')
+    assert not target.exists()
+    assert not list(tmp_path.iterdir())
+    write_immutable(target, b'{"sealed":true}')
+    write_immutable(target, b'{"sealed":true}')
+    with pytest.raises(ValueError, match="017_OUTPUT_CONFLICT"):
+        write_immutable(target, b'{}')
