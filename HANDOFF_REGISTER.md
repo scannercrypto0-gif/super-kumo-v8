@@ -146,3 +146,18 @@ continuation authority; September recovery is ALREADY_DOCUMENTED / reused.
 Host next action is registry-only adoption, no repeated correction/task probe.
 Full-history runtime remains unverified and separate. Original private receipt
 bytes NOT_ACCESSED. Previous September-pending wording is superseded.
+
+### AQL-DEFECT-CLOSURE — owner-submitted Track1 continuation, 2026-11-29
+
+Owner submitted #335/7254190613 directly in Work, continuing CDR-002
+#335/7251801405 and existing draft #341/d85d60a5 delivery #335/7251933924.
+Last reconciled owner handoff: bounded #342 merge and private exploratory Audit
+#205/7253760166 / #134/7253650279; reviewed main bfbe076c. Included delta:
+current-main integration, explicit optional-vs-required Scanner collection,
+current evidence-state correction, #320 changed-entry reconciliation and
+consolidated eligible-suite proof. Existing A01/A02/A03 and75/76 accepted
+evidence reused; operational #340 remains separately owned and untouched.
+Resulting exact head/tree, final CI, independent review and release disposition
+are on #335; #205 receives one consolidated handoff. No cross-chat or Windows
+access is inferred. Independent formal acceptance and owner exact-head merge
+remain pending, not silently closed by this register entry.
