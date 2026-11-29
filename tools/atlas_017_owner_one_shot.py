@@ -132,6 +132,21 @@ def detached_export(args, output):
                 total_bytes += item.stat().st_size
                 need(file_count <= 1024 and total_bytes <= 256*1024*1024,
                      "017_DETACHED_SOURCE_RESOURCE_CAP_USE_EXPORT")
+    # Read ONLY the externally pinned Registry metadata before the native
+    # verifier traverses data. Refuse a detached root containing Holdout bars.
+    registry_file = safe(root/"catalog"/"registry"/
+                         ("snapshot-" + args.registry_sha256 + ".json"))
+    need(registry_file.is_file() and registry_file.stat().st_size <= 1024*1024,
+         "017_REGISTRY_METADATA_BUDGET")
+    registry_meta = json.loads(registry_file.read_bytes())
+    from aql.warehouse.storage import canonical
+    need(registry_meta.get("snapshot_sha256") == args.registry_sha256
+         and sha256(canonical({k:v for k,v in registry_meta.items()
+                               if k != "snapshot_sha256"})).hexdigest() == args.registry_sha256,
+         "017_REGISTRY_METADATA_PIN")
+    need(registry_meta.get("last_open_ms") is not None and
+         registry_meta["last_open_ms"] + 60000 <= args.holdout_start_ms,
+         "017_DETACHED_ROOT_CONTAINS_SEALED_HOLDOUT_USE_EXPORT")
     warehouse = HistoricalWarehouse(root, test_root=True)
     registry = snapshot(warehouse)
     need(registry["snapshot_sha256"] == args.registry_sha256 and
