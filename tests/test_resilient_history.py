@@ -90,7 +90,7 @@ def test_restart_preserves_good_shards_and_bad_original(tmp_path):
     listing,objects,k2=two_days();w=warehouse(tmp_path);first=invoke(w,Source(listing,objects))
     before=w.path('bars/2024-01-02.sqlite').read_bytes();s=Source(listing,objects)
     r=invoke(warehouse(tmp_path),s)
-    assert s.calls==[KEY] and r['one_minute_rows']==first['one_minute_rows']==1440
+    assert s.calls==[] and r['one_minute_rows']==first['one_minute_rows']==1440
     assert w.path('bars/2024-01-02.sqlite').read_bytes()==before
     assert w.path('raw/'+seal(objects[KEY][0])+'.zip').read_bytes()==objects[KEY][0]
 

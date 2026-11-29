@@ -6,6 +6,11 @@ the monitor. Three metadata observations maximum; later staleness is preserved.
 No 24h, live Registry, worker-health or operational-audit acceptance is implied.
 """
 import argparse
+from contextlib import contextmanager
+import sqlite3
+import tempfile
+import hashlib
+from types import SimpleNamespace
 import json
 import importlib.util
 import zipfile
@@ -22,11 +27,11 @@ import sys
 import time
 import uuid
 
-import atlas_daily_status as daily_status
+daily_status = None  # Loaded only by an optional observer or legacy qualification.
 import atlas_early_observation as early
-import atlas_operational_016 as operational
+operational = None  # Optional MCP stack is loaded only in its own worker.
 import atlas_ops_watchdog as wd
-from atlas_producer_report_adapter import realtime
+
 
 BASE = Path('E:/ATLAS/MCP/operational-016')
 WAREHOUSE = Path('E:/ATLAS/DataWarehouse')
@@ -259,11 +264,15 @@ def load_final_verifier(repo):
     return module
 
 
-def collect_final_source(capture, repo, run_id, pins, exit_code, expected_commit):
+def collect_final_source(capture, repo, run_id, pins, exit_code, expected_commit, *, verification_root=None):
     """Caller has just observed own child exit and an empty read-only CIM result."""
     validate_checkout(repo, expected_commit)
     before = source_file_state(capture); verifier = load_final_verifier(repo)
-    body = verifier.build_observation_evidence(Path(capture)/'market-feed.sqlite', run_id)
+    read_root=Path(capture) if verification_root is None else early.checked_root(verification_root,'HOST_FINAL_COPY_ROOT')
+    if verification_root is not None:
+        early.require(read_root.parent==Path(capture).absolute() and read_root.name.startswith('.native-final-'),
+                      'HOST_FINAL_COPY_SCOPE')
+    body = verifier.build_observation_evidence(read_root/'market-feed.sqlite', run_id)
     early.require(source_file_state(capture) == before, 'HOST_FINAL_SOURCE_CHANGED')
     run = body.get('run', {}); verification = body.get('verification', {})
     early.require(body.get('schema') == 'atlas.realtime-market-feed.observation-evidence.v2'
@@ -303,7 +312,7 @@ def finalize_source_once(state, child, capture, repo, run_id, pins, commit, noti
     new_json(Path(capture)/'final-source-result.json', result); notify(result)
 
 
-def fixed_final_bundle(evidence, capture, source_result, claim):
+def fixed_final_bundle(evidence, capture, source_result, claim, *, monitor_optional=False):
     """Only fixed/frozen JSON evidence; no active monitor files, logs or SQLite."""
     evidence = early.checked_root(evidence, 'HOST_BUNDLE_EVIDENCE_ROOT')
     capture = early.checked_root(capture, 'HOST_BUNDLE_CAPTURE_ROOT'); planned = {}
@@ -313,19 +322,29 @@ def fixed_final_bundle(evidence, capture, source_result, claim):
     native = Path(source_result['path'])
     early.require(native.parent.resolve() == capture, 'HOST_BUNDLE_SOURCE_SCOPE')
     add('source/native-observation.json', native, 8*1024*1024, source_result['sha256'])
+    optional_missing=[]
     for name in ('deployment.json','monitor-config.json','two-cycles.json','first-resumed-readback.json','current-status.json'):
+        if monitor_optional and name != 'deployment.json' and not (evidence/name).exists():
+            optional_missing.append(name);continue
         add('host/'+name, evidence/name, early.MAX_FILE_BYTES)
     add('host/source-claim.json', claim, 65536)
     add('source/final-source-result.json', capture/'final-source-result.json', 65536)
-    acceptance = early.checked_root(evidence/'acceptance', 'HOST_BUNDLE_ACCEPTANCE_ROOT')
-    files = list(acceptance.iterdir())
-    early.require(len(files) <= 64 and len(list(acceptance.glob('pair-*.json'))) == 3, 'HOST_BUNDLE_FROZEN_PAIRS')
+    acceptance=evidence/'acceptance'
+    if monitor_optional and not acceptance.exists():files=[];pair_count=0
+    else:
+        acceptance=early.checked_root(acceptance,'HOST_BUNDLE_ACCEPTANCE_ROOT')
+        files=list(acceptance.iterdir());pair_count=len(list(acceptance.glob('pair-*.json')))
+    early.require(len(files)<=64 and (0<=pair_count<=3 if monitor_optional else pair_count==3),'HOST_BUNDLE_FROZEN_PAIRS')
     for path in files:
         early.require(re.fullmatch(r'(?:[a-f0-9]{64}|pair-[0-9]{12})\.json', path.name), 'HOST_BUNDLE_ACCEPTANCE_NAME')
         add('acceptance/'+path.name, path, 1024*1024)
     manifest = dict(schema='atlas.operational016.final-private-bundle.v1',
         files=[dict(name=name,sha256=wd.digest(raw),bytes=len(raw)) for name,raw in sorted(planned.items())],
         operational_accepted=False, operational_24h='NOT_ATTESTED_PENDING_AUDIT', trading_authority='NONE')
+    if monitor_optional:
+        manifest.update(monitor_evidence_complete=not optional_missing and pair_count==3,
+            monitor_missing_artifacts=optional_missing,monitor_frozen_pairs=pair_count,
+            evidence_scope='NATIVE_SOURCE_WITH_OPTIONAL_MONITOR_EVIDENCE')
     planned['bundle-manifest.json'] = wd.canonical(manifest)
     early.require(sum(map(len,planned.values())) + len(planned)*4096 <= 128*1024*1024, 'HOST_BUNDLE_SIZE')
     target = capture/'ATLAS-016-private-audit-evidence.zip'
@@ -386,11 +405,19 @@ def execute(args):
     early.require(args.execute_approved, 'HOST_EXPLICIT_ACTIVATION_REQUIRED')
     base = early.checked_root(BASE, 'HOST_APPROVED_BASE_REQUIRED')
     # One waiting controller as well as one source claim; never parallel hosts.
-    with operational.exclusive(base):
+    with controller_exclusive(base):
         return execute_locked(args)
 
 
 def execute_locked(args):
+    if getattr(args,"mcp_mode","optional") in {"off","optional"}:
+        args.mcp_mode=getattr(args,"mcp_mode","optional")
+        return execute_native_first_locked(args)
+    return execute_legacy_016_locked(args)
+
+
+def execute_legacy_016_locked(args):
+    _monitor_module()
     early.require(os.name == 'nt' and sys.version_info[:2] in {(3, 12), (3, 13)}, 'HOST_WINDOWS_MCP_RUNTIME_REQUIRED')
     early.require(args.execute_approved, 'HOST_EXPLICIT_ACTIVATION_REQUIRED')
     repo = Path(__file__).resolve().parents[1]
@@ -552,15 +579,394 @@ def execute_locked(args):
     raise ValueError('HOST_CONTINUOUS_MONITOR_EXITED')
 
 
+# Native-first 019 path. Legacy 016 implementation below remains available only
+# as an internal qualification reference; no existing claimed host is changed.
+@contextmanager
+def controller_exclusive(root):
+    """Same kernel singleton and filename as the legacy controller, no MCP import."""
+    path=early.require_direct_child(Path(root)/'monitor.lock',Path(root),'HOST_CONTROLLER_LOCK_SCOPE')
+    if path.exists():
+        early.require(path.is_file() and path.stat().st_nlink==1 and not path.is_symlink(), 'HOST_CONTROLLER_LOCK_LINK')
+    with path.open('a+b') as stream:
+        stream.seek(0);stream.write(b'0');stream.flush();stream.seek(0)
+        if os.name=='nt':
+            import msvcrt
+            msvcrt.locking(stream.fileno(),msvcrt.LK_NBLCK,1)
+        else:
+            import fcntl
+            fcntl.flock(stream.fileno(),fcntl.LOCK_EX|fcntl.LOCK_NB)
+        try:yield
+        finally:
+            stream.seek(0)
+            if os.name=='nt':msvcrt.locking(stream.fileno(),msvcrt.LK_UNLCK,1)
+            else:fcntl.flock(stream.fileno(),fcntl.LOCK_UN)
+
+
+def _daily_status_module():
+    global daily_status
+    if daily_status is None:daily_status=importlib.import_module('atlas_daily_status')
+    return daily_status
+
+
+def realtime(*args,**kwargs):
+    from atlas_producer_report_adapter import realtime as project
+    return project(*args,**kwargs)
+
+
+def _monitor_module():
+    global operational
+    _daily_status_module()
+    if operational is None:
+        operational=importlib.import_module('atlas_operational_016')
+    return operational
+
+
+def source_digest_manifest(capture):
+    before=source_file_state(capture);files=[]
+    for name in sorted(before):
+        path=Path(capture)/name;digest=hashlib.sha256()
+        with path.open('rb') as stream:
+            early.require(early._identity(os.fstat(stream.fileno()))==before[name],'HOST_FINAL_SOURCE_CHANGED')
+            for chunk in iter(lambda:stream.read(1024*1024),b''):digest.update(chunk)
+        files.append(dict(name=name,bytes=before[name][2],sha256=digest.hexdigest()))
+    early.require(source_file_state(capture)==before,'HOST_FINAL_SOURCE_CHANGED')
+    return files
+
+
+@contextmanager
+def detached_native_source(capture):
+    """Bounded exact copy AFTER stop/CIM gate; originals never opened by SQLite."""
+    root=early.checked_root(capture,'HOST_FINAL_CAPTURE_ROOT')
+    before=source_file_state(root);manifest=source_digest_manifest(root)
+    with tempfile.TemporaryDirectory(prefix='.native-final-',dir=root) as temp:
+        copy=early.checked_root(temp,'HOST_FINAL_COPY_ROOT')
+        for item in manifest:
+            source=root/item['name'];target=copy/item['name'];digest=hashlib.sha256();size=0
+            with source.open('rb') as read, target.open('xb') as write:
+                early.require(early._identity(os.fstat(read.fileno()))==before[item['name']], 'HOST_FINAL_SOURCE_CHANGED')
+                for chunk in iter(lambda:read.read(1024*1024),b''):
+                    size+=len(chunk);early.require(size<=item['bytes'],'HOST_FINAL_COPY_BOUND')
+                    digest.update(chunk);write.write(chunk)
+                write.flush();os.fsync(write.fileno())
+            early.require(size==item['bytes'] and digest.hexdigest()==item['sha256'],'HOST_FINAL_COPY_DIGEST')
+        early.require(source_digest_manifest(copy)==manifest,'HOST_FINAL_COPY_DIGEST')
+        early.require(source_file_state(root)==before and source_digest_manifest(root)==manifest,'HOST_FINAL_SOURCE_CHANGED')
+        yield copy,dict(capture_name_sha256=wd.digest(root.name.encode()),source_files=manifest,
+            copied_bytes=sum(x['bytes'] for x in manifest),scope='OWNED_QUIESCENT_SOURCE_COPY_BEFORE_SQLITE_READ')
+        early.require(source_file_state(root)==before and source_digest_manifest(root)==manifest,'HOST_FINAL_SOURCE_CHANGED')
+
+
+def native_run_identity(capture,pins):
+    """Only after owned child exit plus fresh CIM quiescence; no live DB read."""
+    path=Path(capture)/'market-feed.sqlite'
+    with sqlite3.connect(path.as_uri()+'?mode=ro',uri=True,timeout=5) as db:
+        db.execute('PRAGMA query_only=ON')
+        rows=db.execute('SELECT run_id,producer_code_sha256,config_sha256,symbols_json,requested_observe_seconds,source_id,stopped_ms FROM service_run LIMIT 2').fetchall()
+    early.require(len(rows)==1,'HOST_FINAL_NATIVE_RUN_AMBIGUOUS')
+    row=rows[0]
+    early.require(type(row[0]) is str and re.fullmatch('[a-f0-9]{32}',row[0])
+        and row[1]==pins['code_sha256'] and row[2]==pins['config_sha256']
+        and json.loads(row[3])==['btcusdt'] and row[4]==86400
+        and row[5]=='BINANCE_SPOT_PUBLIC_WEBSOCKET' and type(row[6]) is int,
+        'HOST_FINAL_NATIVE_RUN_BINDING')
+    return row[0]
+
+
+def finalize_native_source_once(state,child,capture,repo,pins,commit,notify):
+    if state.get('attempted') or child.poll() is None:return
+    try:
+        if feed_processes():
+            notify(dict(status='SOURCE_FINAL_WAIT_FOR_CIM_QUIESCENCE'));return
+    except (ValueError,OSError,subprocess.SubprocessError):
+        notify(dict(status='SOURCE_FINAL_WAIT_CIM_UNAVAILABLE'));return
+    state['attempted']=True
+    try:
+        with detached_native_source(capture) as (snapshot,source_manifest):
+            run_id=native_run_identity(snapshot,pins)
+            result=collect_final_source(capture,repo,run_id,pins,child.poll(),commit,verification_root=snapshot)
+        result['source_snapshot_manifest']=source_manifest
+        result['source_snapshot_manifest_sha256']=wd.digest(wd.canonical(source_manifest))
+    except (ValueError,OSError,sqlite3.Error,subprocess.SubprocessError) as exc:
+        code=str(exc)
+        result=dict(status='SOURCE_FINAL_EVIDENCE_BLOCKED',reason=code if re.fullmatch('[A-Z0-9_]+',code) else type(exc).__name__,
+            source_exit_code=child.poll(),operational_accepted=False,trading_authority='NONE')
+    state['result']=result
+    new_json(Path(capture)/'final-source-result.json',result)
+    notify(result)
+
+
+def stop_owned_monitor(process):
+    """Never receives or terminates the native source handle."""
+    if process is None or process.poll() is not None:return
+    process.terminate()
+    try:process.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        process.kill();process.wait(timeout=5)
+
+
+def observe_native_child(child, *, final_tick, start_monitor=None, notify=lambda value:None,
+                         wait=time.sleep, monotonic=time.monotonic):
+    """One owned observer, bounded queues; neither startup nor stdout gates source."""
+    state={};observer=None;messages=queue.Queue(maxsize=4);starts=queue.Queue(maxsize=1)
+    cancel=threading.Event();observer_status='MCP_OFF' if start_monitor is None else 'MCP_STARTING'
+    diagnostics=dict(dropped_lines=0,status_failures=0)
+    def notice(value):
+        try:notify(value)
+        except Exception:diagnostics['status_failures']+=1
+    def stop(process):
+        try:stop_owned_monitor(process)
+        except Exception:notice(dict(status='MCP_DEGRADED',reason='OWNED_MONITOR_CLEANUP_FAILED'))
+    def launch():
+        try:process=start_monitor()
+        except Exception as exc:
+            try:starts.put_nowait((None,type(exc).__name__))
+            except queue.Full:pass
+            return
+        if cancel.is_set():stop(process);return
+        try:starts.put_nowait((process,None))
+        except queue.Full:stop(process)
+    def drain(process):
+        try:
+            for line in iter(lambda:process.stdout.readline(65537),''):
+                item=line if len(line)<=65536 else {'invalid':'STDOUT_BOUND'}
+                try:messages.put_nowait(item)
+                except queue.Full:diagnostics['dropped_lines']+=1
+                if type(item) is dict:break
+        except Exception:
+            try:messages.put_nowait({'invalid':'STDOUT_IO'})
+            except queue.Full:pass
+    started=monotonic();awaiting=start_monitor is not None
+    if awaiting:threading.Thread(target=launch,daemon=True).start()
+    try:
+        exit_seen=None
+        while True:
+            if awaiting:
+                try:
+                    observer,error=starts.get_nowait();awaiting=False
+                    if error or observer is None:
+                        observer_status='MCP_DEGRADED';notice(dict(status='MCP_DEGRADED',reason=error or 'MONITOR_NOT_STARTED'))
+                    else:threading.Thread(target=drain,args=(observer,),daemon=True).start()
+                except queue.Empty:
+                    if monotonic()-started>=5:
+                        awaiting=False;cancel.set();observer_status='MCP_DEGRADED'
+                        notice(dict(status='MCP_DEGRADED',reason='MONITOR_START_DEADLINE'))
+            final_tick(state)
+            if state.get('attempted'):break
+            for _ in range(4):
+                try:line=messages.get_nowait()
+                except queue.Empty:break
+                try:
+                    early.require(type(line) is str,'MCP_MONITOR_STDOUT_BOUND')
+                    value=json.loads(line)
+                    early.require(type(value) is dict and value.get('status') in
+                        {'REFRESH_PUBLISHED_REPORT_ONLY','MONITOR_BLOCKED','MCP_DEGRADED',
+                         'WAITING_NEW_SOURCE_REPORT','HOST_HANDOFF_BLOCKED'},'MCP_MONITOR_JSON_SCHEMA')
+                    readback=value.get('mcp_readback')
+                    early.require(readback is None or type(readback) is dict,'MCP_MONITOR_READBACK_SCHEMA')
+                    projection=(readback or {}).get('status') or value.get('state')
+                    observer_status=('MCP_DEGRADED' if value.get('status') in {'MCP_DEGRADED','MONITOR_BLOCKED','HOST_HANDOFF_BLOCKED'}
+                        or projection in {'HELD','FAILED'} else 'MCP_STALE' if projection=='STALE'
+                        else 'MCP_UNKNOWN' if projection=='UNKNOWN' else 'MCP_OBSERVING')
+                    notice(dict(status=observer_status,monitor_result=value,source_restarted=False))
+                except (ValueError,TypeError):
+                    observer_status='MCP_DEGRADED';stop(observer)
+                    notice(dict(status='MCP_DEGRADED',reason='MALFORMED_MONITOR_OUTPUT',source_restarted=False))
+            if observer is not None and observer.poll() is not None and observer_status!='MCP_DEGRADED':
+                observer_status='MCP_DEGRADED'
+                notice(dict(status='MCP_DEGRADED',reason='MONITOR_PROCESS_EXITED',source_restarted=False))
+            if child.poll() is not None:
+                if exit_seen is None:exit_seen=monotonic()
+                if monotonic()-exit_seen>=300:
+                    state.update(attempted=True,result=dict(status='SOURCE_FINAL_EVIDENCE_BLOCKED',
+                        reason='HOST_FINAL_CIM_QUIESCENCE_UNPROVEN',source_exit_code=child.poll(),
+                        operational_accepted=False,trading_authority='NONE'))
+                    break
+            wait(1)
+    finally:
+        cancel.set();stop(observer)
+        # A launch racing source completion must not orphan its observer. A
+        # still-blocked daemon starter observes cancel and cleans up if it returns.
+        try:late,_=starts.get_nowait();stop(late)
+        except queue.Empty:pass
+    return dict(state,mcp_status=observer_status,monitor_dropped_lines=diagnostics['dropped_lines'],
+                observer_status_write_failures=diagnostics['status_failures'])
+
+def optional_monitor(args):
+    """One owned async observer process; no source launch, stop, or DB access."""
+    _monitor_module()
+    repo=Path(__file__).resolve().parents[1];validate_checkout(repo,args.expected_commit)
+    evidence=early.checked_root(args.monitor_proof_directory,'HOST_OPTIONAL_MONITOR_PROOF_ROOT')
+    base=early.checked_root(BASE,'HOST_APPROVED_BASE_REQUIRED')
+    early.require(evidence.parent==base and re.fullmatch('host-proof-[a-f0-9]{32}',evidence.name), 'HOST_OPTIONAL_MONITOR_PROOF_SCOPE')
+    deployment,_=wd.read_json(evidence/'deployment.json')
+    claim,_=wd.read_json(base/'source-authorization-7239944212.claim.json')
+    early.require(claim.get('commit')==args.expected_commit==deployment.get('commit')
+        and claim.get('capture_root')==deployment.get('capture_root')
+        and claim.get('authorization_ref')==SOURCE_AUTH,'HOST_OPTIONAL_MONITOR_CLAIM')
+    inp=early.checked_root(base/'input','HOST_EXISTING_INPUT_REQUIRED')
+    early.require(len(direct_inventory(inp))+293<=512,'HOST_REPORT_CAPACITY_RESERVATION')
+    history=inp/(HISTORY+'.json');_,hsha,_=early.read_bounded(history,early.MAX_HISTORY_TERMINAL_BYTES)
+    early.require(hsha==HISTORY,'HOST_HISTORY_PIN')
+    registry=inp/('snapshot-'+REGISTRY+'.json');output=evidence/'monitor';output.mkdir()
+    live_pins=dict(deployment['live_pins']);started=deployment['source_started_ms']
+    child=SimpleNamespace(pid=deployment['source_pid'],poll=lambda:None if deployment['source_pid'] in feed_processes() else 0)
+    def notify(value):
+        raw=wd.canonical(dict(value,operational_accepted=False,trading_authority='NONE'))
+        early.require(len(raw)<=65536,'HOST_OPTIONAL_MONITOR_RECORD_BOUND')
+        print(raw.decode(),flush=True)
+    live,startup_sha=startup_report(inp,live_pins,started,child,notify)
+    live_pins['run_id']=live['run_id']
+    protected=deployment['protected_roots']
+    existing=[int(m[1]) for p in direct_inventory(inp) if (m:=re.fullmatch(r'daily-'+STATUS_ID+r'-([0-9]{15})\.json',p.name))]
+    sequence=max([int(time.time()),*existing])+1
+    metadata_count=0;daily=None
+    def revalidate():
+        nonlocal metadata_count,daily
+        if metadata_count>=3:return
+        daily=daily_status.publish_observation(original_path=inp/'daily-38cd0008a93fca70-001795651200000.json',
+            original_sha256=ORIGINAL,catalog_path=WAREHOUSE/'catalog'/(ZIP+'.json'),catalog_sha256=CATALOG,
+            warehouse_path=WAREHOUSE/'receipts'/(WAREHOUSE_RECEIPT+'.json'),warehouse_sha256=WAREHOUSE_RECEIPT,
+            registry_path=registry,registry_sha256=REGISTRY,source_code_sha256=DAILY_CODE,
+            source_config_sha256=DAILY_CONFIG,output_root=inp,protected_roots=protected,sequence=sequence+metadata_count)
+        early.require(daily['producer_pins']['code_sha256']==wd.digest(Path(daily_status.__file__).read_bytes())
+            and daily['producer_pins']['config_sha256']==STATUS_CONFIG and daily['producer_identity']==STATUS_ID,'HOST_DAILY_EXTERNAL_PINS')
+        metadata_count+=1
+    revalidate()
+    config=dict(schema='atlas.operational016.config.v1',input_root=str(inp),output_root=str(output),
+        protected_roots=protected,activation_ref=AUTH,retention_authorization_ref=AUTH,
+        clock_uncertainty_ms=deployment['clock']['uncertainty_ms'],history_terminal_sha256=HISTORY,
+        paths=dict(history=str(history),registry=str(registry)),
+        producer_selectors=dict(daily_source='daily-'+STATUS_ID+'-',live='realtime-'+live['run_id']+'-'),
+        producer_pins=dict(daily=daily['producer_pins'],live=live_pins))
+    new_json(evidence/'monitor-config.json',config);accepted=[]
+    def on_refresh(value):
+        if value.get('status')=='REFRESH_PUBLISHED_REPORT_ONLY' and len(accepted)<3:
+            frozen=freeze_acceptance(evidence,output,inp,config,value);accepted.append((value,frozen))
+            if len(accepted)==2:
+                new_json(evidence/'two-cycles.json',dict(results=[x[0] for x in accepted],
+                    frozen_acceptance=[x[1] for x in accepted],audit='NOT_PERFORMED',real_24h='NOT_ATTESTED'))
+        notify(value)
+    def wait(seconds):
+        time.sleep(seconds);revalidate()
+    observer_module=_monitor_module()
+    observer_module.QUOTA=4*1024*1024  # Plus <=3MiB freeze and <1MiB native status within8MiB controller cap.
+    observer_module.monitor(config,cycles=None,wait=wait,notify=on_refresh)
+
+
+def execute_native_first_locked(args):
+    early.require(os.name=='nt' and sys.version_info[:2] in {(3,12),(3,13)},'HOST_WINDOWS_MCP_RUNTIME_REQUIRED')
+    early.require(args.execute_approved,'HOST_EXPLICIT_ACTIVATION_REQUIRED')
+    repo=Path(__file__).resolve().parents[1];validate_checkout(repo,args.expected_commit)
+    python_realtime=Path(args.python_realtime).absolute()
+    early.checked_root(python_realtime.parent,'HOST_RUNTIME_PARENT');bits=python_realtime.lstat()
+    early.require(stat.S_ISREG(bits.st_mode) and not python_realtime.is_symlink() and bits.st_nlink==1
+        and not (getattr(bits,'st_file_attributes',0)&1024),'HOST_RUNTIME_FILE')
+    base=early.checked_root(BASE,'HOST_APPROVED_BASE_REQUIRED')
+    claim=base/'source-authorization-7239944212.claim.json'
+    early.require(not claim.exists(),'HOST_SOURCE_AUTHORIZATION_ALREADY_CONSUMED')
+    early.require(shutil.disk_usage(base).free>=50_000_000_000+268_435_456,'HOST_FREE_RESERVE')
+    evidence=base/('host-proof-'+uuid.uuid4().hex);evidence.mkdir();args.proof_directory=str(evidence)
+    capture=Path('E:/ATLAS')/('realtime-market-feed-016-'+uuid.uuid4().hex)
+    failures=0
+    def notify(value):
+        # Optional telemetry failure must not terminate ownership/finalization.
+        nonlocal failures
+        try:
+            record=dict(value,host_observed_ms=utc_ms(),operational_accepted=False,trading_authority='NONE')
+            raw=wd.canonical(record);early.require(len(raw)<=65536,'HOST_NATIVE_STATUS_BOUND')
+            pending=evidence/'.native-status.pending';current=evidence/'current-status.json'
+            pending.write_bytes(raw);os.replace(pending,current)
+            log=evidence/'host-events.jsonl'
+            if not log.exists() or log.stat().st_size+len(raw)+1<=262144:
+                with log.open('ab') as stream:stream.write(raw+b'\n')
+            print(raw.decode(),flush=True)
+        except (OSError,ValueError,TypeError):failures+=1
+    while feed_processes():
+        notify(dict(status='WAITING_EXISTING_FEED_NATURAL_EXIT',source_launches=0));time.sleep(30)
+    clock=qualified_clock(notify)
+    environment=dict(os.environ,PYTHONPATH=os.pathsep.join([str(repo),str(repo/'src')]),PYTHONDONTWRITEBYTECODE='1')
+    live_pins=runtime_pins(python_realtime,repo,environment)
+    protected=[str(p.absolute()) for p in (WAREHOUSE,OLD_CAPTURE,repo,capture,python_realtime.parent.parent,
+        Path('E:/ATLAS/Runtime'),Path('E:/ATLAS/Code'),Path('E:/ATLAS/Environments'))]
+    # A supplied report root is optional. Never pass an unsafe/missing root to
+    # native startup, and never create empty roots to manufacture observer PASS.
+    report_root=None
+    if args.mcp_mode=='optional':
+        try:
+            candidate=early.checked_root(base/'input','HOST_EXISTING_INPUT_REQUIRED')
+            early.require(all(candidate!=Path(p) and candidate not in Path(p).parents
+                and Path(p) not in candidate.parents for p in protected),'HOST_PROTECTED_ROOT_OVERLAP')
+            report_root=candidate
+        except (OSError,ValueError):notify(dict(status='MCP_DEGRADED',reason='OPTIONAL_REPORT_ROOT_UNAVAILABLE'))
+    early.require(not feed_processes(),'HOST_FEED_STARTED_DURING_PREFLIGHT')
+    validate_checkout(repo,args.expected_commit)
+    early.require(shutil.disk_usage(base).free>=50_000_000_000+268_435_456,'HOST_FREE_RESERVE')
+    started=utc_ms()
+    new_json(claim,dict(schema='atlas.operational016.source-claim.v1',authorization_ref=SOURCE_AUTH,
+        commit=args.expected_commit,capture_root=str(capture),issued_ms=started,parent_pid=os.getpid(),
+        policy='ONE_NEW_SESSION_NO_AUTOMATIC_RELAUNCH'))
+    capture.mkdir()
+    command=[str(python_realtime),'-B','-u','-m','tools.realtime_market_feed.service','--root',str(capture),
+        '--symbols','BTCUSDT','--observe-seconds','86400']
+    if report_root is not None:command+=['--bounded-report-root',str(report_root)]
+    child=subprocess.Popen(command,cwd=repo,env=environment,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
+        creationflags=getattr(subprocess,'CREATE_NEW_PROCESS_GROUP',0))
+    # Native deployment/provenance is mandatory. If recording fails, the source
+    # claim remains consumed; never relaunch or silently declare acceptance.
+    deployment=dict(commit=args.expected_commit,capture_root=str(capture),source_pid=child.pid,
+        source_started_ms=started,live_pins=live_pins,protected_roots=protected,clock=clock,
+        source_authorization_ref=SOURCE_AUTH,source_launches=1,mcp_mode=args.mcp_mode,
+        operational_24h_accepted=False,operational_audit='NOT_PERFORMED',trading_authority='NONE')
+    deployment_error=None
+    try:new_json(evidence/'deployment.json',deployment)
+    except (OSError,ValueError) as exc:
+        deployment_error=type(exc).__name__
+        notify(dict(status='NATIVE_EVIDENCE_INCOMPLETE',reason=deployment_error))
+    notify(dict(status='ONE_SOURCE_SESSION_STARTED',source_pid=child.pid,source_authorization_consumed=True))
+    def start_monitor():
+        early.require(deployment_error is None and args.python_mcp is not None and report_root is not None,'OPTIONAL_MONITOR_UNAVAILABLE')
+        executable=Path(args.python_mcp).absolute();early.checked_root(executable.parent,'HOST_OPTIONAL_RUNTIME_PARENT')
+        info=executable.lstat();early.require(stat.S_ISREG(info.st_mode) and info.st_nlink==1
+            and not executable.is_symlink(),'HOST_OPTIONAL_RUNTIME_FILE')
+        observer=subprocess.Popen([str(executable),'-B',str(repo/'tools/atlas_operational_016_host.py'),
+            '--expected-commit',args.expected_commit,'--monitor-only','--monitor-proof-directory',str(evidence)],
+            cwd=repo,env=environment,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True,
+            creationflags=getattr(subprocess,'CREATE_NEW_PROCESS_GROUP',0))
+        return observer
+    result=observe_native_child(child,final_tick=lambda state:finalize_native_source_once(state,child,capture,repo,
+        live_pins,args.expected_commit,notify),start_monitor=start_monitor if args.mcp_mode=='optional' else None,notify=notify,
+        wait=time.sleep,monotonic=time.monotonic)
+    final=result['result']
+    if not (capture/'final-source-result.json').exists():new_json(capture/'final-source-result.json',final)
+    if final.get('status')=='SOURCE_FINAL_EVIDENCE_COLLECTED':
+        try:notify(fixed_final_bundle(evidence,capture,final,claim,monitor_optional=True))
+        except (ValueError,OSError):notify(dict(status='FINAL_PRIVATE_BUNDLE_BLOCKED',reason='OPTIONAL_MONITOR_OR_EVIDENCE_UNAVAILABLE'))
+    return dict(status='NATIVE_SOURCE_ENDED_MCP_OPTIONAL',source_exit_code=child.poll(),
+        final_source_status=final['status'],mcp_status=result['mcp_status'],source_claim_consumed=True,
+        source_restarted=False,status_write_failures=failures,native_deployment_recorded=deployment_error is None,operational_accepted=False,trading_authority='NONE')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--expected-commit', required=True)
-    parser.add_argument('--python-mcp', required=True)
-    parser.add_argument('--python-realtime', required=True)
+    parser.add_argument('--python-mcp')
+    parser.add_argument('--mcp-mode',choices=('off','optional'),default='optional')
+    parser.add_argument('--monitor-only',action='store_true',help=argparse.SUPPRESS)
+    parser.add_argument('--monitor-proof-directory',help=argparse.SUPPRESS)
+    parser.add_argument('--python-realtime')
     parser.add_argument('--execute-approved', action='store_true')
     args = parser.parse_args()
     try:
-        execute(args)
+        if args.monitor_only:
+            early.require(args.monitor_proof_directory is not None,'HOST_OPTIONAL_MONITOR_SCOPE')
+            optional_monitor(args)
+        else:
+            early.require(args.python_realtime is not None,'HOST_NATIVE_RUNTIME_REQUIRED')
+            result=execute(args)
+            if result is not None:
+                print(json.dumps(result,sort_keys=True),flush=True)
+                if result.get('source_exit_code')!=0 or result.get('final_source_status')!='SOURCE_FINAL_EVIDENCE_COLLECTED' or result.get('native_deployment_recorded') is False:
+                    raise SystemExit(2)
     except (ValueError, OSError, subprocess.SubprocessError, KeyboardInterrupt) as exc:
         reason = str(exc) if type(exc) is ValueError and re.fullmatch('[A-Z0-9_]+', str(exc)) else type(exc).__name__
         try: claim_present = (BASE / 'source-authorization-7239944212.claim.json').exists()

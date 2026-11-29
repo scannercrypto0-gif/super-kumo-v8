@@ -98,13 +98,14 @@ class HistoricalWarehouse(Warehouse):
         finally:
             store.close()
 
-    def import_archive(self, raw, checksum, key, *, observed_ms, derivation=None):
+    def import_archive(self, raw, checksum, key, *, observed_ms, derivation=None, source_context=None):
+        need(source_context is None or (type(source_context) is dict and not source_context), 'SOURCE_CONTEXT_SCOPE')
         from .registry import history
         need(self.locked, 'WRITER_LOCK_REQUIRED')
         history(self, recover=True)
         try:
             return self._import_archive(raw, checksum, key, observed_ms=observed_ms,
-                                        derivation=derivation)
+                                        derivation=derivation, source_context=source_context)
         except (ValueError, OSError) as exc:
             failure = dict(schema='aql.warehouse.rejection.v1', key=key,
                            source_sha256=seal(raw), checksum_sha256=seal(checksum),
@@ -119,7 +120,7 @@ class HistoricalWarehouse(Warehouse):
                 pass
             raise
 
-    def _import_archive(self, raw, checksum, key, *, observed_ms, derivation=None):
+    def _import_archive(self, raw, checksum, key, *, observed_ms, derivation=None, source_context=None):
         need(self.locked, 'WRITER_LOCK_REQUIRED')
         rows, meta = parse_archive(raw, checksum, key, observed_ms)
         if derivation is not None:
@@ -214,6 +215,10 @@ class HistoricalWarehouse(Warehouse):
                           policy_ref='SEALED_SOURCE_REPLAY')
         self.document('receipts', result)
         self.rebuild_registry()
+        if source_context is not None:
+            # Exact native-validated bytes in memory; optional consumers need no
+            # additional catalog access and replays retain original observation.
+            source_context['source_receipt'] = old if previously_committed else body
         return result
 
     def rebuild_registry(self):

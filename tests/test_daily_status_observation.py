@@ -56,7 +56,8 @@ def evidence(tmp_path, monkeypatch):
         callback_results.append(status.publish_observation(**inputs, sequence=0, completion=completion))
     report = daily.import_one_retained(wh, archive, source_day_ms=START,
         expected_zip_sha256=seal(raw), expected_checksum_sha256=seal(checksum),
-        observed_ms=START + DAY, report_root=reports, completion_observer=completed)
+        observed_ms=START + DAY, report_root=reports, capture_completion=True)
+    completed(report, report["completion_timing"])
     return dict(inputs=inputs, clock=clock, report=report, completion=callback_results[0],
                 wh=wh, archive=archive, reports=reports, observations=observations)
 
@@ -169,7 +170,7 @@ def test_import_observer_cannot_reimport_committed_day(evidence):
         daily.import_one_retained(e['wh'], e['archive'], source_day_ms=START,
             expected_zip_sha256=seal(e['archive'].read_bytes()),
             expected_checksum_sha256=seal(e['archive'].with_name(e['archive'].name+'.CHECKSUM').read_bytes()),
-            observed_ms=e['clock'][0], report_root=e['reports'], completion_observer=lambda *a:None)
+            observed_ms=e['clock'][0], report_root=e['reports'], capture_completion=True)
     assert all(p.read_bytes()==raw for p,raw in before.items())
 
 
@@ -202,7 +203,8 @@ def test_opt_in_new_import_entrypoint_is_wired_and_denies_replay(tmp_path,monkey
         '--output-root',str(out),'--protected-root',str(wh.root),'--sequence','0'])
     status.main()
     result=json.loads(capsys.readouterr().out)
-    assert result['evidence_kind']=='IMPORT_COMPLETION'
+    assert result['native_status']=='DAILY_RETAINED_IMPORT_FINISHED'
+    assert result['completion_timing']['import_started_ms']==now
     assert result['native_import_performed'] is True and 'source_mutations' not in result
     with pytest.raises(ValueError,match='REIMPORT_DENIED'):
         status.observe_new_import(**args)

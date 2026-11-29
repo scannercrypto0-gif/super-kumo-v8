@@ -11,6 +11,8 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
 import atlas_operational_016_host as host
+# Existing legacy016 qualification fixture explicitly initializes its optional stack.
+host._monitor_module()
 from tools.realtime_market_feed.producer_report import RealtimeReporter
 
 
@@ -193,6 +195,7 @@ def test_full_orchestration_waits_claims_once_and_resumes_only_monitor(tmp_path,
         for value in values:notify(value)
         return values
     monkeypatch.setattr(host.operational,'monitor',cycles)
+    monkeypatch.setattr(host,'controller_exclusive',host.operational.exclusive)
     monkeypatch.setattr(host,'freeze_acceptance',lambda *a:dict(pair_file='generated-orchestration-mock-only.json'))
     monkeypatch.setattr(host,'startup_report',lambda *a:(dict(run_id='c'*32),'d'*64))
     launches=[]
@@ -203,7 +206,7 @@ def test_full_orchestration_waits_claims_once_and_resumes_only_monitor(tmp_path,
         launches.append((args,kw));return source if len(launches)==1 else monitor
     monkeypatch.setattr(host.subprocess,'Popen',popen)
     args=SimpleNamespace(execute_approved=True,expected_commit='a'*40,
-        python_mcp=str(runtime),python_realtime=str(runtime))
+        python_mcp=str(runtime),python_realtime=str(runtime),mcp_mode="legacy016")
     with pytest.raises(ValueError,match='HOST_CONTINUOUS_MONITOR_EXITED'):
         host.execute(args)
     assert len(launches)==2 and launches[0][0][3:5]==['-m','tools.realtime_market_feed.service']

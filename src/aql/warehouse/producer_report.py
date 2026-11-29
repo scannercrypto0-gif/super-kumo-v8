@@ -83,7 +83,7 @@ def publish_bounded(report_root, *, protected_root, lane, identity, sequence,
                     continuation_ref=None, accepted_prefix_unchanged=False,
                     checksum_sha256=None, source_receipt_sha256=None,
                     source_key=None, source_receipt=None, import_receipt=None,
-                    import_receipt_sha256=None, reuse_committed_daily=False):
+                    import_receipt_sha256=None, reuse_committed_daily=False, _isolation_token=None, _isolation_directory=None):
     """Atomic create-only fixed-schema report; no warehouse reads or cleanup.
 
     A deterministic (lane, identity, sequence) path makes replay idempotent;
@@ -205,7 +205,17 @@ def publish_bounded(report_root, *, protected_root, lane, identity, sequence,
                  and destination.read_bytes() == raw,
                  "PRODUCER_REPORT_REPLAY_CONFLICT")
         return dict(name=destination.name, sha256=digest, replay=True)
-    fd, temp_name = tempfile.mkstemp(prefix=".pending-", dir=root)
+    if _isolation_token is None:
+        fd, temp_name = tempfile.mkstemp(prefix=".pending-", dir=root)
+    else:
+        _require(type(_isolation_token) is str and re.fullmatch(r"[0-9a-f]{32}", _isolation_token),
+                 "PRODUCER_ISOLATION_TOKEN")
+        owned = _safe_path(_isolation_directory) if _isolation_directory is not None else None
+        _require(owned is not None and owned.parent == root and owned.is_dir()
+                 and owned.name == '.optional-report-' + _isolation_token + '.d',
+                 'PRODUCER_ISOLATION_DIRECTORY')
+        temp_name = owned / 'pending'
+        fd = os.open(temp_name, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
     try:
         with os.fdopen(fd, "wb") as stream:
             stream.write(raw)

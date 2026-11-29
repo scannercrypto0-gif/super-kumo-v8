@@ -9,6 +9,8 @@ report repair. No network acquisition or scheduler change is implemented.
 """
 import argparse
 import json
+import os
+import re
 from pathlib import Path
 import time
 
@@ -32,7 +34,7 @@ def exact_json(path, pin, *, bound=MAX_PROOF):
 def publish_observation(*, original_path, original_sha256, catalog_path, catalog_sha256,
         warehouse_path, warehouse_sha256, registry_path, registry_sha256,
         source_code_sha256, source_config_sha256, output_root, protected_roots,
-        sequence, completion=None, clock=lambda: time.time_ns() // 1_000_000):
+        sequence, completion=None, clock=lambda: time.time_ns() // 1_000_000, _isolation_token=None, _isolation_directory=None):
     root = early.checked_root(output_root, 'DAILY_STATUS_OUTPUT_ROOT')
     early.require(type(protected_roots) is list and protected_roots, 'DAILY_STATUS_PROTECTED_ROOTS')
     for value in protected_roots:
@@ -85,7 +87,23 @@ def publish_observation(*, original_path, original_sha256, catalog_path, catalog
     early.require(len(wd.canonical(body)) <= 8192, 'DAILY_STATUS_OUTPUT_BOUND')
     path = early.require_direct_child(root / f"daily-{body['producer_identity']}-{sequence:015d}.json",
                                      root, 'DAILY_STATUS_OUTPUT_ESCAPE')
-    digest = atomic_new(path, body)
+    if _isolation_token is None:
+        digest = atomic_new(path, body)
+    else:
+        early.require(type(_isolation_token) is str and re.fullmatch(r'[0-9a-f]{32}', _isolation_token),
+                      'DAILY_STATUS_ISOLATION_TOKEN')
+        owned = early.checked_root(_isolation_directory, 'DAILY_STATUS_ISOLATION_DIRECTORY')
+        early.require(owned.parent == root and owned.name == '.optional-report-' + _isolation_token + '.d',
+                      'DAILY_STATUS_ISOLATION_DIRECTORY')
+        pending = owned / 'pending'
+        fd = os.open(pending, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        try:
+            with os.fdopen(fd, 'wb') as stream:
+                stream.write(wd.canonical(body)); stream.flush(); os.fsync(stream.fileno())
+            os.link(pending, path)
+        finally:
+            pending.unlink(missing_ok=True)
+        digest = wd.digest(wd.canonical(body))
     return dict(schema='aql.daily.metadata-observation-result.v2', name=path.name, sha256=digest,
         producer_pins=expected, producer_identity=body['producer_identity'],
         original_report_sha256=original_sha256, evidence_kind=kind,
@@ -115,31 +133,42 @@ def observe_new_import(*, warehouse_root, archive, source_day_ms, zip_sha256, ch
     config = wd.digest(wd.canonical(dict(day=source_day_ms, zip=zip_sha256, checksum=checksum_sha256)))
     early.require(source_code_sha256 == wd.digest(Path(daily.__file__).read_bytes())
                   and source_config_sha256 == config, 'DAILY_STATUS_IMPORT_EXTERNAL_PINS')
-    results = []
-    def observer(report, completion):
-        original = root / f'daily-{wd.digest(zip_sha256.encode())[:16]}-{source_day_ms:015d}.json'
-        _, original_sha, _ = early.read_bounded(original, 8192)
-        catalog = protected / 'catalog' / (zip_sha256 + '.json')
-        _, catalog_sha, _ = early.read_bounded(catalog, 8192)
-        result = publish_observation(original_path=original, original_sha256=original_sha,
-            catalog_path=catalog, catalog_sha256=catalog_sha,
-            warehouse_path=protected / 'receipts' / (report['warehouse_receipt_sha256'] + '.json'),
-            warehouse_sha256=report['warehouse_receipt_sha256'],
-            registry_path=protected / 'catalog' / 'registry' / ('snapshot-' + report['registry']['snapshot_sha256'] + '.json'),
-            registry_sha256=report['registry']['snapshot_sha256'],
-            source_code_sha256=source_code_sha256, source_config_sha256=source_config_sha256,
-            output_root=root, protected_roots=protected_roots, sequence=sequence,
-            completion=completion, clock=clock)
-        results.append(result)
-    daily.import_one_retained(HistoricalWarehouse(warehouse_root), archive,
+    # Native completion is returned before any optional observation job.
+    report = daily.import_one_retained(HistoricalWarehouse(warehouse_root), archive,
         source_day_ms=source_day_ms, expected_zip_sha256=zip_sha256,
         expected_checksum_sha256=checksum_sha256, observed_ms=clock(),
-        report_root=root, completion_observer=observer)
-    result = results[0]
-    result.pop('source_mutations')
-    result.update(operation_scope='NATIVE_IMPORT_THEN_METADATA_OBSERVATION',
-                  native_import_performed=True, status_observation_source_mutations=0)
-    return result
+        report_root=root, capture_completion=True)
+    result = dict(operation_scope='NATIVE_IMPORT_THEN_METADATA_OBSERVATION',
+        native_import_performed=True, native_status=report['status'],
+        warehouse_receipt_sha256=report['warehouse_receipt_sha256'],
+        completion_timing=report['completion_timing'],
+        status_observation_source_mutations=0, trading_authority='NONE')
+    publication = report.get('optional_publication', {}).get('final', {})
+    published = publication.get('result', {})
+    if publication.get('status') != 'PUBLISHED' or not published.get('sha256'):
+        return dict(result, status='NATIVE_COMMITTED_OPTIONAL_STATUS_DEGRADED',
+                    optional_publication=publication)
+    try:
+        from aql.optional_report import OptionalReportIsolation
+        worker = OptionalReportIsolation()
+        kwargs = dict(original_path=str(root / published['name']), original_sha256=published['sha256'],
+            catalog_path=str(protected / 'catalog' / (zip_sha256 + '.json')),
+            catalog_sha256=report['source_catalog_file_sha256'],
+            warehouse_path=str(protected / 'receipts' / (report['warehouse_receipt_sha256'] + '.json')),
+            warehouse_sha256=report['warehouse_receipt_sha256'],
+            registry_path=str(protected / 'catalog' / 'registry' / ('snapshot-' + report['registry']['snapshot_sha256'] + '.json')),
+            registry_sha256=report['registry']['snapshot_sha256'],
+            source_code_sha256=source_code_sha256, source_config_sha256=source_config_sha256,
+            output_root=str(root), protected_roots=[str(p) for p in protected_roots], sequence=sequence,
+            completion=report['completion_timing'])
+        worker.submit('daily_status', kwargs)
+        worker.close()
+        return dict(result, status='NATIVE_COMMITTED_OPTIONAL_STATUS_' + worker.health['status'],
+                    optional_observation=worker.health)
+    except Exception:
+        return dict(result, status='NATIVE_COMMITTED_OPTIONAL_STATUS_DEGRADED',
+                    optional_observation=dict(status='DEGRADED', reason='OPTIONAL_STATUS_UNAVAILABLE'))
+
 
 
 def main():
