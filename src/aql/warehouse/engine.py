@@ -131,11 +131,11 @@ class HistoricalWarehouse(Warehouse):
         old_receipt = self.path(receipt_rel)
         previously_committed = old_receipt.exists()
         if old_receipt.exists():
-            old = json.loads(old_receipt.read_bytes())
-            need(old['source_zip_sha256'] == pin and old['key'] == key
-                 and old.get('receipt_sha256') == seal(canonical({k:v for k,v in old.items()
+            committed_receipt = json.loads(old_receipt.read_bytes())
+            need(committed_receipt['source_zip_sha256'] == pin and committed_receipt['key'] == key
+                 and committed_receipt.get('receipt_sha256') == seal(canonical({k:v for k,v in committed_receipt.items()
                      if k != 'receipt_sha256'})), 'SOURCE_CATALOG_CONFLICT')
-            need(old.get('derivation') == derivation, 'SOURCE_DERIVATION_CONFLICT')
+            need(committed_receipt.get('derivation') == derivation, 'SOURCE_DERIVATION_CONFLICT')
             # Replay verifies retained original and every requested row.
         grouped = {}
         for row in rows:
@@ -218,7 +218,7 @@ class HistoricalWarehouse(Warehouse):
         if source_context is not None:
             # Exact native-validated bytes in memory; optional consumers need no
             # additional catalog access and replays retain original observation.
-            source_context['source_receipt'] = old if previously_committed else body
+            source_context['source_receipt'] = committed_receipt if previously_committed else body
         return result
 
     def rebuild_registry(self):
