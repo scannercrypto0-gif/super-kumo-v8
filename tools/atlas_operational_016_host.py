@@ -708,7 +708,8 @@ def observe_native_child(child, *, final_tick, start_monitor=None, notify=lambda
                          wait=time.sleep, monotonic=time.monotonic):
     """One owned observer, bounded queues; neither startup nor stdout gates source."""
     state={};observer=None;messages=queue.Queue(maxsize=4);starts=queue.Queue(maxsize=1)
-    cancel=threading.Event();observer_status='MCP_OFF' if start_monitor is None else 'MCP_STARTING'
+    handoff_lock=threading.Lock();cancelled=False
+    observer_status='MCP_OFF' if start_monitor is None else 'MCP_STARTING'
     diagnostics=dict(dropped_lines=0,status_failures=0)
     def notice(value):
         try:notify(value)
@@ -722,9 +723,18 @@ def observe_native_child(child, *, final_tick, start_monitor=None, notify=lambda
             try:starts.put_nowait((None,type(exc).__name__))
             except queue.Full:pass
             return
-        if cancel.is_set():stop(process);return
-        try:starts.put_nowait((process,None))
-        except queue.Full:stop(process)
+        with handoff_lock:
+            if not cancelled:
+                starts.put_nowait((process,None))
+                return
+        stop(process)
+    def cancel_launch():
+        nonlocal cancelled
+        with handoff_lock:
+            cancelled=True
+            try:late,_=starts.get_nowait()
+            except queue.Empty:late=None
+        stop(late)
     def drain(process):
         try:
             for line in iter(lambda:process.stdout.readline(65537),''):
@@ -748,7 +758,8 @@ def observe_native_child(child, *, final_tick, start_monitor=None, notify=lambda
                     else:threading.Thread(target=drain,args=(observer,),daemon=True).start()
                 except queue.Empty:
                     if monotonic()-started>=5:
-                        awaiting=False;cancel.set();observer_status='MCP_DEGRADED'
+                        cancel_launch()
+                        awaiting=False;observer_status='MCP_DEGRADED'
                         notice(dict(status='MCP_DEGRADED',reason='MONITOR_START_DEADLINE'))
             final_tick(state)
             if state.get('attempted'):break
@@ -768,7 +779,7 @@ def observe_native_child(child, *, final_tick, start_monitor=None, notify=lambda
                         or projection in {'HELD','FAILED'} else 'MCP_STALE' if projection=='STALE'
                         else 'MCP_UNKNOWN' if projection=='UNKNOWN' else 'MCP_OBSERVING')
                     notice(dict(status=observer_status,monitor_result=value,source_restarted=False))
-                except (ValueError,TypeError):
+                except (ValueError,TypeError,RecursionError):
                     observer_status='MCP_DEGRADED';stop(observer)
                     notice(dict(status='MCP_DEGRADED',reason='MALFORMED_MONITOR_OUTPUT',source_restarted=False))
             if observer is not None and observer.poll() is not None and observer_status!='MCP_DEGRADED':
@@ -783,11 +794,8 @@ def observe_native_child(child, *, final_tick, start_monitor=None, notify=lambda
                     break
             wait(1)
     finally:
-        cancel.set();stop(observer)
-        # A launch racing source completion must not orphan its observer. A
-        # still-blocked daemon starter observes cancel and cleans up if it returns.
-        try:late,_=starts.get_nowait();stop(late)
-        except queue.Empty:pass
+        cancel_launch()
+        stop(observer)
     return dict(state,mcp_status=observer_status,monitor_dropped_lines=diagnostics['dropped_lines'],
                 observer_status_write_failures=diagnostics['status_failures'])
 
