@@ -44,9 +44,41 @@ def test_native_export_research_replay(tmp_path):
     assert result["secretary"]["status"] == "WAIT_RESEARCH_REVIEW"
     assert result["experimental"]["historical_pit"] == "NOT_ATTESTED"
     assert result["secretary"]["trading_authority"] == "NONE"
+    import sqlite3
+    from contextlib import closing
+    from tools.atlas_017_research import TABLE
+    from tools.atlas_research_evolution import retain_generated_context
+    db = args[-1] / result["secretary"]["experiment_id"] / "results.sqlite"
+    with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as connection:
+        package = json.loads(connection.execute(f"SELECT document FROM {TABLE}").fetchone()[0])
+    query = query_export(export, expected_sha256=pin)
+    inputs = (query, result["query_sha256"], package,
+              result["secretary"]["factory_package_sha256"], tmp_path / "memory.json")
+    scope = dict(fixture_reference="GENERATED_FIXTURE_ONLY")
+    memory = retain_generated_context(*inputs, **scope)
+    assert json.loads((tmp_path / "memory.json").read_bytes()) == memory
+    assert len(memory["decisions"]) == 12
+    assert len(memory["outcomes"]) == len(package["trade_event_ledger"]["outcomes"])
+    assert all(row["context"]["state"] == "UNKNOWN" for row in memory["decisions"])
+    assert retain_generated_context(*inputs, **scope) == memory
+    with pytest.raises(ValueError, match="EVOLUTION_PARENT_PIN"):
+        retain_generated_context(query, "0" * 64, *inputs[2:], **scope)
     with pytest.raises(ValueError, match="EXPORT_BYTE_PIN"):
         query_export(export, expected_sha256="0" * 64)
     native["bars"][0]["available_at_ms"] = native["cutoff_ms"] + 1
     export.write_text(json.dumps(native), encoding="utf-8")
     with pytest.raises(ValueError, match="EXPORT_PROJECTION_BINDING"):
         query_export(export, expected_sha256=sha256(export.read_bytes()).hexdigest())
+
+
+def test_context_availability_and_staleness():
+    from tools.atlas_research_evolution import STEP, trend
+
+    bars = [dict(bar_open_ms=i * STEP, bar_close_ms=(i + 1) * STEP - 1,
+                 observation_lower_bound_ms=(i + 1) * STEP, close=i + 1,
+                 bar_checksum=str(i) * 64) for i in range(3)]
+    assert trend(bars, 2 * STEP)["state"] == "UP"
+    bars[1]["observation_lower_bound_ms"] += 1
+    assert trend(bars, 2 * STEP)["state"] == "UNKNOWN"
+    assert trend(bars, 6 * STEP)["reason"] == "STALE"
+    assert trend([bars[0], bars[2]], 3 * STEP)["reason"] == "CONTEXT_GAP"

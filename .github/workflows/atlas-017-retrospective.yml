@@ -5,6 +5,7 @@ on:
       - .github/workflows/atlas-017-retrospective.yml
       - research_wp_r0/aql_warehouse_research_export_v1.py
       - tools/atlas_017_research.py
+      - tools/atlas_research_evolution.py
       - tools/atlas_017_discoverer_review.py
       - tools/atlas_017_owner_one_shot.py
       - tools/atlas_017_canonical_export.py
