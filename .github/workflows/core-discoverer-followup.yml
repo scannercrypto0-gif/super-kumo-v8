@@ -7,6 +7,9 @@ on:
       - src/aql/archive/scanner_view.py
       - src/aql/archive/source_poll.py
       - src/aql/archive/source_registry.py
+      - src/aql/archive/source_view.py
+      - src/aql/archive/contracts.py
+      - research_wp_r0/**
       - tests/test_core_discoverer_followup.py
 permissions:
   contents: read

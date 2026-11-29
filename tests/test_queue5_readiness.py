@@ -6,7 +6,7 @@ from unittest.mock import patch
 import pytest
 
 from research_wp_r0.aql_f1_decision_capture_v1 import CaptureError, write_original_candidate
-from test_aql_f1_decision_capture_v1 import fixture
+from tests.test_aql_f1_decision_capture_v1 import fixture
 from research_wp_r0.aql_queue5_readiness_v1 import inspect_host_claim
 
 

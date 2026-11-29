@@ -7,6 +7,12 @@ import unittest
 from pathlib import Path
 
 SCANNER_ROOT = os.environ.get("AQL_PINNED_SCANNER_ROOT")
+if not SCANNER_ROOT and os.environ.get("AQL_OPTIONAL_SCANNER_EXACT_HEAD") == "1":
+    # A developer may explicitly omit this external code-only dependency.
+    # Required/CI jobs must still fail collection, never report a skipped gate.
+    if not any(os.environ.get(key) for key in
+               ("CI", "GITHUB_ACTIONS", "AQL_REQUIRE_PINNED_SCANNER")):
+        raise unittest.SkipTest("OPTIONAL_SCANNER_EXACT_HEAD_NOT_CONFIGURED")
 if not SCANNER_ROOT or not (Path(SCANNER_ROOT) / "tools/scanner_strategy_f/g1_g2_explicit_opportunity.py").is_file():
     raise RuntimeError("PINNED_SCANNER_SOURCE_REQUIRED_NO_SYNTHETIC_FALLBACK")
 

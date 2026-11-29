@@ -8,6 +8,7 @@ on:
       - src/aql/observation/durable_bridge_v1.py
       - tests/test_g1_g2_durable_bridge_v1.py
       - tests/test_g1_g2_scanner_exact_head.py
+      - tests/test_scanner_exact_head_environment.py
       - tests/test_g1_g2_secretary_readonly_v1.py
       - src/aql/observation/secretary_g2_readonly_v1.py
       - .github/workflows/core-g1-g2-durable-observation.yml
@@ -19,6 +20,8 @@ jobs:
         os: [ubuntu-latest, windows-latest]
         python-version: ['3.11', '3.12']
     runs-on: ${{ matrix.os }}
+    env:
+      AQL_REQUIRE_PINNED_SCANNER: '1'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -33,6 +36,9 @@ jobs:
       - name: Focused offline G1 to G2 contract tests
         shell: bash
         run: python -m unittest discover -s tests -p 'test_g1_g2_durable_bridge_v1.py' -v
+      - name: Scanner dependency collection policy regressions
+        shell: bash
+        run: python -m unittest discover -s tests -p 'test_scanner_exact_head_environment.py' -v
       - name: Actual pinned Scanner producer to Core consumer synthetic integration
         shell: bash
         env:
