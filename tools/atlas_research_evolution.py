@@ -4,6 +4,7 @@ from decimal import Decimal
 import json
 
 from research_wp_r0.aql_factory_e_research_results_store_v1 import digest
+from research_wp_r0.attempt_ledger import AttemptLedger
 from tools.atlas_017_owner_one_shot import safe, write_immutable
 from aql.warehouse.storage import canonical
 
@@ -101,7 +102,7 @@ def retain_generated_context(query, query_pin, package, package_pin, path, *, fi
     write_immutable(path, canonical(memory))
     return memory
 
-def catalog_generated_context(memories, destination):
+def catalog_generated_context(memories, destination, *, attempt_ledgers=()):
     """Produce a deterministic index of externally pinned, retained fixture memories."""
     need(0 < len(memories) <= 32, "EVOLUTION_CATALOG_BUDGET")
     target = safe(destination, required=False)
@@ -130,8 +131,31 @@ def catalog_generated_context(memories, destination):
                    execution_census=dict(Counter(item["execution"] for item in memory["decisions"])))
         need(entries.get(identity, row) == row, "EVOLUTION_CATALOG_CONFLICT")
         entries[identity] = row
+    need(len(attempt_ledgers) <= 8, "EVOLUTION_ATTEMPT_LEDGER_BUDGET")
+    checkpoints = {}
+    identities = {}
+    for ledger, anchor in attempt_ledgers:
+        need(isinstance(ledger, AttemptLedger), "EVOLUTION_ATTEMPT_LEDGER_TYPE")
+        events, checkpoint = ledger.snapshot()
+        need(checkpoint == anchor and 0 < len(events) <= 256, "EVOLUTION_ATTEMPT_CHECKPOINT")
+        checkpoints[checkpoint[1]] = list(checkpoint)
+        for event in events:
+            pin = digest(event)
+            identity = (event["family_id"], event["candidate_id"])
+            parents = dict(input_digest=event["input_digest"],
+                           strategy_digest=event.get("strategy_digest"))
+            row = identities.setdefault(identity, dict(parents=parents, transitions={}))
+            state = event["state"]
+            transitions = row["transitions"]
+            need(row["parents"] == parents and transitions.get(state, pin) == pin,
+                 "EVOLUTION_ATTEMPT_CONFLICT")
+            transitions[state] = pin
+    attempts = [dict(family_id=family, candidate_id=candidate, **row)
+                for (family, candidate), row in sorted(identities.items())]
     catalog = seal(dict(schema="aql.research.generated-context-catalog.v1",
                         evidence="GENERATED_FIXTURE_ONLY", trading_authority="NONE",
-                        records=[entries[key] for key in sorted(entries)]))
+                        records=[entries[key] for key in sorted(entries)],
+                        attempts=attempts,
+                        attempt_checkpoints=[checkpoints[key] for key in sorted(checkpoints)]))
     write_immutable(target, canonical(catalog))
     return catalog

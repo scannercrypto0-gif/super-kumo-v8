@@ -73,10 +73,23 @@ def test_native_export_research_replay(tmp_path):
     first = (tmp_path / "memory.json", memory["sha256"])
     second = (other_path, other_memory["sha256"])
     catalog_path = tmp_path / "catalog.json"
-    catalog = catalog_generated_context([first, second, first], catalog_path)
+    from research_wp_r0.attempt_ledger import AttemptLedger
+    ledger = AttemptLedger(tmp_path / "attempts.sqlite")
+    failed = ledger.record_attempt(dict(state="FAILED", family_id="fixture-family",
+        candidate_id="failed", input_digest="a" * 64, strategy_digest="b" * 64,
+        error_type="FixtureFailure"))
+    checkpoint = ledger.record_attempt(dict(state="INVALID", family_id="fixture-family",
+        candidate_id="rejected", input_digest="c" * 64, error_type="FixtureRejection"))
+    attempt_sources = [(ledger, checkpoint), (ledger, checkpoint)]
+    catalog = catalog_generated_context([first, second, first], catalog_path,
+                                        attempt_ledgers=attempt_sources)
+    assert [list(row["transitions"]) for row in catalog["attempts"]] == [["FAILED"], ["INVALID"]]
+    assert len(catalog["attempt_checkpoints"]) == 1
+    with pytest.raises(ValueError, match="EVOLUTION_ATTEMPT_CHECKPOINT"):
+        catalog_generated_context([first], catalog_path, attempt_ledgers=[(ledger, failed)])
     assert len(catalog["records"]) == 2
     assert sum(row["decisions"] for row in catalog["records"]) == 24
-    assert catalog_generated_context([second, first], catalog_path) == catalog
+    assert catalog_generated_context([second, first], catalog_path, attempt_ledgers=[(ledger, checkpoint)]) == catalog
     with pytest.raises(ValueError, match="EVOLUTION_PARENT_PIN"):
         catalog_generated_context([(other_path, memory["sha256"])], catalog_path)
     with pytest.raises(ValueError, match="EVOLUTION_PARENT_PIN"):
