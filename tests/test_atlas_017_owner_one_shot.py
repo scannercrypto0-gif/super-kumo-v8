@@ -1,5 +1,6 @@
 """017 owner one-shot: generated detached native custody only; no original inputs."""
 from argparse import Namespace
+from datetime import datetime, timezone
 from hashlib import sha256
 
 import pytest
@@ -15,7 +16,8 @@ def options(tmp_path, registry_sha):
                      custody_reference="GENERATED_DETACHED_FIXTURE_PROOF",
                      rights_reference="GENERATED_FIXTURE_RESEARCH_ONLY",
                      allowed_start_ms=START, allowed_end_ms=START+480*60000,
-                     valid_until_ms=4102444800000,
+                     valid_until_ms=int(datetime.now(timezone.utc).timestamp()*1000)+3600000,
+                     holdout_start_ms=START+DAY,
                      output=tmp_path/"output", preflight_only=True)
 
 
@@ -70,3 +72,14 @@ def test_absent_permission_and_missing_grid_refused(tmp_path):
     with pytest.raises(ValueError, match="017_NO_COVERED_NON_HOLDOUT_SLICE"):
         selected_window({"covered_intervals":[[START,START+20*STEP]]},
                         START,START+20*STEP)
+
+
+def test_sealed_holdout_and_expired_rights_denied(tmp_path):
+    args = prepare(tmp_path)
+    args.holdout_start_ms = START+15*60000
+    with pytest.raises(ValueError, match="017_HOLDOUT_OR_NON_HOLDOUT_BOUND_REQUIRED"):
+        execute(args)
+    args.holdout_start_ms = START+DAY
+    args.valid_until_ms = 4102444800000
+    with pytest.raises(ValueError, match="017_MISSING_RIGHTS_OR_EXTERNAL_CUSTODY_EVIDENCE"):
+        execute(args)
