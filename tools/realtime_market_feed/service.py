@@ -75,9 +75,26 @@ class Store:
         self._bounded_reporter = None
         self._report_state = None
         self._report_blocked = False
+        self._report_sequence = 0
+        self._report_prior = None
+        self._report_last_submitted_ms = None
+        self._report_root = None if bounded_report_root is None else str(bounded_report_root)
+        self._report_health = {"status":"DISABLED", "reason":"NOT_REQUESTED"}
         if bounded_report_root is not None:
-            from tools.realtime_market_feed.producer_report import RealtimeReporter
-            self._bounded_reporter = RealtimeReporter(bounded_report_root, Path(path).parent)
+            try:
+                # A pinned historic consumer may have loaded another aql package.
+                # Load our own fixed source helper without changing that module
+                # cache or importing any monitoring publisher in the native process.
+                import importlib.util
+                helper_path = Path(__file__).resolve().parents[2]/"src"/"aql"/"optional_report.py"
+                spec = importlib.util.spec_from_file_location("_atlas_native_optional_report", helper_path)
+                module = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(module)
+                self._bounded_reporter = module.OptionalReportIsolation()
+                self._report_health = {"status":"IDLE", "reason":None}
+            except Exception:
+                self._report_blocked = True
+                self._report_health = {"status":"DEGRADED", "reason":"OPTIONAL_REPORT_HELPER_UNAVAILABLE"}
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(self.path, timeout=10)
@@ -200,19 +217,50 @@ class Store:
                     f"prior_run={previous[0]}:database_reopened:verified_symbol_rows={verified}")
         return run_id
 
+    @property
+    def reporting_health(self):
+        if self._report_blocked and self._report_health.get("status") == "DEGRADED":
+            return dict(self._report_health)
+        if self._bounded_reporter is not None:
+            try:
+                return self._bounded_reporter.poll()
+            except Exception:
+                return {"status":"DEGRADED", "reason":"OPTIONAL_REPORT_HEALTH_UNAVAILABLE"}
+        return dict(self._report_health)
+
+    def close_reporting(self, timeout_seconds=1.5):
+        if self._bounded_reporter is not None:
+            try:
+                self._bounded_reporter.close(timeout_seconds)
+            except Exception:
+                self._report_blocked = True
+                self._report_health = {"status":"DEGRADED", "reason":"OPTIONAL_REPORT_CLEANUP_UNCONFIRMED"}
+
     def _publish_bounded(self, *, observed_ms, force=False):
         if self._bounded_reporter is None or self._report_state is None or self._report_blocked:
             return
         try:
-            self._bounded_reporter.publish(self._report_state,
-                observed_ms=observed_ms, published_ms=max(observed_ms, utc_ms()), force=force)
-        except (ValueError, OSError):
-            # A committed market row remains committed. Report failure disables
-            # this run's optional hook and ages its last immutable status; it
-            # never restarts the feed or masquerades as a rejected source row.
+            health = self._bounded_reporter.poll()
+            if health["status"] == "DEGRADED":
+                self._report_blocked = True
+                return
+            if (not force and self._report_last_submitted_ms is not None and
+                    observed_ms-self._report_last_submitted_ms < 300_000):
+                return
+            snapshot = dict(self._report_state)
+            kwargs = dict(report_root=self._report_root, protected_root=str(self.path.parent),
+                state=snapshot, observed_ms=observed_ms,
+                published_ms=max(observed_ms, utc_ms()), sequence=self._report_sequence,
+                prior=self._report_prior)
+            if self._bounded_reporter.submit("realtime", kwargs):
+                self._report_sequence += 1
+                self._report_last_submitted_ms = observed_ms
+                self._report_prior = {"state":snapshot, "observed_ms":observed_ms}
+        except Exception:
+            # Only this optional boundary is caught. Native DB/source/custody
+            # validation above remains unchanged and is never reclassified.
             self._report_blocked = True
-            self.event("PRODUCER_REPORT_BLOCKED", "NO_FURTHER_REPORTS_THIS_RUN")
-            LOG.exception("Bounded producer report disabled")
+            self._report_health = {"status":"DEGRADED", "reason":"OPTIONAL_REPORT_SUBMISSION_FAILED"}
 
     def end_run(self, run_id: str) -> None:
         stopped = utc_ms()
@@ -598,8 +646,11 @@ def main() -> None:
         LiveService(symbols, store, args.observe_seconds).run()
     finally:
         store.event("SERVICE_STOP")
-        store.end_run(run_id)
-        store.db.close()
+        try:
+            store.end_run(run_id)
+        finally:
+            store.close_reporting()
+            store.db.close()
 
 
 if __name__ == "__main__":

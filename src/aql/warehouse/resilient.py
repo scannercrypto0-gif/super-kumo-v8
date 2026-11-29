@@ -14,7 +14,51 @@ from urllib.error import HTTPError, URLError
 
 from .engine import parse_archive
 from .runner import catalog_index, admitted_gap_ranges, period_covered
-from .storage import canonical, need, seal
+from .storage import canonical, need, seal, safe
+from .source import archive_window, MAX_ZIP
+
+
+def load_plan(path, expected_sha256, authority, now_ms):
+    """Externally pinned explicit keys; existing authority identity cannot change."""
+    p = safe(path)
+    need(p.is_file() and p.stat().st_nlink == 1 and 0 < p.stat().st_size <= 1048576, "SOURCE_PLAN_FILE_BOUND")
+    with p.open("rb") as stream:
+        raw = stream.read(1048577)
+    need(0 < len(raw) <= 1048576, "SOURCE_PLAN_FILE_BOUND")
+    need(seal(raw) == expected_sha256, "SOURCE_PLAN_PIN")
+    plan = json.loads(raw)
+    need(plan.get("schema") == "aql.warehouse.exact-source-plan.v1"
+         and plan.get("authority_sha256") == seal(canonical(authority)), "SOURCE_PLAN_AUTHORITY")
+    entries = plan.get("archives")
+    need(type(entries) is list and 0 < len(entries) <= 10000, "SOURCE_PLAN_BOUND")
+    out = []
+    for item in entries:
+        need(type(item) is dict and set(item) == {"key", "size"}, "SOURCE_PLAN_ENTRY")
+        begin, end = archive_window(item["key"])
+        need(end <= now_ms and type(item["size"]) is int and 0 < item["size"] <= MAX_ZIP, "SOURCE_PLAN_NOT_FINAL_OR_SIZE")
+        out.append(dict(item, start_ms=begin, end_ms=end))
+    need(len({i["key"] for i in out}) == len(out), "SOURCE_PLAN_DUPLICATE")
+    return out
+
+
+def rejected_sources(warehouse):
+    """Reuse sealed native rejection evidence, never trust an unpinned filename."""
+    out = {}
+    for path in warehouse.path("quarantine").glob("*.json"):
+        path = warehouse.path("quarantine/" + path.name)
+        need(path.stat().st_nlink == 1 and path.stat().st_size <= 8*1024*1024, "OBSTACLE_OBJECT_BOUND")
+        raw = path.read_bytes()
+        need(seal(raw) == path.stem, "OBSTACLE_OBJECT_PIN")
+        body = json.loads(raw)
+        if (body.get("schema") == "aql.warehouse.source-obstacle.v1"
+            and body.get("stage") == "VALIDATE"
+            and body.get("disposition") == "DEFERRED_SOURCE"
+            and body.get("retryable") is False
+            and type(body.get("source_zip_sha256")) is str
+            and type(body.get("checksum_sha256")) is str):
+            out.setdefault(body["key"], []).append(dict(body, obstacle_file=path.name))
+    return out
+
 
 SOURCE_ERRORS = frozenset((
     'PUBLISHER_CHECKSUM_SCHEMA', 'PUBLISHER_CHECKSUM_MISMATCH',
@@ -56,11 +100,20 @@ def retry(operation, *, event, key=None, sleep=time.sleep):
 
 
 def run(warehouse, source, *, now_ms, archive_limit, daily_only=False,
-        recheck_publisher=False, progress=None, clock_ms=None, sleep=time.sleep):
+        recheck_publisher=False, progress=None, clock_ms=None, sleep=time.sleep, source_plan=None, recheck_rejected=False):
     need(type(archive_limit) is int and 1 <= archive_limit <= 10000, 'ARCHIVE_RUN_BOUND')
+    if source_plan is not None:
+        need(type(source_plan) is list and 0 < len(source_plan) <= 10000, 'SOURCE_PLAN_BOUND')
+        for item in source_plan:
+            begin, end = archive_window(item['key'])
+            need(item['start_ms'] == begin and item['end_ms'] == end and end <= now_ms
+                 and type(item['size']) is int and 0 < item['size'] <= MAX_ZIP, 'SOURCE_PLAN_NOT_FINAL_OR_SIZE')
+        need(len({i['key'] for i in source_plan}) == len(source_plan), 'SOURCE_PLAN_DUPLICATE')
     event = progress or (lambda value: None)
     with warehouse.writer():
-        listing, _ = retry(lambda: source.discover(now_ms=now_ms), event=event, sleep=sleep)
+        listing = source_plan
+        if listing is None:
+            listing, _ = retry(lambda: source.discover(now_ms=now_ms), event=event, sleep=sleep)
         snapshot = dict(schema='aql.warehouse.source-listing.v1', observed_ms=now_ms,
                         archives=listing, authority=source.authority,
                         source_class='RETROSPECTIVE_NON_PIT')
@@ -71,6 +124,7 @@ def run(warehouse, source, *, now_ms, archive_limit, daily_only=False,
         monthly = sorted((r for r in listing if '/monthly/' in r['key']), key=lambda r:r['start_ms'])
         daily = sorted((r for r in listing if '/daily/' in r['key']), key=lambda r:r['start_ms'])
         candidates = ([] if daily_only else monthly) + daily
+        rejected = rejected_sources(warehouse)
         index = catalog_index(warehouse)
         allowed = admitted_gap_ranges(warehouse, index)
         first_period = min(r['start_ms'] for r in listing)
@@ -132,6 +186,15 @@ def run(warehouse, source, *, now_ms, archive_limit, daily_only=False,
 
         def attempt(item, *, revisit=False):
             nonlocal examined, inception
+            if getattr(source, 'budget', None) is not None:
+                try:
+                    source.budget.check()
+                except ValueError as exc:
+                    failure = dict(key=item['key'], stage='RESOURCE', reason=str(exc),
+                                   disposition='FATAL_WAREHOUSE_STOP', retryable=False)
+                    fatal.append(failure)
+                    event(dict(event='WAREHOUSE_STOPPED', **failure))
+                    return 'FATAL'
             if not recheck_publisher and committed_coverage(item):
                 return
             receipts = index.get(item['key'], [])
@@ -149,12 +212,28 @@ def run(warehouse, source, *, now_ms, archive_limit, daily_only=False,
                 results.append(result)
                 event(dict(event='RETAINED_ARCHIVE_RECONCILED', **result))
                 return
+            prior = rejected.get(item['key'], [])
+            if prior and not (recheck_publisher or recheck_rejected):
+                same = prior[-1]
+                obstacles.append(dict(same, reused_rejection=True, publisher_rechecked=False))
+                event(dict(event='RETAINED_REJECTION_SKIPPED_NO_RECHECK', key=item['key'],
+                           source_zip_sha256=same['source_zip_sha256']))
+                return
             if examined >= archive_limit:
                 return 'LIMIT'
             examined += 1
             path = None
             stage = 'ACQUIRE'
             try:
+                if prior and (recheck_publisher or recheck_rejected):
+                    pin, _ = retry(lambda: source.publisher_pin(item['key']),
+                                   event=event, key=item['key'], sleep=sleep)
+                    same = next((r for r in prior if r['source_zip_sha256'] == pin), None)
+                    if same is not None:
+                        obstacles.append(dict(same, reused_rejection=True, publisher_rechecked=True))
+                        event(dict(event='UNCHANGED_REJECTED_SOURCE_SKIPPED', key=item['key'],
+                                   source_zip_sha256=pin))
+                        return
                 (path, checksum), attempts = retry(
                     lambda: source.acquire(warehouse, item['key'], expected_size=item['size']),
                     event=event, key=item['key'], sleep=sleep)
@@ -166,6 +245,8 @@ def run(warehouse, source, *, now_ms, archive_limit, daily_only=False,
                 # Preflight the unchanged parser before any mutation. Its source
                 # failures are safe to isolate; importer/registry errors are not.
                 parse_archive(raw, checksum, item['key'], imported_at)
+                if getattr(source, 'budget', None) is not None:
+                    source.budget.check()
                 stage = 'IMPORT'
                 result = warehouse.import_archive(raw, checksum, item['key'], observed_ms=imported_at)
                 results.append(result)
@@ -235,6 +316,13 @@ def run(warehouse, source, *, now_ms, archive_limit, daily_only=False,
             latest_published_close_reached=tail, pending_source_partitions=sorted(set(pending)),
             permitted_missing_ranges=allowed,
             internal_missing_minutes=sum((b-a)//60000 for a,b in report['internal_gaps']),
+            source_plan_mode='EXACT_KEYS' if source_plan is not None else 'DISCOVERED_LISTING',
+            source_plan_is_global_history_proof=False,
+            source_plan_entries_sha256=seal(canonical(source_plan)) if source_plan is not None else None,
+            source_received_bytes=getattr(getattr(source, 'budget', None), 'received', None),
+            source_body_byte_cap=getattr(getattr(source, 'budget', None), 'maximum', None),
+            source_deadline_seconds=getattr(getattr(source, 'budget', None), 'max_seconds', None),
+            deadline_scope='COOPERATIVE_ACQUISITION_BOUNDARIES_NOT_HARD_CPU_OR_FINAL_CUSTODY_LIMIT',
             source_listing_first_ms=min(r['start_ms'] for r in listing),
             source_listing_last_complete_end_ms=source_end,
             latest_source_daily_end_ms=max((r['end_ms'] for r in daily),default=None),
@@ -242,7 +330,7 @@ def run(warehouse, source, *, now_ms, archive_limit, daily_only=False,
             failures=fatal, source_obstacles=obstacles, resolved_source_obstacles=resolved,
             unresolved_source_obstacles=unresolved, source_attempts=examined,
             status='RUN_BLOCKED' if fatal else 'SOURCE_SCAN_FINISHED_WITH_OBSTACLES' if unresolved else 'BOUNDED_RUN_FINISHED',
-            full_history_verified=bool(exhausted and tail and not report['internal_gaps']),
+            full_history_verified=bool(source_plan is None and exhausted and tail and not report['internal_gaps']),
             history_scope='FIRST_ROW_OF_EARLIEST_LISTED_ARCHIVE_TO_LAST_PUBLISHED_CLOSED_PERIOD',
             recovery_policy='STRICT_ORIGINAL_DAILY_FALLBACK_NO_NEW_CORRECTIONS',
             daily_scheduler='NOT_MODIFIED_BY_RUNNER')
