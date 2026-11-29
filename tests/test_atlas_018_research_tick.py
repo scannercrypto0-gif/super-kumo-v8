@@ -172,3 +172,27 @@ r.tick(manifest, pin, root, execute_detached=True)
     resumed = runner.tick(*args, execute_detached=True)
     assert resumed["experiment_id"] == before["experiment_id"]
     assert runner.report(*args)["completed"] == 1
+
+
+def test_manifest_preparation_from_pinned_intakes_never_runs_research(tmp_path):
+    jobs = plan(tmp_path)
+    intake = tmp_path / "intake"
+    intake.mkdir()
+    refs = []
+    for index, job in enumerate(jobs):
+        env = {"ATLAS017_" + key.upper(): str(value) for key, value in job.items()
+               if key != "export"}
+        env["ATLAS017_DETACHED_EXPORT"] = job["export"]
+        raw = runner.encode({"schema": "aql.017.private-owner-intake.v1", "environment": env})
+        path = intake / f"intake-{index}.json"
+        path.write_bytes(raw)
+        refs.append((str(path), sha256(raw).hexdigest()))
+    config = tmp_path / "config"
+    config.mkdir()
+    target = config / "jobs.json"
+    result = runner.prepare_manifest(refs[::-1], target)
+    assert result["status"] == "MANIFEST_PREPARED_NO_EXECUTION"
+    assert runner.load_jobs(target, result["manifest_sha256"]) == jobs
+    assert not (tmp_path / "output").exists()
+    with pytest.raises(ValueError, match="018_MANIFEST_PIN"):
+        runner.prepare_manifest([refs[0], (refs[1][0], "0" * 64)], target)

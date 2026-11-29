@@ -56,7 +56,10 @@ def load_jobs(manifest, expected):
     value, _ = read(manifest, expected)
     research.need(isinstance(value, dict) and set(value) == {"schema", "jobs"}
                   and value["schema"] == "atlas.018.detached-jobs.v1", "018_MANIFEST_SCHEMA")
-    jobs = value["jobs"]
+    return validate_jobs(value["jobs"])
+
+
+def validate_jobs(jobs):
     research.need(isinstance(jobs, list) and 0 < len(jobs) <= MAX_JOBS, "018_JOB_LIMIT")
     seen = set()
     previous_end = None
@@ -77,6 +80,37 @@ def load_jobs(manifest, expected):
         seen.add(job["export_sha256"])
         previous_end = end
     return jobs
+
+
+def prepare_manifest(intakes, target):
+    """Freeze jobs from exact, pre-existing 017 detached intake receipts."""
+    research.need(2 <= len(intakes) <= MAX_JOBS, "018_INTAKE_COUNT")
+    jobs = []
+    for path, pin in intakes:
+        research.need(research.check_pin(pin), "018_INTAKE_PIN")
+        document, _ = read(Path(path), pin)
+        research.need(isinstance(document, dict)
+                      and document.get("schema") == "aql.017.private-owner-intake.v1"
+                      and isinstance(document.get("environment"), dict), "018_INTAKE_SCHEMA")
+        env = document["environment"]
+        research.need("ATLAS017_DETACHED_ROOT" not in env, "018_DETACHED_EXPORT_REQUIRED")
+        job = {"export": env["ATLAS017_DETACHED_EXPORT"]}
+        for field in JOB_FIELDS - {"export"}:
+            raw = env["ATLAS017_" + field.upper()]
+            research.need(type(raw) is str, "018_INTAKE_FIELD")
+            job[field] = int(raw) if field.endswith("_ms") else raw
+        jobs.append(job)
+    jobs.sort(key=lambda job: job["allowed_start_ms"])
+    validate_jobs(jobs)
+    raw = encode({"schema": "atlas.018.detached-jobs.v1", "jobs": jobs})
+    research.need(len(raw) <= MAX_DOCUMENT, "018_DOCUMENT_BOUND")
+    target = research.safe(os.path.abspath(target), required=False)
+    for child in [*(Path(path) for path, _ in intakes), *(Path(job["export"]) for job in jobs)]:
+        research.need(not target.is_relative_to(Path(os.path.abspath(child)).parent),
+                      "018_MANIFEST_INPUT_OVERLAP")
+    research.write_immutable(target, raw)
+    return {"status": "MANIFEST_PREPARED_NO_EXECUTION", "manifest_sha256": sha256(raw).hexdigest(),
+            "configured": len(jobs), "orders": 0, "trading_authority": "NONE"}
 
 
 def receipt(job_root, job_id, job, result):
@@ -165,14 +199,22 @@ def tick(manifest, expected, root, *, execute_detached=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--manifest", type=Path, required=True)
-    parser.add_argument("--manifest-sha256", required=True)
-    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--manifest-sha256")
+    parser.add_argument("--output", type=Path)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--execute-detached", action="store_true")
     mode.add_argument("--report-only", action="store_true")
+    mode.add_argument("--prepare-intake", action="append", nargs=2, metavar=("FILE", "SHA256"))
     args = parser.parse_args()
+    if args.prepare_intake:
+        if args.manifest_sha256 is not None or args.output is not None:
+            parser.error("--prepare-intake writes only the specified --manifest")
+    elif args.output is None or args.manifest_sha256 is None:
+        parser.error("--output and --manifest-sha256 are required")
     try:
-        if args.report_only:
+        if args.prepare_intake:
+            result = prepare_manifest(args.prepare_intake, args.manifest)
+        elif args.report_only:
             result = report(args.manifest, args.manifest_sha256, args.output)
         else:
             result = tick(args.manifest, args.manifest_sha256, args.output,
