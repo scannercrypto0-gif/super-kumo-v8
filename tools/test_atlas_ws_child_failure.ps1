@@ -18,9 +18,15 @@ $slot=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds();$slot=$slot-($slot%90000
 $state=Join-Path $segments ([string]$slot)
 $python=(Get-Command python -ErrorAction Stop).Source
 try{
-    # Use a single-quoted PowerShell string: Python owns its embedded quotes.
-    $code='import sys;sys.stderr.write("ModuleNotFoundError: No module named ''aql.observation''\n");sys.exit(7)'
-    $capture=Invoke-CapturedCycle $python @('-B','-c',$code)
+    # A file keeps the fixture independent of PS5 and PS7 native argument quoting.
+    $fixture=Join-Path $root 'fail_child.py'
+    [IO.File]::WriteAllText($fixture,@'
+import sys
+
+sys.stderr.write("ModuleNotFoundError: No module named 'aql.observation'\n")
+sys.exit(7)
+'@)
+    $capture=Invoke-CapturedCycle $python @('-B',$fixture)
     if($capture.exit_code -ne 7 -or @($capture.records).Count -eq 0){throw 'ORIGINAL_NATIVE_STDERR_EXIT_LOST'}
     $r=New-ChildFailureRecord 'LIVE' $capture.exit_code $capture.records ('a'*64) ('b'*64) $slot ($slot+1)
     if($r.exception_class -cne 'ModuleNotFoundError' -or $r.missing_module -cne 'aql.observation' -or
