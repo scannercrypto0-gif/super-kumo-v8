@@ -39,10 +39,14 @@ def discoverer(tmp_path_factory):
     with tarfile.open(fileobj=io.BytesIO(raw)) as archive:
         archive.extractall(path,filter="data")
     import tools
-    tools.__path__.append(str(path/"tools"))
-    from tools.strategy_discoverer_offline import continuous_research
-    assert Path(continuous_research.__file__).is_relative_to(path)
-    return continuous_research
+    # Freeze namespace search roots for the fixture. Other test modules can
+    # update sys.path, which would discard an append on a dynamic namespace.
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(tools, "__path__", [*tools.__path__, str(path / "tools")])
+        from tools.strategy_discoverer_offline import continuous_research
+
+        assert Path(continuous_research.__file__).is_relative_to(path)
+        yield continuous_research
 
 
 def inventory(slots=(200,300,400,500)):
@@ -324,7 +328,16 @@ def test_pinned_scanner_monitor_and_lab_boundary(tmp_path):
         "timing":{"decision":"CONFIRMED_CLOSE","entry_execution":"NEXT_ELIGIBLE_OPEN","ambiguity":"REJECT"},
         "risk":{"unit":"ENTRY_NOTIONAL","max_exposure":1,"max_leverage":1,
                 "stop_fraction":.02,"target_fraction":.04,"entry_ttl_bars":2,"holding_bars":10}})
-    assert scanner["_eval_strategy"](definition,packet["bars"]) == [[899_999,"UNKNOWN"]]
+    # The signed monitor transport preserves decimal strings. The indicator
+    # kernel consumes numeric values, so adapt only this fixture at the seam.
+    with pytest.raises(ValueError, match="close price must be a number"):
+        scanner["_eval_strategy"](definition, packet["bars"])
+    fields = ("open", "high", "low", "close", "volume")
+    numeric_bars = [
+        {**bar, **{field: float(bar[field]) for field in fields}}
+        for bar in packet["bars"]
+    ]
+    assert scanner["_eval_strategy"](definition, numeric_bars) == [[899_999, "UNKNOWN"]]
     absent = as_of_view([],pins={},**args)
     assert scanner_monitor_view(absent,absent["digest"],opens=[0],step_ms=900_000)["bars"] == []
     from research_wp_r0.aql_factory_h_scientific_lab_v1 import evaluate_immutable_ledger

@@ -30,3 +30,21 @@ The fixed research question compares modeled net returns in UP and DOWN contexts
 | Modeling, fusion, portfolio and Paper | #278/#279/#280 phase prerequisites and independent acceptance | Separate preregistration, verified eligible cohort, uncertainty/multiplicity and promotion review for each phase. |
 
 No original data or external adapter is included in this change. Scientific acceptance and live operation require their own evidence.
+
+## Scoped Audit correction — 29 November 2026
+
+Review #134/7254742302 identified incompatible terminal histories across
+individually valid native AttemptLedgers. A shared family/candidate now requires
+identical ordered event commitments or a compatible prefix; otherwise the
+catalog refuses with EVOLUTION_ATTEMPT_HISTORY_CONFLICT before publication.
+This preserves one observed native-valid history rather than inventing a union
+of terminal states. Duplicate histories and shorter compatible prefixes retain
+deterministic replay in either input order. Existing checkpoint, identity,
+context timing, UNKNOWN and source/rights gates remain unchanged. Generated
+regressions cover conflicting first terminals, divergence after PENDING,
+FAILED versus ABANDONED, unchanged retained output on rejection, and compatible
+prefix/identical-ledger replay. No native ledger migration or original run.
+
+The release candidate incorporates current main137c778b (merged #341) without
+rewriting the former c91b5146 approval/evidence. Current-tree CI and refreshed
+exact-head approval are required; operational #340 evidence remains separate.

@@ -134,14 +134,17 @@ def catalog_generated_context(memories, destination, *, attempt_ledgers=()):
     need(len(attempt_ledgers) <= 8, "EVOLUTION_ATTEMPT_LEDGER_BUDGET")
     checkpoints = {}
     identities = {}
+    histories = {}
     for ledger, anchor in attempt_ledgers:
         need(isinstance(ledger, AttemptLedger), "EVOLUTION_ATTEMPT_LEDGER_TYPE")
         events, checkpoint = ledger.snapshot()
         need(checkpoint == anchor and 0 < len(events) <= 256, "EVOLUTION_ATTEMPT_CHECKPOINT")
         checkpoints[checkpoint[1]] = list(checkpoint)
+        ledger_histories = {}
         for event in events:
             pin = digest(event)
             identity = (event["family_id"], event["candidate_id"])
+            ledger_histories.setdefault(identity, []).append(pin)
             parents = dict(input_digest=event["input_digest"],
                            strategy_digest=event.get("strategy_digest"))
             row = identities.setdefault(identity, dict(parents=parents, transitions={}))
@@ -150,6 +153,13 @@ def catalog_generated_context(memories, destination, *, attempt_ledgers=()):
             need(row["parents"] == parents and transitions.get(state, pin) == pin,
                  "EVOLUTION_ATTEMPT_CONFLICT")
             transitions[state] = pin
+        for identity, history in ledger_histories.items():
+            prior = histories.get(identity, history)
+            shared = min(len(prior), len(history))
+            # A merged attempt must be one observed native-valid history, not
+            # a union of incompatible terminal branches from distinct ledgers.
+            need(prior[:shared] == history[:shared], "EVOLUTION_ATTEMPT_HISTORY_CONFLICT")
+            histories[identity] = history if len(history) > len(prior) else prior
     attempts = [dict(family_id=family, candidate_id=candidate, **row)
                 for (family, candidate), row in sorted(identities.items())]
     catalog = seal(dict(schema="aql.research.generated-context-catalog.v1",

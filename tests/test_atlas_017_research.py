@@ -113,3 +113,74 @@ def test_context_availability_and_staleness():
     assert trend(bars, 2 * STEP)["state"] == "UNKNOWN"
     assert trend(bars, 6 * STEP)["reason"] == "STALE"
     assert trend([bars[0], bars[2]], 3 * STEP)["reason"] == "CONTEXT_GAP"
+
+
+def catalog_memory(tmp_path):
+    """Explicit generated parent for isolating native AttemptLedger histories."""
+    memory = seal(dict(schema="aql.research.generated-context-memory.v1",
+        evidence="GENERATED_FIXTURE_ONLY", holdout="SEALED_UNOPENED",
+        trading_authority="NONE", source_sha256="a" * 64, window=[0, 900000],
+        query_sha256="b" * 64, strategy_sha256="c" * 64,
+        config_sha256="d" * 64, cost_sha256="e" * 64, policy_sha256="f" * 64,
+        factory_package_sha256="1" * 64, decisions=[], outcomes=[]))
+    path = tmp_path / "generated-memory.json"
+    path.write_text(json.dumps(memory), encoding="utf-8")
+    return [(path, memory["sha256"])]
+
+
+def attempt_source(tmp_path, name, states):
+    from research_wp_r0.attempt_ledger import AttemptLedger
+    ledger = AttemptLedger(tmp_path / (name + ".sqlite"))
+    for state in states:
+        anchor = ledger.record_attempt(dict(state=state, family_id="fixture-family",
+            candidate_id="same-candidate", input_digest="a" * 64,
+            strategy_digest="b" * 64))
+    return ledger, anchor
+
+
+@pytest.mark.parametrize("left,right,pending", [
+    ("FAILED", "INVALID", False),
+    ("FAILED", "INVALID", True),
+    ("FAILED", "ABANDONED", True),
+])
+def test_cross_ledger_terminal_conflict_never_publishes(tmp_path, left, right, pending):
+    from tools.atlas_research_evolution import catalog_generated_context
+    memories = catalog_memory(tmp_path)
+    prefix = ("PENDING",) if pending else ()
+    a = attempt_source(tmp_path, "first", prefix + (left,))
+    b = attempt_source(tmp_path, "second", prefix + (right,))
+    retained = tmp_path / "retained.json"
+    catalog_generated_context(memories, retained, attempt_ledgers=[a])
+    before = retained.read_bytes()
+    for i, sources in enumerate(([a, b], [b, a])):
+        target = tmp_path / ("conflict-" + str(i) + ".json")
+        with pytest.raises(ValueError, match="EVOLUTION_ATTEMPT_HISTORY_CONFLICT"):
+            catalog_generated_context(memories, target, attempt_ledgers=sources)
+        assert not target.exists()
+        with pytest.raises(ValueError, match="EVOLUTION_ATTEMPT_HISTORY_CONFLICT"):
+            catalog_generated_context(memories, retained, attempt_ledgers=sources)
+        assert retained.read_bytes() == before
+
+
+def test_cross_ledger_compatible_prefix_is_order_independent(tmp_path):
+    from tools.atlas_research_evolution import catalog_generated_context
+    memories = catalog_memory(tmp_path)
+    prefix = attempt_source(tmp_path, "prefix", ("PENDING",))
+    complete = attempt_source(tmp_path, "complete", ("PENDING", "FAILED"))
+    path = tmp_path / "catalog.json"
+    first = catalog_generated_context(memories, path, attempt_ledgers=[prefix, complete])
+    before = path.read_bytes()
+    assert set(first["attempts"][0]["transitions"]) == {"PENDING", "FAILED"}
+    assert len(first["attempt_checkpoints"]) == 2
+    assert catalog_generated_context(memories, path, attempt_ledgers=[complete, prefix, complete]) == first
+    assert path.read_bytes() == before
+
+
+def test_cross_ledger_identical_history_deduplicates(tmp_path):
+    from tools.atlas_research_evolution import catalog_generated_context
+    memories = catalog_memory(tmp_path)
+    a = attempt_source(tmp_path, "first", ("PENDING", "FAILED"))
+    b = attempt_source(tmp_path, "second", ("PENDING", "FAILED"))
+    first = catalog_generated_context(memories, tmp_path / "catalog.json", attempt_ledgers=[a, b])
+    assert len(first["attempts"]) == len(first["attempt_checkpoints"]) == 1
+    assert catalog_generated_context(memories, tmp_path / "catalog.json", attempt_ledgers=[b, a]) == first

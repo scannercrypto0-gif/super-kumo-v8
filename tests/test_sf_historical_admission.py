@@ -120,8 +120,9 @@ def test_wrong_manifest_hash_refused_before_iterating():
 
 def test_data_outside_dev_refused():
     bars, manifest, grant, expected = fixture()
+    later_close = bars[-1].bar_close + 60000
     new_bar = replace(bars[-1], bar_open=grant.dev_end_ms + 60000,
-                      bar_close=bars[-1].bar_close + 60000)
+                      bar_close=later_close, observation_cutoff_ms=later_close + 1)
     report = preflight_dev(manifest, bars[:-1] + [new_bar], boundary=grant,
                            expected_content_hash=expected, **UNIT)
     assert report["tier"] == "BLOCKED"
