@@ -41,6 +41,25 @@ sys.exit(7)
     $saved=Get-Content -LiteralPath $files[0].FullName -Raw|ConvertFrom-Json
     if($saved.child_exit_code -ne 7 -or $saved.phase -cne 'LIVE' -or $saved.config_sha256 -cne $ConfigSha256){throw 'FAILURE_ARTIFACT_READBACK_MISMATCH'}
     if(Test-Path (Join-Path $root 'hold.json')){throw 'DIAGNOSTIC_TEST_CHANGED_HOLD'}
+    [IO.File]::WriteAllText($fixture,@'
+import sys
+
+for index in range(128):
+    sys.stdout.write("x" * 8192)
+    sys.stdout.flush()
+    sys.stderr.write("y" * 8192)
+    sys.stderr.flush()
+sys.exit(19)
+'@)
+    $flood=Invoke-CapturedCycle $python @('-B',$fixture)
+    if($flood.exit_code -ne 19 -or !$flood.truncated -or
+        $flood.stdout.Length -ne 65536 -or ($flood.records -join '').Length -ne 131072){
+        throw 'CHILD_STREAM_FLOOD_BOUND_OR_EXIT'
+    }
+    $bounded=New-ChildFailureRecord 'LIVE' $flood.exit_code $flood.records ('a'*64) ('b'*64) $slot ($slot+1) $flood.truncated
+    if(!$bounded.capture_truncated -or $bounded.capture_utf16_units -gt 65536){
+        throw 'CHILD_STREAM_TRUNCATION_NOT_REPORTED'
+    }
     Write-Output 'CHILD_FAILURE_EVIDENCE_OFFLINE_PASS'
 }finally{
     if((Split-Path -Leaf $root) -match '^atlas-child-failure-[0-9a-f]{32}$'){Remove-Item -LiteralPath $root -Recurse -Force}
