@@ -47,7 +47,7 @@ def test_native_export_research_replay(tmp_path):
     import sqlite3
     from contextlib import closing
     from tools.atlas_017_research import TABLE
-    from tools.atlas_research_evolution import retain_generated_context
+    from tools.atlas_research_evolution import catalog_generated_context, retain_generated_context
     db = args[-1] / result["secretary"]["experiment_id"] / "results.sqlite"
     with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as connection:
         package = json.loads(connection.execute(f"SELECT document FROM {TABLE}").fetchone()[0])
@@ -61,6 +61,24 @@ def test_native_export_research_replay(tmp_path):
     assert len(memory["outcomes"]) == len(package["trade_event_ledger"]["outcomes"])
     assert all(row["context"]["state"] == "UNKNOWN" for row in memory["decisions"])
     assert retain_generated_context(*inputs, **scope) == memory
+    alternate_cost = seal({**{k: v for k, v in cost.items() if k != "sha256"},
+                           "costs": {**cost["costs"], "fee_entry_bps": "2"}})
+    other = run(*args[:3], alternate_cost, args[-1], **kwargs)
+    db = args[-1] / other["secretary"]["experiment_id"] / "results.sqlite"
+    with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as connection:
+        other_package = json.loads(connection.execute(f"SELECT document FROM {TABLE}").fetchone()[0])
+    other_path = tmp_path / "other-memory.json"
+    other_memory = retain_generated_context(query, result["query_sha256"], other_package,
+        other["secretary"]["factory_package_sha256"], other_path, **scope)
+    first = (tmp_path / "memory.json", memory["sha256"])
+    second = (other_path, other_memory["sha256"])
+    catalog_path = tmp_path / "catalog.json"
+    catalog = catalog_generated_context([first, second, first], catalog_path)
+    assert len(catalog["records"]) == 2
+    assert sum(row["decisions"] for row in catalog["records"]) == 24
+    assert catalog_generated_context([second, first], catalog_path) == catalog
+    with pytest.raises(ValueError, match="EVOLUTION_PARENT_PIN"):
+        catalog_generated_context([(other_path, memory["sha256"])], catalog_path)
     with pytest.raises(ValueError, match="EVOLUTION_PARENT_PIN"):
         retain_generated_context(query, "0" * 64, *inputs[2:], **scope)
     with pytest.raises(ValueError, match="EXPORT_BYTE_PIN"):

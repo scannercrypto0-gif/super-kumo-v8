@@ -1,9 +1,10 @@
 """Generated-only context readback for a sealed Factory research package."""
 from collections import Counter
 from decimal import Decimal
+import json
 
 from research_wp_r0.aql_factory_e_research_results_store_v1 import digest
-from tools.atlas_017_owner_one_shot import write_immutable
+from tools.atlas_017_owner_one_shot import safe, write_immutable
 from aql.warehouse.storage import canonical
 
 STEP = 900_000
@@ -91,9 +92,46 @@ def retain_generated_context(query, query_pin, package, package_pin, path, *, fi
                        evidence=fixture_reference, historical_pit="NOT_ATTESTED",
                        query_sha256=query_pin, factory_package_sha256=package_pin,
                        strategy_sha256=ledger["strategy_digest"], cost_sha256=ledger["policy_sha256"],
+                       config_sha256=ledger["config_sha256"], source_sha256=query["source_bytes_sha256"],
+                       window=[query["start_ms"], query["end_exclusive_ms"]],
                        policy=POLICY, policy_sha256=digest(POLICY), decisions=rows, outcomes=outcomes,
                        descriptive_census=descriptive, hypothesis_status="PROPOSED_UNTESTED",
                        rights_reference=fixture_reference, holdout="SEALED_UNOPENED",
                        trading_authority="NONE"))
     write_immutable(path, canonical(memory))
     return memory
+
+def catalog_generated_context(memories, destination):
+    """Produce a deterministic index of externally pinned, retained fixture memories."""
+    need(0 < len(memories) <= 32, "EVOLUTION_CATALOG_BUDGET")
+    target = safe(destination, required=False)
+    entries = {}
+    for path, pin in memories:
+        path = safe(path)
+        need(path != target and path.is_file() and path.stat().st_nlink == 1,
+             "EVOLUTION_CATALOG_FILE_SCOPE")
+        with path.open("rb") as stream:
+            raw = stream.read(262145)
+        need(0 < len(raw) <= 262144, "EVOLUTION_CATALOG_FILE_BUDGET")
+        memory = json.loads(raw)
+        verify(memory, pin)
+        need(memory["schema"] == "aql.research.generated-context-memory.v1"
+             and memory["evidence"] == "GENERATED_FIXTURE_ONLY"
+             and memory["holdout"] == "SEALED_UNOPENED"
+             and memory["trading_authority"] == "NONE", "EVOLUTION_CATALOG_AUTHORITY")
+        identity = digest({k: memory[k] for k in (
+            "source_sha256", "window", "query_sha256", "strategy_sha256",
+            "config_sha256", "cost_sha256", "policy_sha256")})
+        row = dict(experiment_context_sha256=identity, memory_sha256=pin,
+                   factory_package_sha256=memory["factory_package_sha256"],
+                   decisions=len(memory["decisions"]),
+                   outcome_census=dict(Counter(item["status"] for item in memory["outcomes"])),
+                   signal_census=dict(Counter(item["signal"] for item in memory["decisions"])),
+                   execution_census=dict(Counter(item["execution"] for item in memory["decisions"])))
+        need(entries.get(identity, row) == row, "EVOLUTION_CATALOG_CONFLICT")
+        entries[identity] = row
+    catalog = seal(dict(schema="aql.research.generated-context-catalog.v1",
+                        evidence="GENERATED_FIXTURE_ONLY", trading_authority="NONE",
+                        records=[entries[key] for key in sorted(entries)]))
+    write_immutable(target, canonical(catalog))
+    return catalog
