@@ -243,7 +243,7 @@ def execute(args):
                   private_evidence_sha256=evidence_sha,
                   plan_sha256=plan_hash,export_sha256=pin,
                   registry_sha256=args.registry_sha256,
-                  query_sha256=source_query_pin(query),
+                  query_sha256=query["query_sha256"],
                   strategy_sha256=STRATEGY_SHA,
                   experiment_id=wait["experiment_id"],
                   factory_package_sha256=wait["factory_package_sha256"],
