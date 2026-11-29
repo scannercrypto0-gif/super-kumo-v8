@@ -182,7 +182,7 @@ def test_prepare_private_intake_is_pinned_replay_and_never_runs_factory(tmp_path
 
 def test_canonical_single_day_export_matches_native_query_and_refuses_unsafe_inputs(tmp_path):
     from time import time_ns
-    from tools.atlas_017_canonical_export import export
+    from tools.atlas_017_canonical_export import export, export_and_research
 
     wh = warehouse(tmp_path / "source")
     raw, checksum = fixture(count=480)
@@ -202,6 +202,13 @@ def test_canonical_single_day_export_matches_native_query_and_refuses_unsafe_inp
     import json
     assert json.loads(output.read_bytes()) == native
     assert export(wh, output, **params) == proof
+    assert before == {p.relative_to(wh.root): sha256(p.read_bytes()).hexdigest()
+                      for p in wh.root.rglob("*") if p.is_file()}
+    result = export_and_research(wh, output, tmp_path / "research", **params)
+    assert result["intake"]["status"] == "CORE_017_SOURCE_INTAKE_READY"
+    assert result["research"]["secretary_status"] == "WAIT_RESEARCH_REVIEW"
+    assert result["research"]["orders"] == 0
+    assert result == export_and_research(wh, output, tmp_path / "research", **params)
     assert before == {p.relative_to(wh.root): sha256(p.read_bytes()).hexdigest()
                       for p in wh.root.rglob("*") if p.is_file()}
     alternate = output.with_name("unpublished.json")

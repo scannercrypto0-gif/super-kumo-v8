@@ -14,7 +14,8 @@ from aql.warehouse.engine import HistoricalWarehouse, DAY, MINUTE, parse_archive
 from aql.warehouse.storage import SHARD_CAP, canonical, seal
 from research_wp_r0.aql_warehouse_research_export_v1 import LIMIT, need, query_export
 from tools.atlas_017_owner_one_shot import (
-    MIN_BARS, MAX_BARS, STEP, check_pin, detached_read_lock, safe, write_immutable,
+    MIN_BARS, MAX_BARS, STEP, check_pin, detached_read_lock, execute, prepare_intake,
+    safe, write_immutable,
 )
 
 RAW_LIMIT = 4 * 1024 * 1024
@@ -157,16 +158,44 @@ def export(warehouse, output, *, registry_sha256, begin, end, holdout_start,
                 source_receipt_sha256=entry["source_receipt_sha256"])
 
 
+def export_and_research(warehouse, output, research_output, **scope):
+    """Export under the writer lock, then run Factory only against detached bytes."""
+    export_path = safe(output, required=False)
+    result_root = safe(research_output, required=False)
+    need(all(not result_root.is_relative_to(root) and not root.is_relative_to(result_root)
+             for root in (export_path.parent, warehouse.root))
+         and result_root.parent.is_dir()
+         and shutil.disk_usage(result_root.parent).free >= 256 * 1024 * 1024,
+         "017_CANONICAL_RESEARCH_OUTPUT_SCOPE")
+    source = export(warehouse, export_path, **scope)
+    args = argparse.Namespace(
+        detached_root=None, export=export_path, export_sha256=source["export_sha256"],
+        registry_sha256=scope["registry_sha256"], custody_reference=scope["custody_ref"],
+        rights_reference=scope["rights_ref"], allowed_start_ms=scope["begin"],
+        allowed_end_ms=scope["end"], holdout_start_ms=scope["holdout_start"],
+        valid_until_ms=scope["valid_until_ms"], output=result_root, preflight_only=False,
+    )
+    intake = prepare_intake(args)
+    research = execute(args)
+    return dict(status=research["status"], source=source, intake=intake, research=research)
+
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--research-output", type=Path,
+                        help="Dedicated sibling directory for the authorized one-shot")
     for key in ("registry-sha256", "rights-ref", "custody-ref", "live-access-ref"):
         parser.add_argument("--" + key, required=True)
     for key in ("begin", "end", "holdout-start", "valid-until-ms"):
         parser.add_argument("--" + key, type=int, required=True)
     args = parser.parse_args()
     warehouse = HistoricalWarehouse(Path("E:/ATLAS/DataWarehouse"))
-    result = export(warehouse, **vars(args))
+    scope = vars(args)
+    research_output = scope.pop("research_output")
+    result = (export(warehouse, **scope) if research_output is None
+              else export_and_research(warehouse, research_output=research_output, **scope))
     print(json.dumps(result, sort_keys=True))
 
 
