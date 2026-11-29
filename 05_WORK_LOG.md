@@ -238,3 +238,32 @@ its intended guard after D18. Core Discoverer CI tracks its research and
 archive dependencies. The 14 native consumer cases already run in the
 existing combined matrix. Reviewed status, inventory and independent audit
 are tracked through [#335](https://github.com/scannercrypto0-gif/super-kumo-v8/issues/335#issuecomment-7251801405).
+
+## 2026-11-29 — Track1 defect-closure continuation on #341
+
+Reconciled master order #335/7254190613, earlier CDR-002 delivery and actual
+main bfbe076c after the independently accepted bounded #342 release. Preserved
+prior accepted Core/realtime fixes and existing #341 test-only fixture/import
+corrections. A clean local integration with current main succeeded; no source
+data or operational #340 paths were changed.
+
+Reproduced the explicit missing Scanner-source collection failure. Added a
+named, opt-in local optional-dependency skip while preserving default/CI/required
+job failure and configured-invalid-source refusal. Five subprocess policy tests
+pass; existing Windows/Ubuntu Python3.11/3.12 pinned producer workflow now
+executes them and sets an explicit required-source marker. Native consumer
+coverage already exists in the combined workflow and was not duplicated.
+Declared >=3.11 project support remains unchanged.
+
+Reused #320's existing inventory and #75/#76 production/consumer proofs; no
+accepted tests were repeated merely to recreate their evidence. New main changes
+intersect only three original PR path sets (#271/#277/#284); none proves full
+supersession. #330 closed-unmerged and #342 merged are recorded explicitly.
+Final eligible suite uses Linux Python3.12.14, pytest9.0.2, 300s project timeout,
+exact Scanner0251 and staged code-only PIT/G3/consumer dependencies. All2130
+collected nodes are selected; optional live network and disposable-PostgreSQL
+prerequisites must be reported individually. Prior execnet failures are not
+called product fixes: this comprehensive invocation is serial. Exact final
+counts, retained artifacts, CI and scoped independent-review disposition are
+reported together in #335 and the #205 handoff. No operational/scientific
+acceptance, main merge, mass closure or source/host authority is inferred.

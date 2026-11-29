@@ -276,3 +276,47 @@ are tracked separately under #205. FullHistory remains source-limited across
 26,153 non-permitted minutes in 34 ranges under strict native admission.
 G0 remains open. The [CDR-002 order](https://github.com/scannercrypto0-gif/super-kumo-v8/issues/335#issuecomment-7251801405)
 tracks repository checks and dispositions.
+
+## 2026-11-29 — AQL-DEFECT-CLOSURE / Track 1 continuation
+
+Current reviewed main is `bfbe076c89df7a5c1075f28cc93f121da36be5e4`,
+tree `dba4d1a2eaab129627480d33ed1650056f96aa15`. #342 is merged with bounded
+017 exploratory evidence accepted independently; this does not admit F4
+candidates, PIT/OOS or general operational continuity. #330 is closed **unmerged**;
+selected warehouse scope was incorporated/adapted through #338, not its ancestry.
+The earlier "Closed Absorbed" shorthand must not be read as a #330 merge.
+
+This continuation remains on existing draft #341, incorporating current main
+without rewriting its prior fixture/import corrections. Its five new local
+dependency-policy tests pass: missing exact-head Scanner source still fails by
+default; only `AQL_OPTIONAL_SCANNER_EXACT_HEAD=1` with no configured source and
+outside CI/required jobs produces the named optional SkipTest. A configured
+broken source is never skipped. Required pinned CI sets
+`AQL_REQUIRE_PINNED_SCANNER=1`, covers the policy tests and executes the actual
+pinned Scanner producer tests on Windows/Ubuntu, Python3.11/3.12. No production
+guard, pinned source, or project `requires-python >=3.11` contract was relaxed.
+Existing research-only Python3.10 CI is not full-package support evidence.
+
+A02 native consumers remain in the existing combined audit-realtime group;
+no duplicate workflow is added. A01/A03 existing verified fixture/import fixes
+are retained. The integrated group passes125 locally on the current merged
+source. Comprehensive collection, after explicit code-only dependency staging,
+contains2130 nodes:1860 tests/,61 research_wp_r0/,203 tools/,6 integration_tests/.
+Current final-tree outcomes, exact head/tree and independent review belong to
+[#335](https://github.com/scannercrypto0-gif/super-kumo-v8/issues/335#issuecomment-7254190613),
+not a blanket transfer of old CI results.
+
+The existing #320 125-row snapshot is reused; only changed entries are reconciled.
+#271 is not proven superseded (124 original paths absent, one changed in main);
+#277/#284 retain phase triggers. No bulk PR/issue/branch cleanup is authorized.
+#75 is covered for a single shared journal gate, with multi-writer fairness
+deferred to its actual trigger. #76 deterministic data content identity is
+already consumed by SF admission; cross-instance indicator identity remains
+a separate triggered design decision. No instance-hash migration is made.
+
+#340 remains separately open at db677a30. Owner-host MCP sequences0..4, two
+automatic cycles and monitor-only resume are console evidence, while aggregate
+STALE and operational acceptance pending remain explicit. Track1 does not change
+its candidate, source, scheduled tasks, data, Holdout or trading authority.
+Formal independent #341 review and exact-head owner merge authorization remain
+separate; no merge or G0 closure is asserted.
