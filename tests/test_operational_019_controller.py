@@ -2,6 +2,7 @@
 import io
 import json
 import os
+import queue
 from pathlib import Path
 import sqlite3
 import subprocess
@@ -196,3 +197,62 @@ def test_native_finalizer_uses_unchanged_verifier_on_detached_actual_store(tmp_p
     assert host.source_digest_manifest(capture)==before
     assert result['operational_accepted'] is False
     assert not list(capture.glob('.native-final-*'))
+
+
+def test_source_finalization_closes_monitor_during_handoff(monkeypatch):
+    entering_handoff = threading.Event()
+    release_handoff = threading.Event()
+    cleanup_reached = threading.Event()
+    finished = threading.Event()
+    monitor = object()
+    stopped = []
+    results = []
+
+    class PausedHandoff(queue.Queue):
+        def put_nowait(self, value):
+            if self.maxsize == 1:
+                entering_handoff.set()
+                assert release_handoff.wait(5)
+            super().put_nowait(value)
+
+    class HandoffLock:
+        def __init__(self):
+            self.lock = threading.Lock()
+
+        def __enter__(self):
+            if self.lock.locked():
+                cleanup_reached.set()
+            self.lock.acquire()
+
+        def __exit__(self, *_):
+            self.lock.release()
+
+    monkeypatch.setattr(host, 'queue', SimpleNamespace(
+        Queue=PausedHandoff, Empty=queue.Empty, Full=queue.Full))
+    monkeypatch.setattr(host, 'threading', SimpleNamespace(
+        Thread=threading.Thread, Event=threading.Event, Lock=HandoffLock))
+    monkeypatch.setattr(host, 'stop_owned_monitor',
+                        lambda process: stopped.append(process) if process is not None else None)
+
+    def final_tick(state):
+        assert entering_handoff.wait(5)
+        state['attempted'] = True
+
+    def observe():
+        try:
+            results.append(host.observe_native_child(
+                SimpleNamespace(poll=lambda: 0), final_tick=final_tick,
+                start_monitor=lambda: monitor))
+        finally:
+            finished.set()
+
+    controller = threading.Thread(target=observe)
+    controller.start()
+    try:
+        assert cleanup_reached.wait(5), 'cleanup returned before claiming late monitor'
+        assert not finished.is_set()
+    finally:
+        release_handoff.set()
+        controller.join(5)
+    assert results[0]['attempted']
+    assert stopped == [monitor]
