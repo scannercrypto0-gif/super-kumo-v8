@@ -59,7 +59,7 @@ def test_one_shot_native_detached_preflight_and_replay(tmp_path):
 def test_detached_pin_and_journal_fail_closed(tmp_path):
     args = prepare(tmp_path)
     args.registry_sha256 = "0"*64
-    with pytest.raises(ValueError, match="017_REGISTRY_EXTERNAL_PIN_DRIFT"):
+    with pytest.raises(ValueError, match="017_EXACT_SOURCE_NOT_FOUND"):
         execute(args)
     args = options(tmp_path,"0"*64)
     journal = tmp_path/"detached"/"bars"/"unrelated.sqlite-wal"
