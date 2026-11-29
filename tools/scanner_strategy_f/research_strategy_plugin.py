@@ -300,7 +300,7 @@ def _event(batch_identity, index, start, state, has_observation, cutoff):
 
 
 def evaluate_strategy_plugin(
-    plugin, core_query, *,warehouse_root,policy,
+    plugin, core_query, *,warehouse_root,policy, warehouse_export=None,
 ):
     """Causal Scanner signal trace, immutable warehouse replay; Factory fills.
 
@@ -353,13 +353,21 @@ def evaluate_strategy_plugin(
                 "H_PLUGIN_MANUAL_CONFIG_DRIFT")
     source=_validate_policy(policy)
     expected=_validate_query(core_query)
-    actual=query_local(
-        warehouse_root,core_query["dataset_id"],core_query["version"],
-        core_query["start_ms"],core_query["end_exclusive_ms"],
-        core_query["decision_cutoff_ms"],
-        required_source_sha256=core_query["source_bytes_sha256"],
-        require_complete=False,sqlite_immutable=True,
-    )
+    from research_wp_r0.aql_warehouse_research_export_v1 import PREFIX, query_export
+    if core_query["dataset_id"].startswith(PREFIX):
+        require(warehouse_export is not None and warehouse_root is None,
+                "H_WAREHOUSE_EXPORT_REQUIRED")
+        export_path, export_pin = warehouse_export
+        actual = query_export(export_path, expected_sha256=export_pin)
+    else:
+        require(warehouse_export is None, "H_WAREHOUSE_EXPORT_SCOPE")
+        actual=query_local(
+            warehouse_root,core_query["dataset_id"],core_query["version"],
+            core_query["start_ms"],core_query["end_exclusive_ms"],
+            core_query["decision_cutoff_ms"],
+            required_source_sha256=core_query["source_bytes_sha256"],
+            require_complete=False,sqlite_immutable=True,
+        )
     require(actual==core_query,"H_CORE_IMMUTABLE_REPLAY_DRIFT")
     if core_query["coverage"]=="COMPLETE":
         signals=_eval_strategy(definition,core_query["bars"])

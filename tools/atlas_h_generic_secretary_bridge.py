@@ -21,7 +21,7 @@ class GenericBridgeError(ValueError):
 
 def deliver_generic_research_wait(*, secretary_root, packet, factory_package,
                                   factory_result, lane=None, source_scope=None,
-                                  warehouse_root=None):
+                                  warehouse_root=None, warehouse_export=None):
     """Route legacy WAIT or classify an explicitly typed research result.
 
     source_scope comes from trusted operator configuration, never the packet.
@@ -30,9 +30,17 @@ def deliver_generic_research_wait(*, secretary_root, packet, factory_package,
            "RESEARCH_LANE_FORBIDDEN")
     if lane is not None:
         return _classify_research(lane, packet, factory_package, factory_result,
-                                  source_scope, warehouse_root)
-    _check(source_scope is None and warehouse_root is None,
-           "RESEARCH_LANE_REQUIRED")
+                                  source_scope, warehouse_root, warehouse_export)
+    _check(source_scope is None and warehouse_root is None, "RESEARCH_LANE_REQUIRED")
+    from research_wp_r0.aql_warehouse_research_export_v1 import PREFIX, query_export
+    query = packet["core_query"]
+    if query["dataset_id"].startswith(PREFIX):
+        _check(warehouse_export is not None, "RESEARCH_EXPORT_REQUIRED")
+        export_path, export_pin = warehouse_export
+        _check(query_export(export_path, expected_sha256=export_pin) == query,
+               "RESEARCH_SOURCE_READBACK_DRIFT")
+    else:
+        _check(warehouse_export is None, "RESEARCH_EXPORT_SCOPE")
     expected=build_generic_research_result_route(
         packet, factory_package, factory_result)
     _check(expected["state"]=="WAIT_RESEARCH_REVIEW"
@@ -70,7 +78,7 @@ def deliver_generic_research_wait(*, secretary_root, packet, factory_package,
 
 
 def _classify_research(lane, packet, factory_package, factory_result,
-                       source_scope, warehouse_root):
+                       source_scope, warehouse_root, warehouse_export):
     # Imported only by the new research route. Legacy WAIT is unchanged.
     from research_wp_r0.aql_core_backbone_local_v1 import query_local
     from research_wp_r0.aql_factory_h_generic_signal_adapter_v1 import _verified
@@ -91,7 +99,11 @@ def _classify_research(lane, packet, factory_package, factory_result,
         and type(source_scope["valid_until_ms"]) is int
         and time_ns() // 1_000_000 < source_scope["valid_until_ms"],
         "SOURCE_SCOPE_MISMATCH_OR_EXPIRED")
-    _check(warehouse_root is not None, "RESEARCH_WAREHOUSE_REQUIRED")
+    from research_wp_r0.aql_warehouse_research_export_v1 import PREFIX, query_export
+    detached = query["dataset_id"].startswith(PREFIX)
+    _check((warehouse_export is not None and warehouse_root is None) if detached
+           else (warehouse_root is not None and warehouse_export is None),
+           "RESEARCH_WAREHOUSE_REQUIRED")
 
     batch, _, _, _, cost_policy, batch_sha = _verified(packet)
     _check(batch["source_class"] == "OWNER_LOCAL_RECOVERY_DIAGNOSTIC",
@@ -101,12 +113,17 @@ def _classify_research(lane, packet, factory_package, factory_result,
     _check(checked["scanner_batch_sha256"] == batch_sha
            and checked["cost_policy_sha256"] == cost_policy["sha256"],
            "RESEARCH_EVIDENCE_MISMATCH")
-    actual = query_local(
-        warehouse_root, query["dataset_id"], query["version"],
-        query["start_ms"], query["end_exclusive_ms"], query["decision_cutoff_ms"],
-        required_source_sha256=query["source_bytes_sha256"],
-        require_complete=True, sqlite_immutable=True,
-    )
+    if detached:
+        export_path, export_pin = warehouse_export
+        _check(export_pin == source_scope["source_bytes_sha256"], "RESEARCH_EXPORT_SCOPE")
+        actual = query_export(export_path, expected_sha256=export_pin)
+    else:
+        actual = query_local(
+            warehouse_root, query["dataset_id"], query["version"],
+            query["start_ms"], query["end_exclusive_ms"], query["decision_cutoff_ms"],
+            required_source_sha256=query["source_bytes_sha256"],
+            require_complete=True, sqlite_immutable=True,
+        )
     _check(actual == query, "RESEARCH_SOURCE_READBACK_DRIFT")
 
     # Generic H only supports retrospective and in-sample evidence. A caller
