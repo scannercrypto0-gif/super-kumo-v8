@@ -107,3 +107,68 @@ def test_tampered_result_is_refused_by_readback_and_tick(tmp_path):
         runner.report(*args)
     with pytest.raises(ValueError, match="018_RESULT_REPLAY_DRIFT"):
         runner.tick(*args, execute_detached=True)
+
+
+def test_mcp_stdio_lists_and_reads_only_verified_research(tmp_path):
+    import subprocess
+    import sys
+    from tools.atlas_018_mcp_readonly import URI, ResearchMCP
+
+    jobs = plan(tmp_path)
+    args = freeze(tmp_path, jobs)
+    ready = runner.tick(*args, execute_detached=True)
+    request = [
+        ("initialize", {"protocolVersion": "2025-11-25"}),
+        ("resources/list", {}),
+        ("resources/read", {"uri": URI}),
+        ("resources/read", {"uri": "file:///private.sqlite"}),
+        ("tools/call", {"name": "write"}),
+    ]
+    wire = "".join(json.dumps(dict(jsonrpc="2.0", id=i, method=method, params=params)) + "\n"
+                   for i, (method, params) in enumerate(request))
+    result = subprocess.run([sys.executable, "-B", "-m", "tools.atlas_018_mcp_readonly",
+                             "--manifest", str(args[0]), "--manifest-sha256", args[1],
+                             "--output", str(args[2])], input=wire, text=True, capture_output=True,
+                            check=True, timeout=20)
+    messages = [json.loads(line) for line in result.stdout.splitlines()]
+    assert [x["id"] for x in messages] == list(range(5))
+    assert messages[1]["result"]["resources"][0]["uri"] == URI
+    data = json.loads(messages[2]["result"]["contents"][0]["text"])
+    assert data["status"] == "VERIFIED_RESULTS_AVAILABLE"
+    assert data["results"][0]["experiment_id"] == ready["experiment_id"]
+    assert data["results"][0]["orders"] == 0
+    assert str(tmp_path) not in result.stdout
+    assert all(m["error"]["code"] == -32602 for m in messages[3:])
+    server = ResearchMCP(*args, clock=lambda: (jobs[0]["valid_until_ms"], 1))
+    assert server.current_view()["status"] == "STALE"
+    record = args[2] / (ready["job_id"] + ".json")
+    record.write_text("{}", encoding="utf-8")
+    assert server.current_view()["status"] == "UNKNOWN"
+
+
+def test_process_death_after_native_commit_reuses_identity(tmp_path):
+    import subprocess
+    import sys
+
+    args = freeze(tmp_path, plan(tmp_path)[:1])
+    child = """
+import os, sys
+from pathlib import Path
+from tools import atlas_018_research_tick as r
+manifest, pin, root = Path(sys.argv[1]), sys.argv[2], Path(sys.argv[3])
+original = r.research.write_immutable
+def interrupted(path, raw):
+    if path.parent == root and path.name.endswith('.json') and path.name != 'research-manifest.json':
+        os._exit(37)
+    original(path, raw)
+r.research.write_immutable = interrupted
+r.tick(manifest, pin, root, execute_detached=True)
+"""
+    result = subprocess.run([sys.executable, "-B", "-c", child, *map(str, args)], timeout=30)
+    assert result.returncode == 37
+    native = next(args[-1].glob("*/sanitized-research-status.json"))
+    before = json.loads(native.read_bytes())
+    assert runner.report(*args)["completed"] == 0
+    resumed = runner.tick(*args, execute_detached=True)
+    assert resumed["experiment_id"] == before["experiment_id"]
+    assert runner.report(*args)["completed"] == 1

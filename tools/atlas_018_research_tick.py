@@ -70,6 +70,7 @@ def load_jobs(manifest, expected):
         research.need(all(type(job[k]) is str and 0 < len(job[k].strip()) <= 4096
                           for k in ("export", "custody_reference", "rights_reference"))
                       and Path(job["export"]).is_absolute()
+                      and Path(os.path.abspath(job["export"])) == Path(job["export"])
                       and research.check_pin(job["export_sha256"])
                       and research.check_pin(job["registry_sha256"]), "018_JOB_PINS")
         research.need(job["export_sha256"] not in seen, "018_DUPLICATE_EXPORT")
@@ -112,7 +113,7 @@ def verified_result(root, job, job_id):
 def report(manifest, expected, root):
     """Return only verified status evidence, without locks or database reads."""
     jobs = load_jobs(manifest, expected)
-    root = research.safe(root, required=False)
+    root = research.safe(os.path.abspath(root), required=False)
     results = []
     if root.exists():
         binding, _ = read(root / "research-manifest.json")
@@ -120,18 +121,20 @@ def report(manifest, expected, root):
         for job in jobs:
             result = verified_result(root, job, sha256(encode(job)).hexdigest())
             if result is not None:
-                results.append(result)
+                results.append({**result, "valid_until_ms": job["valid_until_ms"]})
     return dict(schema="atlas.018.research-readback.v1", configured=len(jobs),
-                completed=len(results), results=results, orders=0, trading_authority="NONE")
+                completed=len(results), results=results,
+                scope_valid_until_ms=max(job["valid_until_ms"] for job in jobs),
+                orders=0, trading_authority="NONE")
 
 
 def tick(manifest, expected, root, *, execute_detached=False):
     jobs = load_jobs(manifest, expected)
     if not execute_detached:
         return dict(status="INSPECT_ONLY", configured=len(jobs), orders=0)
-    root = research.safe(root, required=False)
+    root = research.safe(os.path.abspath(root), required=False)
     for path in [Path(manifest), *(Path(job["export"]) for job in jobs)]:
-        source = path.absolute().parent
+        source = Path(os.path.abspath(path)).parent
         research.need(not root.is_relative_to(source) and not source.is_relative_to(root),
                       "018_INPUT_OUTPUT_OVERLAP")
     research.need(root.parent.is_dir() and shutil.disk_usage(root.parent).free >= 256 * 1024 * 1024,

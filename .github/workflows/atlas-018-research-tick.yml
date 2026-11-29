@@ -4,6 +4,8 @@ on:
     paths:
       - .github/workflows/atlas-018-research-tick.yml
       - tools/atlas_018_research_tick.py
+      - tools/atlas_018_mcp_readonly.py
+      - tools/atlas_mcp_pilot.py
       - tests/test_atlas_018_research_tick.py
       - tools/atlas_017_owner_one_shot.py
       - tools/atlas_017_research.py
@@ -19,7 +21,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 8
     env:
-      PYTHONPATH: src${{ matrix.os == 'windows-latest' && ';' || ':' }}.
+      PYTHONPATH: src${{ matrix.os == 'windows-latest' && ';' || ':' }}tools${{ matrix.os == 'windows-latest' && ';' || ':' }}.
     steps:
       - uses: actions/checkout@v4
         with:
