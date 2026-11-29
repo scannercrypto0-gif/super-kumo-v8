@@ -42,6 +42,85 @@ function Archive-ExecutionClaim([string]$Outcome) {
     }
 }
 
+function Invoke-CapturedCycle([string]$Python,[string[]]$Arguments) {
+    # PS5 native stderr must be captured, not promoted to a terminating
+    # NativeCommandError before the original exit code can be recorded.
+    $previousAction=$ErrorActionPreference
+    try {
+        $ErrorActionPreference='Continue'
+        $rows=@(& $Python @Arguments 2>&1)
+        $code=$LASTEXITCODE
+    } finally {$ErrorActionPreference=$previousAction}
+    if($null -eq $code){$code=-1}
+    return [pscustomobject]@{exit_code=[int]$code;records=@($rows)}
+}
+
+function New-ChildFailureRecord([string]$Phase,[int]$ChildExitCode,[object[]]$Output,[string]$ConfigPin,[string]$CyclePin,[long]$SlotMs,[long]$ObservedMs) {
+    if($Phase -cnotin @('PLAN','LIVE') -or $ChildExitCode -eq 0 -or
+        $ConfigPin -cnotmatch '^[a-f0-9]{64}$' -or $CyclePin -cnotmatch '^[a-f0-9]{64}$' -or
+        $SlotMs -le 0 -or $SlotMs%900000L -ne 0 -or $ObservedMs -lt $SlotMs){throw 'LIVE_SERVICE_FAILURE_EVIDENCE_SCOPE'}
+    $text=[Text.StringBuilder]::new();$truncated=$false;$captured=0
+    foreach($item in $Output){
+        if($captured -ge 512 -or $text.Length -ge 65536){$truncated=$true;break}
+        $line=[string]$item
+        $remaining=65536-$text.Length
+        if($line.Length+1 -gt $remaining){
+            $null=$text.Append($line.Substring(0,[Math]::Min($line.Length,$remaining)))
+            $truncated=$true;break
+        }
+        $null=$text.Append($line).Append("`n");$captured++
+    }
+    $bounded=$text.ToString();$exception='UNCLASSIFIED';$missing=$null
+    $allowedModules=@('aql','aql.observation','aql.observation.contracts','aql.observation.prospective',
+        'aql.journal','aql.journal.durable_journal','aql.storage','aql.storage.operational_store',
+        'tools','tools.atlas_live_research_cycle','tools.atlas_ws_continuity','tools.atlas_single_receipt',
+        'tools.atlas_single_receipt_runner','tools.atlas_ws_receive_diagnostics','tools.binance_live_feed.quota',
+        'research_wp_r0','research_wp_r0.aql_factory_prospective_read_v1','websocket')
+    $m=[regex]::Match($bounded,'(?m)(?:^|\s)(ModuleNotFoundError|ImportError|SyntaxError|ValueError|TimeoutError|ConnectionResetError|PermissionError|OSError|MemoryError):')
+    if($m.Success){$exception=$m.Groups[1].Value}
+    if($exception -ceq 'ModuleNotFoundError'){
+        $m=[regex]::Match($bounded,'ModuleNotFoundError: No module named [''"]([A-Za-z_][A-Za-z0-9_.]{0,119})[''"]')
+        if($m.Success -and $allowedModules -ccontains $m.Groups[1].Value){$missing=$m.Groups[1].Value}
+        else{$missing='UNRECOGNIZED_MODULE'}
+    }
+    $hash=[Security.Cryptography.SHA256]::Create()
+    try {$prefix=([BitConverter]::ToString($hash.ComputeHash([Text.Encoding]::UTF8.GetBytes($bounded)))).Replace('-','').ToLowerInvariant()}
+    finally{$hash.Dispose()}
+    $body=[ordered]@{schema='atlas.ws.child-failure.v1';phase=$Phase;child_exit_code=$ChildExitCode;
+        slot_ms=$SlotMs;observed_ms=$ObservedMs;config_sha256=$ConfigPin;cycle_sha256=$CyclePin;
+        exception_class=$exception;missing_module=$missing;captured_lines=$captured;
+        capture_utf16_units=$text.Length;capture_truncated=$truncated;
+        digest_scope='BOUNDED_NORMALIZED_MERGED_STREAM_PREFIX';capture_sha256=$prefix;
+        raw_output_retained=$false;historical_causality='NOT_INFERRED';orders=0;trading_authority='NONE'}
+    $hash=[Security.Cryptography.SHA256]::Create()
+    try {$seal=([BitConverter]::ToString($hash.ComputeHash([Text.Encoding]::UTF8.GetBytes(($body|ConvertTo-Json -Compress))))).Replace('-','').ToLowerInvariant()}
+    finally{$hash.Dispose()}
+    $body['sha256']=$seal
+    return $body
+}
+
+function Save-ChildFailureRecord([string]$State,[string]$Phase,[int]$ChildExitCode,[object[]]$Output,[long]$SlotMs) {
+    $expected=[IO.Path]::GetFullPath((Join-Path $segments ([string]$SlotMs)))
+    if([IO.Path]::GetFullPath($State) -cne $expected){throw 'LIVE_SERVICE_FAILURE_EVIDENCE_PATH'}
+    $cursor=[IO.DirectoryInfo]::new($expected)
+    while($null -ne $cursor){
+        if((Test-Path -LiteralPath $cursor.FullName) -and
+            ((Get-Item -LiteralPath $cursor.FullName -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'LIVE_SERVICE_FAILURE_EVIDENCE_LINK'}
+        $cursor=$cursor.Parent
+    }
+    $cycle=Join-Path $cfg.tree 'tools/atlas_live_research_cycle.py'
+    $cyclePin=(Get-FileHash -LiteralPath $cycle -Algorithm SHA256).Hash.ToLowerInvariant()
+    $record=New-ChildFailureRecord $Phase $ChildExitCode $Output $ConfigSha256 $cyclePin $SlotMs ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())
+    $null=[IO.Directory]::CreateDirectory($expected)
+    $destination=Join-Path $expected ('child-failure-'+$Phase+'-'+$record.sha256+'.json')
+    $bytes=[Text.Encoding]::UTF8.GetBytes(($record|ConvertTo-Json -Compress))
+    if($bytes.Length -gt 8192){throw 'LIVE_SERVICE_FAILURE_EVIDENCE_BOUND'}
+    $stream=[IO.File]::Open($destination,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::Read)
+    try{$stream.Write($bytes,0,$bytes.Length);$stream.Flush($true)}finally{$stream.Dispose()}
+    $readback=[IO.File]::ReadAllBytes($destination)
+    if([Convert]::ToBase64String($readback) -cne [Convert]::ToBase64String($bytes)){throw 'LIVE_SERVICE_FAILURE_EVIDENCE_READBACK'}
+}
+
 function Test-ResetRecovery([string]$HealthLog, [string]$Reason) {
     switch -CaseSensitive ($Reason) {
         'PILOT_STOP_ConnectionResetError' {$errorType='ConnectionResetError'; $origin='CONNECTION_RESET'}
@@ -302,9 +381,14 @@ try {
     $env:PYTHONPATH="$($cfg.tree)/src;$($cfg.tree)"
     Push-Location -LiteralPath $cfg.tree
     try {
-        $plan=& $cfg.python -B -m tools.atlas_live_research_cycle plan --slot $slot --bars 8 --sustained-research
-        if($LASTEXITCODE){throw 'LIVE_SERVICE_PLAN_FAILED'}
-        $plan=$plan | ConvertFrom-Json
+        $planCapture=Invoke-CapturedCycle $cfg.python @('-B','-m','tools.atlas_live_research_cycle','plan','--slot',[string]$slot,'--bars','8','--sustained-research')
+        $planRaw=@($planCapture.records);$planCode=$planCapture.exit_code
+        if($planCode){
+            try{Save-ChildFailureRecord $state 'PLAN' $planCode $planRaw $slot}
+            catch{Record 'CHILD_FAILURE_EVIDENCE_UNAVAILABLE' 'LIVE_SERVICE_FAILURE_EVIDENCE_WRITE_FAILED' $slot}
+            throw 'LIVE_SERVICE_PLAN_FAILED'
+        }
+        $plan=($planRaw -join "`n") | ConvertFrom-Json
         $qualPath=Join-Path $root 'qualification.json'
         @{plan_sha256=$plan.sha256;endpoint=$plan.plan.endpoint;state_path=$state;raw_retention_ms=0;
             clock_checked_ms=$checked;clock_uncertainty_ms=$uncertainty;source_rights_ref=$cfg.source_rights_ref;
@@ -327,9 +411,11 @@ try {
         try {$claimFile.Write($claimBytes,0,$claimBytes.Length);$claimFile.Flush($true)} finally {$claimFile.Dispose()}
         $executionClaim=$true
         Record 'STARTED' '' $slot
-        $result=@(& $cfg.python -B -m tools.atlas_live_research_cycle live --slot $slot --bars 8 --sustained-research --state $state --pin $plan.sha256 --pilot-qualification $qualPath --pilot-qualification-sha256 $pin 2>&1)
-        $code=$LASTEXITCODE
+        $liveCapture=Invoke-CapturedCycle $cfg.python @('-B','-m','tools.atlas_live_research_cycle','live','--slot',[string]$slot,'--bars','8','--sustained-research','--state',$state,'--pin',$plan.sha256,'--pilot-qualification',$qualPath,'--pilot-qualification-sha256',$pin)
+        $result=@($liveCapture.records);$code=$liveCapture.exit_code
         if ($code) {
+            try{Save-ChildFailureRecord $state 'LIVE' $code $result $slot}
+            catch{Record 'CHILD_FAILURE_EVIDENCE_UNAVAILABLE' 'LIVE_SERVICE_FAILURE_EVIDENCE_WRITE_FAILED' $slot}
             $reason='LIVE_SERVICE_SEGMENT_FAILED'
             foreach($line in $result) {
                 if ([string]$line -match '^ValueError: (PILOT_STOP_[A-Za-z0-9_]{1,120})$') {$reason=$Matches[1]}

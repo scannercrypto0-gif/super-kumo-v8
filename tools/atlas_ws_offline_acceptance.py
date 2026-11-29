@@ -22,11 +22,11 @@ def extract(output, version, *paths):
 def stage(output):
     extract(output,BASE)
     extract(output,TRANSPORT,'tools/binance_live_feed')
-    names=('atlas_live_research_cycle.py','atlas_live_publisher_reconciliation.py','atlas_saved_research_disposition.py','atlas_ws_continuity.py','atlas_ws_receive_diagnostics.py','atlas_single_receipt.py',
+    names=('atlas_ws_offline_acceptance.py','atlas_live_research_cycle.py','atlas_live_publisher_reconciliation.py','atlas_saved_research_disposition.py','atlas_ws_continuity.py','atlas_ws_receive_diagnostics.py','atlas_single_receipt.py',
            'atlas_single_receipt_runner.py','atlas_research_lease.py',
-           'atlas_ws_network_compare.py','atlas_ws_resilience_operator.py','atlas_ws_permit_repair.py','atlas_ws_gap_inventory.py',
+           'atlas_ws_network_compare.py','atlas_ws_runtime_imports.py','atlas_ws_resilience_operator.py','atlas_ws_permit_repair.py','atlas_ws_gap_inventory.py',
            'test_atlas_live_research_cycle.py','test_atlas_live_publisher_reconciliation.py','test_atlas_ws_receive_diagnostics.py',
-           'test_atlas_ws_network_compare.py','test_atlas_ws_resilience.py','test_atlas_ws_continuity.py','test_atlas_ws_permit_repair.py',
+           'test_atlas_ws_network_compare.py','test_atlas_ws_runtime_imports.py','test_atlas_ws_resilience.py','test_atlas_ws_continuity.py','test_atlas_ws_permit_repair.py',
            'test_atlas_ws_resilience_operator.py','test_atlas_ws_gap_inventory.py','test_atlas_ws_process_recovery.py')
     for name in names:
         path=ROOT/'tools'/name
@@ -40,7 +40,7 @@ def main():
         wh=Path(tmp)/'warehouse-code'
         subprocess.run(['git','-C',str(ROOT),'worktree','add','--detach',str(wh),WAREHOUSE],check=True,stdout=subprocess.DEVNULL)
         env={**os.environ,'PYTHONPATH':os.pathsep.join((str(output/'src'),str(output))),
-             'ATLAS_WAREHOUSE_FIXTURE_CHECKOUT':str(wh),'PYTHONDONTWRITEBYTECODE':'1'}
+             'ATLAS_WAREHOUSE_FIXTURE_CHECKOUT':str(wh),'ATLAS_WS_CODE_CHECKOUT':str(ROOT),'PYTHONDONTWRITEBYTECODE':'1'}
         tests=[str(p) for p in sorted((output/'tools').glob('test_atlas_ws_*.py'))]
         tests += [str(output/'tools'/n) for n in (
             'test_atlas_live_research_cycle.py','test_atlas_live_publisher_reconciliation.py')]

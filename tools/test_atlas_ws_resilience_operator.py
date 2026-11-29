@@ -45,6 +45,7 @@ def host(tmp_path,monkeypatch):
         collector_processes=0,supervisor_lock_available=True,operator_stop=False,
         clock=dict(checked_ms=now,uncertainty_ms=100))
     monkeypatch.setattr(op,'verify_repo',lambda *a:None)
+    monkeypatch.setattr(op,'runtime_import_probe',lambda *a:dict(status='PASS',reason='GENERATED_HOST_FIXTURE'))
     monkeypatch.setattr(op.time,'time_ns',lambda:now*1000000)
     return dict(repo=repo,root=root,tree=tree,config=config,snapshot=snapshot,now=now)
 
@@ -475,6 +476,7 @@ def host(tmp_path,monkeypatch):
         collector_processes=0,supervisor_lock_available=True,operator_stop=False,
         clock=dict(checked_ms=now,uncertainty_ms=100))
     monkeypatch.setattr(op,'verify_repo',lambda *a:None)
+    monkeypatch.setattr(op,'runtime_import_probe',lambda *a:dict(status='PASS',reason='GENERATED_HOST_FIXTURE'))
     monkeypatch.setattr(op.time,'time_ns',lambda:now*1000000)
     return dict(repo=repo,root=root,tree=tree,config=config,snapshot=snapshot,now=now)
 
@@ -948,3 +950,29 @@ def test_disk_reserve_correction_stages_one_ticket_and_preserves_prior_authority
     assert ticket['disk_reserve_correction'] is True and ticket['fresh_ping_correction'] is False
     assert (host['root']/receipt['backup']/'continuous-authority.prior.json').read_bytes()==op.canonical(grant)
     assert op.load(host['root']/'hold.json')['reason']=='PILOT_STOP_DISK_RESERVE_LOW'
+
+
+def test_generic_hold_is_diagnostic_only_and_never_apply_eligible(host):
+    hold=host['root']/'hold.json'
+    hold.write_bytes(op.canonical(dict(reason='LIVE_SERVICE_SEGMENT_FAILED',slot_ms=SLOT)))
+    before=bytes_inventory(host['root'])
+    r=op.inspect(host['snapshot'],host['repo'],COMMIT,host['now'],diagnostic_only=True)
+    assert not r['resume_eligible'] and 'HOLD_NOT_RESUMABLE' in r['blockers']
+    assert r['root_cause']=='ROOT_CAUSE_NOT_PROVEN'
+    assert bytes_inventory(host['root'])==before
+    with pytest.raises(ValueError,match='HOLD_NOT_RESUMABLE'):diagnostic(host)
+
+
+def test_failed_import_readiness_is_not_waived_by_owner_permit(host,monkeypatch):
+    monkeypatch.setattr(op,'runtime_import_probe',lambda *a:dict(status='BLOCKED',reason='DEPENDENCY_MISSING'))
+    r=diagnostic(host);assert 'RUNTIME_IMPORT_PARITY_NOT_VERIFIED' in r['blockers']
+    p=authorization(host)
+    with pytest.raises(ValueError,match='OWNER_HOST_PREFLIGHT_BLOCKED'):
+        op.authorize(p,r,host['now'])
+
+
+@pytest.mark.parametrize('reason',[{'PRIVATE_SECRET':'never echo'},'x'*161,'C:\\private\\secret','private secret with spaces'])
+def test_diagnostic_generic_hold_reason_cannot_echo_private_structures(host,reason):
+    (host['root']/'hold.json').write_bytes(op.canonical(dict(reason=reason,slot_ms=SLOT)))
+    with pytest.raises(ValueError,match='HOLD_REASON_INVALID'):
+        op.inspect(host['snapshot'],host['repo'],COMMIT,host['now'],diagnostic_only=True)

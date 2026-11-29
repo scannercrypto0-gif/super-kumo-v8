@@ -111,7 +111,7 @@ def quota_view(path, now):
 def verify_repo(repo, expected_commit):
     head = subprocess.check_output(['git', '-C', str(repo), 'rev-parse', 'HEAD'], text=True).strip()
     need(head == expected_commit, 'CANDIDATE_COMMIT_MISMATCH')
-    protected = (*CANDIDATES, 'tools/atlas_ws_resilience_operator.py', 'tools/atlas_ws_resilience_windows.ps1', 'tools/ATLAS-WS-CONTINUOUS-RECOVERY.ps1','tools/atlas_ws_permit_repair.py')
+    protected = (*CANDIDATES, 'tools/atlas_ws_resilience_operator.py', 'tools/atlas_ws_resilience_windows.ps1', 'tools/ATLAS-WS-CONTINUOUS-RECOVERY.ps1','tools/atlas_ws_permit_repair.py','tools/atlas_ws_runtime_imports.py')
     for rel in protected:
         subprocess.run(['git', '-C', str(repo), 'ls-files', '--error-unmatch', rel],
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
@@ -121,7 +121,7 @@ def verify_repo(repo, expected_commit):
 LEGACY_SUPERVISOR_SHA256 = 'b2ddb3f7509227af6865f4fe7157d82c72b2407e0138d88a11eb34b73773dadf'
 
 
-def inspect(snapshot, repo, expected_commit, now):
+def inspect(snapshot, repo, expected_commit, now, *, diagnostic_only=False):
     need(type(snapshot) is dict and snapshot.get('task_name') == TASK, 'TASK_IDENTITY')
     need(re.fullmatch('[0-9a-f]{40}', expected_commit), 'EXACT_COMMIT_REQUIRED')
     repo = Path(repo).absolute()
@@ -195,7 +195,9 @@ def inspect(snapshot, repo, expected_commit, now):
     need(type(snapshot.get('task_xml')) is str and digest(snapshot['task_xml'].encode('utf-8')) == snapshot['task_xml_sha256'], 'TASK_XML_SNAPSHOT_MISMATCH')
     need(type(snapshot.get('task_policy_sha256')) is str and HEX.fullmatch(snapshot['task_policy_sha256']), 'TASK_POLICY_PIN')
     hold = load(root/'hold.json')
-    need(hold.get('reason') in ('PILOT_STOP_TimeoutError', 'PILOT_STOP_ConnectionResetError','LIVE_SERVICE_CONTINUITY_CIRCUIT_OPEN','PILOT_STOP_PONG_FRESH_PING_PROOF_REJECTED','PILOT_STOP_DISK_RESERVE_LOW'), 'HOLD_NOT_RESUMABLE')
+    need(type(hold.get('reason')) is str and re.fullmatch('[A-Za-z][A-Za-z0-9_]{1,159}',hold['reason']), 'HOLD_REASON_INVALID')
+    resume_eligible = hold.get('reason') in ('PILOT_STOP_TimeoutError', 'PILOT_STOP_ConnectionResetError','LIVE_SERVICE_CONTINUITY_CIRCUIT_OPEN','PILOT_STOP_PONG_FRESH_PING_PROOF_REJECTED','PILOT_STOP_DISK_RESERVE_LOW')
+    need(diagnostic_only or resume_eligible, 'HOLD_NOT_RESUMABLE')
     need(type(hold.get('slot_ms')) is int and hold['slot_ms'] % 900000 == 0, 'HOLD_SLOT_IDENTITY')
     rights = {k:cfg.get(k) for k in ('source_rights_ref','region_ref','authorization_ref')}
     need(all(type(v) is str and v.strip() for v in rights.values()), 'SOURCE_RIGHTS_REQUIRED')
@@ -224,6 +226,11 @@ def inspect(snapshot, repo, expected_commit, now):
         quota = dict(policy_verified=False, ready=False, reason=code, scoped_connections=2,
                      shared_ip_headroom='UNVERIFIED_EXISTING_PILOT_ONLY')
     blockers = sorted({r['reason'] for r in rejected})
+    if not resume_eligible:
+        blockers.append('HOLD_NOT_RESUMABLE')
+    import_readiness = runtime_import_probe(cfg,repo) if not rejected else dict(status='BLOCKED',reason='RUNTIME_MANIFEST_NOT_VERIFIED')
+    if not rejected and import_readiness.get('status') != 'PASS':
+        blockers.append('RUNTIME_IMPORT_PARITY_NOT_VERIFIED')
     if snapshot.get('task_state') != 'Ready' or snapshot.get('task_enabled') is not True:
         blockers.append('TASK_NOT_QUIESCENT_READY')
     if snapshot.get('collector_processes') != 0:
@@ -238,6 +245,7 @@ def inspect(snapshot, repo, expected_commit, now):
         blockers.append('QUOTA_NOT_READY')
     if shutil.disk_usage(root).free < 128 * 1024 * 1024:
         blockers.append('DISK_RESERVE_LOW')
+    failure_inventory=child_failure_inventory(root,hold['slot_ms'],identity['config_sha256'],identity['cycle_sha256'])
     return dict(schema='atlas.ws.operator-diagnostic.v1', status='HELD_REQUIRES_SEPARATE_OWNER_AUTHORIZATION',
                 identity=identity, identity_sha256=digest(canonical(identity)), quota=quota,
                 task_state=snapshot.get('task_state'), task_enabled=snapshot.get('task_enabled'),
@@ -245,8 +253,22 @@ def inspect(snapshot, repo, expected_commit, now):
                 supervisor_lock_available=snapshot.get('supervisor_lock_available'), hold_reason=hold['reason'],
                 hold_slot_ms=hold['slot_ms'], blockers=blockers, manifest_scope=manifest_scope, clock_probe='NOT_PERFORMED',
                 source_class='LIVE_CAPTURE', retention='SANITIZED_RECEIPTS_ONLY',
-                root_cause='ROOT_CAUSE_NOT_PROVEN', network_calls=0, writes=0,
+                root_cause='ROOT_CAUSE_NOT_PROVEN', resume_eligible=resume_eligible, child_failure_evidence=failure_inventory, runtime_imports=import_readiness, network_calls=0, writes=0,
                 orders=0, trading_authority='NONE', real_pit_oos='BLOCKED')
+
+
+def runtime_import_probe(cfg,repo):
+    import importlib.util
+    spec=importlib.util.spec_from_file_location('atlas_reviewed_import_probe',Path(__file__).with_name('atlas_ws_runtime_imports.py'))
+    module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
+    return module.probe(cfg,repo)
+
+
+def child_failure_inventory(root,slot,config_pin,cycle_pin):
+    import importlib.util
+    spec=importlib.util.spec_from_file_location('atlas_reviewed_failure_inventory',Path(__file__).with_name('atlas_ws_runtime_imports.py'))
+    module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
+    return module.failure_evidence(root,slot,config_pin,cycle_pin)
 
 
 def continuity_module():
@@ -500,7 +522,7 @@ def main():
         need(a.authorization is not None,'SEPARATE_OWNER_AUTHORIZATION_REQUIRED')
         gate(snapshot,a.repo,a.expected_commit,a.authorization,now,sys.stdin,sys.stdout)
     else:
-        result=inspect(snapshot,a.repo,a.expected_commit,now)
+        result=inspect(snapshot,a.repo,a.expected_commit,now,diagnostic_only=a.mode=='diagnose')
         if a.mode=='authorize':
             need(a.authorization is not None,'SEPARATE_OWNER_AUTHORIZATION_REQUIRED')
             _,pin=authorize(a.authorization,result,now)
