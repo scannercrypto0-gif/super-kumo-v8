@@ -178,3 +178,45 @@ def test_prepare_private_intake_is_pinned_replay_and_never_runs_factory(tmp_path
     args.rights_reference = ""
     with pytest.raises(ValueError, match="017_MISSING_RIGHTS"):
         prepare_intake(args)
+
+
+def test_canonical_single_day_export_matches_native_query_and_refuses_unsafe_inputs(tmp_path):
+    from time import time_ns
+    from tools.atlas_017_canonical_export import export
+
+    wh = warehouse(tmp_path / "source")
+    raw, checksum = fixture(count=480)
+    with wh.writer():
+        wh.import_archive(raw, checksum, KEY, observed_ms=START + DAY)
+    native = wh.query("15m", START, START + 32 * STEP,
+                      cutoff_ms=START + DAY, include_registry=True)
+    (tmp_path / "detached").mkdir()
+    output = tmp_path / "detached" / "export.json"
+    before = {p.relative_to(wh.root): sha256(p.read_bytes()).hexdigest()
+              for p in wh.root.rglob("*") if p.is_file()}
+    params = dict(registry_sha256=native["registry"]["snapshot_sha256"],
+                  begin=START, end=START + 32 * STEP, holdout_start=START + DAY,
+                  rights_ref="generated", custody_ref="generated",
+                  live_access_ref="generated", valid_until_ms=time_ns() // 1_000_000 + 60000)
+    proof = export(wh, output, **params)
+    import json
+    assert json.loads(output.read_bytes()) == native
+    assert export(wh, output, **params) == proof
+    assert before == {p.relative_to(wh.root): sha256(p.read_bytes()).hexdigest()
+                      for p in wh.root.rglob("*") if p.is_file()}
+    alternate = output.with_name("unpublished.json")
+    with pytest.raises(ValueError, match="017_CANONICAL_SCOPED_AUTHORITY_REQUIRED"):
+        export(wh, alternate, **dict(params, live_access_ref=""))
+    with pytest.raises(ValueError, match="017_CANONICAL_SINGLE_PRE_HOLDOUT_DAY_REQUIRED"):
+        export(wh, alternate, **dict(params, holdout_start=params["end"]))
+    mark = native["registry"]["event_watermark"]
+    next_event = wh.path(f"catalog/registry/event-{mark + 1:012d}.json")
+    next_event.write_bytes(b"new generation")
+    with pytest.raises(ValueError, match="017_CANONICAL_GENERATION_DRIFT"):
+        export(wh, alternate, **params)
+    next_event.unlink()
+    sidecar = wh.path("bars/2024-01-01.sqlite-wal")
+    sidecar.write_bytes(b"not opened")
+    with pytest.raises(ValueError, match="017_CANONICAL_SIDECAR"):
+        export(wh, alternate, **params)
+    assert not alternate.exists()

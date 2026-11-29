@@ -6,6 +6,7 @@ on:
       - research_wp_r0/aql_warehouse_research_export_v1.py
       - tools/atlas_017_research.py
       - tools/atlas_017_owner_one_shot.py
+      - tools/atlas_017_canonical_export.py
       - tools/RUN-017-ONE-SHOT.ps1
       - tools/atlas_h_generic_secretary_bridge.py
       - tools/scanner_strategy_f/research_strategy_plugin.py
