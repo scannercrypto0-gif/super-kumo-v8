@@ -226,3 +226,15 @@ September 42780, August unchanged) and continuation authority #330/7059048243.
 Superseded the stale September-pending assessment. Added guarded registry-only
 adoption to avoid repeating completed correction or daily task inspection.
 No new host execution or full-history completion is claimed.
+
+## 2026-11-29 — AQL-CDR-002 repository assurance
+
+Reproduced the Scanner fixture contract failure and Queue 5 collection error
+on `fa0d33c7ef900ea9fd62c15202970a497a831b9b`. The branch adapts the
+generated Scanner fixture at the indicator boundary, keeps rejection of raw
+strings, scopes the pinned Discoverer namespace during tests, corrects the
+Queue 5 fixture import, and updates a historical admission fixture to reach
+its intended guard after D18. Core Discoverer CI tracks its research and
+archive dependencies. The 14 native consumer cases already run in the
+existing combined matrix. Reviewed status, inventory and independent audit
+are tracked through [#335](https://github.com/scannercrypto0-gif/super-kumo-v8/issues/335#issuecomment-7251801405).

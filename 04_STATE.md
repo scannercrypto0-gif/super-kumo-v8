@@ -264,3 +264,15 @@ originals/August pins unchanged, 420-minute gap OPEN. Do not repeat correction.
 its execution. New guarded RebuildRegistry mode adopts already committed data
 only, with no imports/network/task probing. Remaining host blocker is the new
 registry receipt, not September correction. Independent delta Audit remains open.
+
+## 2026-11-29 — Repository Assurance (AQL-CDR-002)
+
+The audited main baseline is `fa0d33c7ef900ea9fd62c15202970a497a831b9b`.
+PRs #338, #301 and #339 landed. #330 Closed Absorbed through #338; #331's
+legacy scheduler is deferred. The #301 acceptance covers synthetic engineering.
+At this snapshot #340 is open at `db677a30dbf0675049483f7f552c540d6bcc0434`
+and remains owned by Integration. Its host evidence and 016-C/D acceptance
+are tracked separately under #205. FullHistory remains source-limited across
+26,153 non-permitted minutes in 34 ranges under strict native admission.
+G0 remains open. The [CDR-002 order](https://github.com/scannercrypto0-gif/super-kumo-v8/issues/335#issuecomment-7251801405)
+tracks repository checks and dispositions.
