@@ -138,11 +138,15 @@ def detached_export(args, output):
 
 
 def execute(args):
+    now_ms = int(datetime.now(timezone.utc).timestamp()*1000)
     need(bool(args.rights_reference and args.rights_reference.strip())
          and bool(args.custody_reference and args.custody_reference.strip())
          and check_pin(args.registry_sha256)
-         and args.valid_until_ms > int(datetime.now(timezone.utc).timestamp()*1000),
+         and now_ms < args.valid_until_ms <= now_ms + 72*3600*1000,
          "017_MISSING_RIGHTS_OR_EXTERNAL_CUSTODY_EVIDENCE")
+    need(type(args.holdout_start_ms) is int
+         and args.allowed_start_ms < args.allowed_end_ms <= args.holdout_start_ms,
+         "017_HOLDOUT_OR_NON_HOLDOUT_BOUND_REQUIRED")
     need((args.export is None) != (args.detached_root is None),
          "017_ONE_DETACHED_SOURCE_ONLY")
     output = safe(args.output,required=False)
@@ -207,6 +211,7 @@ def main():
     parser.add_argument("--allowed-start-ms",type=int,required=True)
     parser.add_argument("--allowed-end-ms",type=int,required=True)
     parser.add_argument("--valid-until-ms",type=int,required=True)
+    parser.add_argument("--holdout-start-ms",type=int,required=True)
     parser.add_argument("--output",type=Path,required=True)
     parser.add_argument("--preflight-only",action="store_true")
     args = parser.parse_args()
