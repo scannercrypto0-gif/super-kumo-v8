@@ -46,10 +46,14 @@ def test_one_shot_native_detached_preflight_and_replay(tmp_path):
     result = execute(args)
     replay = execute(args)
     assert result["status"] == "017_BOUNDED_RETROSPECTIVE_RESEARCH_COMPLETED"
-    assert result["result"]["secretary"]["status"] == "WAIT_RESEARCH_REVIEW"
-    assert result["result"]["secretary"]["trading_authority"] == "NONE"
-    for key in ("factory_package_sha256","secretary_route_sha256"):
-        assert replay["result"]["secretary"][key] == result["result"]["secretary"][key]
+    assert result["secretary_status"] == "WAIT_RESEARCH_REVIEW"
+    assert result["orders"] == 0
+    assert result["discoverer"] == "NOT_RUN_SEPARATE_PROOF_REQUIRED"
+    assert (args.output/"private-research-evidence.json").is_file()
+    raw = (args.output/"private-research-evidence.json").read_bytes()
+    assert sha256(raw).hexdigest() == result["private_evidence_sha256"]
+    assert (args.output/"sanitized-research-status.json").is_file()
+    assert replay == result
 
 
 def test_detached_pin_and_journal_fail_closed(tmp_path):
