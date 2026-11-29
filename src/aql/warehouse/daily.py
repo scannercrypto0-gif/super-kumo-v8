@@ -35,8 +35,11 @@ def import_retained(warehouse, directory, *, observed_ms, archive_limit=10000):
 
 
 def import_one_retained(warehouse, archive, *, source_day_ms, expected_zip_sha256,
-                        expected_checksum_sha256, observed_ms, report_root=None):
+                        expected_checksum_sha256, observed_ms, report_root=None,
+                        completion_observer=None, capture_completion=False):
     """Admit exactly one pinned retained archive after UTC-day and byte preflight."""
+    need(completion_observer is None, 'DAILY_CALLBACK_UNSUPPORTED_USE_POSTCOMMIT_OBSERVATION')
+    need(type(capture_completion) is bool, 'DAILY_COMPLETION_SCOPE')
     need(type(source_day_ms) is int and source_day_ms > 0 and source_day_ms % 86_400_000 == 0,
          'DAILY_SOURCE_DAY_INVALID')
     need(type(observed_ms) is int and observed_ms >= source_day_ms + 86_400_000,
@@ -66,29 +69,27 @@ def import_one_retained(warehouse, archive, *, source_day_ms, expected_zip_sha25
     # Parse the exact captured bytes before opening the writer or mutating storage.
     parse_archive(raw, checksum, key, observed_ms)
     with warehouse.writer():
-        imported = warehouse.import_archive(raw, checksum, key, observed_ms=observed_ms)
+        # The optional status observer is for a new admission, never replay.
+        if capture_completion:
+            need(not warehouse.path(f'catalog/{expected_zip_sha256}.json').exists(),
+                 'DAILY_STATUS_REIMPORT_DENIED_USE_REVALIDATION')
+        source_context = {}
+        imported = warehouse.import_archive(raw, checksum, key, observed_ms=observed_ms,
+                                            source_context=source_context)
+        import_returned_ms = time.time_ns() // 1_000_000 if capture_completion else None
         report = warehouse.report()
         report.update(status='DAILY_RETAINED_IMPORT_FINISHED', this_run=[imported],
                       source_network_calls=0, scheduler_changes=0)
         receipt_path = warehouse.document('receipts', report)
         report['warehouse_receipt_sha256'] = receipt_path.stem
-        source_receipt = None
-        if report_root is not None:
-            # One exact committed catalog object, never a directory/DB scan.
-            # Replay must preserve original receipt observation rather than reconstruct it.
-            catalog = warehouse.path(f'catalog/{expected_zip_sha256}.json')
-            need(catalog.is_file() and catalog.stat().st_nlink == 1
-                 and 0 < catalog.stat().st_size <= 8192, 'DAILY_REPORT_SOURCE_RECEIPT_BOUND')
-            source_receipt = json.loads(catalog.read_bytes())
-            source_body = {k: v for k, v in source_receipt.items() if k != 'receipt_sha256'}
-            need(source_receipt.get('receipt_sha256') == seal(canonical(source_body))
-                 and source_receipt.get('key') == key
-                 and source_receipt.get('source_zip_sha256') == expected_zip_sha256
-                 and source_receipt.get('checksum_sha256') == expected_checksum_sha256,
-                 'DAILY_REPORT_SOURCE_RECEIPT_IDENTITY')
+        if capture_completion:
+            report['completion_timing'] = dict(import_started_ms=observed_ms, import_returned_ms=import_returned_ms)
+        source_receipt = source_context['source_receipt']
+        report['source_catalog_file_sha256'] = seal(canonical(source_receipt))
     # Outside the writer lock: no additional warehouse scan or mutation.
     if report_root is not None:
-        from .producer_report import publish_bounded
+        from .report_boundary import start, submit, finish
+        publisher = start()
         registry = report.get('registry') or {}
         matched = [row for row in registry.get('sources', [])
                    if row.get('source_zip_sha256') == expected_zip_sha256
@@ -97,8 +98,8 @@ def import_one_retained(warehouse, archive, *, source_day_ms, expected_zip_sha25
                               if len(matched) == 1 else None)
         need(source_receipt_sha == source_receipt['receipt_sha256'],
              'DAILY_REPORT_REGISTRY_SOURCE_BINDING')
-        publish_bounded(report_root, protected_root=warehouse.root,
-            code_sha256=seal(Path(__file__).read_bytes()),
+        submission = submit(publisher, report_root=report_root, protected_root=warehouse.root,
+            code_sha256=None,
             config_sha256=seal(json.dumps(dict(day=source_day_ms,
                 zip=expected_zip_sha256, checksum=expected_checksum_sha256),
                 sort_keys=True, separators=(',', ':')).encode()),
@@ -122,6 +123,7 @@ def import_one_retained(warehouse, archive, *, source_day_ms, expected_zip_sha25
             registry_watermark=registry.get('event_watermark'),
             source_day_ms=source_day_ms,
             task_state=None, reuse_committed_daily=True)  # No retimestamping on replay.
+        report['optional_publication'] = dict(submission=submission, final=finish(publisher))
     return report
 
 

@@ -57,7 +57,8 @@ def select_latest(root, prefix):
 
 def refresh_once(paths, *, approved_input_root, approved_output_root, sequence,
                  now_ms, monotonic_ns, boot_id, clock_uncertainty_ms=None,
-                 producer_pins=None, previous_name=None, producer_selectors=None):
+                 producer_pins=None, previous_name=None, producer_selectors=None,
+                 history_terminal_sha256=None):
     started_ns=time.perf_counter_ns();cpu_started_ns=time.process_time_ns()
     root = early.checked_root(approved_input_root, 'APPROVED_INPUT_ROOT_REQUIRED')
     output = early.checked_root(approved_output_root, 'APPROVED_OUTPUT_ROOT_REQUIRED')
@@ -82,7 +83,8 @@ def refresh_once(paths, *, approved_input_root, approved_output_root, sequence,
         explicit['previous'] = early.require_direct_child(output/previous_name, output, 'PREVIOUS_OUTSIDE_APPROVED_OUTPUT_ROOT')
     snapshot = early.build(explicit, now_ms=now_ms, monotonic_ns=monotonic_ns,
         boot_id=boot_id, clock_uncertainty_ms=clock_uncertainty_ms, producer_pins=pins,
-        started_ns=started_ns,cpu_started_ns=cpu_started_ns)
+        started_ns=started_ns,cpu_started_ns=cpu_started_ns,
+        history_terminal_sha256=history_terminal_sha256)
     snap_path = early.require_direct_child(output/f'early-{sequence:012d}.json', output, 'OUTPUT_OUTSIDE_APPROVED_ROOT')
     manifest_path = early.require_direct_child(output/f'early-{sequence:012d}.manifest.json', output, 'OUTPUT_OUTSIDE_APPROVED_ROOT')
     # Refuse conflicts before any output. A later failure leaves at most an

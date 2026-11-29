@@ -42,7 +42,16 @@ def base(report, expected, now, *, schema, lane, allow_stale=False):
 
 
 def daily_source(report, registry, expected, now):
-    observed = base(report, expected, now, schema='aql.mcp.producer-bounded-report.v1', lane='DAILY')
+    if type(report) is dict and report.get('schema') == 'aql.daily.metadata-observation.v2':
+        return daily_status(report, registry, expected, now)
+    return _daily_source_link(report, registry, expected, now)
+
+
+def _daily_source_link(report, registry, expected, now, *, historical=False):
+    # Historical validation is private to the explicit v2 metadata observation.
+    # The public v1 path retains both original five-minute gates.
+    observed = base(report, expected, now, schema='aql.mcp.producer-bounded-report.v1', lane='DAILY',
+                    allow_stale=historical)
     need(report.get('source_class') == 'RETROSPECTIVE_NON_PIT'
          and report.get('task_state') is None and report.get('status') == 'SOURCE_IMPORT_COMMITTED',
          'PRODUCER_DAILY_SCOPE')
@@ -73,7 +82,8 @@ def daily_source(report, registry, expected, now):
          and report.get('import_receipt_sha256') == watchdog.digest(watchdog.canonical(imported))
          and pin(report.get('receipt_sha256')), 'PRODUCER_IMPORT_RECEIPT_BINDING')
     view = watchdog.registry_view(registry)
-    need(type(registry.get('as_of_ms')) is int and 0 <= now - registry['as_of_ms'] <= 300_000,
+    need(type(registry.get('as_of_ms')) is int and 0 <= now - registry['as_of_ms']
+         and (historical or now - registry['as_of_ms'] <= 300_000),
          'PRODUCER_REGISTRY_STALE')
     need(report.get('registry_sha256') == view['snapshot_sha256']
          and type(report.get('registry_watermark')) is int
@@ -93,6 +103,63 @@ def daily_source(report, registry, expected, now):
                 observation_ms=observed, sequence=report['sequence'],
                 producer_identity=report.get('producer_identity'),
                 worker_health='UNKNOWN', trust_scope='PINNED_PRODUCER_REPORT_NOT_PHYSICAL_REVALIDATION')
+
+
+def status_config(doc):
+    return {k: doc.get(k) for k in ('evidence_kind', 'original_report_sha256',
+        'warehouse_report_sha256', 'source_catalog_sha256', 'registry_sha256',
+        'source_code_sha256', 'source_config_sha256')}
+
+
+def daily_status(report, registry, expected, now):
+    observed = base(report, expected, now, schema='aql.daily.metadata-observation.v2', lane='DAILY')
+    need(report.get('evidence_kind') in {'IMPORT_COMPLETION', 'COMMITTED_EVIDENCE_REVALIDATION'}
+         and report.get('status') == 'COMMITTED_METADATA_VERIFIED'
+         and report.get('source_class') == 'RETROSPECTIVE_NON_PIT'
+         and report.get('observation_scope') == 'PINNED_IMMUTABLE_METADATA_ONLY'
+         and report.get('worker_health') == 'UNKNOWN'
+         and report.get('current_registry_state') == 'NOT_ATTESTED'
+         and report.get('source_mutations') == 0 and type(report.get('source_mutations')) is int
+         and report.get('network_calls') == 0 and type(report.get('network_calls')) is int,
+         'DAILY_STATUS_SCOPE')
+    need(all(pin(report.get(k)) for k in status_config(report) if k != 'evidence_kind')
+         and report['config_sha256'] == watchdog.digest(watchdog.canonical(status_config(report))),
+         'DAILY_STATUS_CONFIG_BINDING')
+    need(type(expected) is dict and all(pin(expected.get(k)) and expected[k] == report.get(k)
+         for k in ('source_code_sha256', 'source_config_sha256')), 'DAILY_STATUS_ORIGINAL_PINS')
+    original = report.get('original_report')
+    need(type(original) is dict and watchdog.digest(watchdog.canonical(original)) == report['original_report_sha256'],
+         'DAILY_STATUS_ORIGINAL_REPORT')
+    proof = _daily_source_link(original, registry,
+        {'code_sha256': expected['source_code_sha256'], 'config_sha256': expected['source_config_sha256']},
+        now, historical=True)
+    source_observed = original['source_receipt'].get('observed_ms')
+    need(type(source_observed) is int and 0 < source_observed <= original['observation_ms']
+         and registry['as_of_ms'] >= 0, 'DAILY_STATUS_SOURCE_CLOCK')
+    need(report.get('warehouse_report_sha256') == original.get('receipt_sha256')
+         and report.get('source_catalog_sha256') == watchdog.digest(watchdog.canonical(original['source_receipt']))
+         and report.get('registry_sha256') == registry['snapshot_sha256']
+         and report.get('registry_watermark') == original.get('registry_watermark')
+         and type(report.get('registry_watermark')) is int, 'DAILY_STATUS_CHAIN')
+    readback = report.get('registry_observed_ms')
+    need(type(readback) is int and original['published_ms'] <= readback <= observed
+         and registry['as_of_ms'] <= readback and 0 <= now - readback <= 300_000,
+         'DAILY_STATUS_OBSERVATION_CLOCK')
+    start, completed = report.get('import_started_ms'), report.get('import_returned_ms')
+    if report['evidence_kind'] == 'IMPORT_COMPLETION':
+        need(type(start) is int and type(completed) is int
+             and start == original['observation_ms'] and 0 < start <= completed <= original['published_ms'] <= readback,
+             'DAILY_STATUS_IMPORT_CLOCK')
+    else:
+        need(start is None and completed is None, 'DAILY_STATUS_INVENTED_COMPLETION')
+    proof.update(observation_ms=observed, sequence=report['sequence'],
+        producer_identity=report.get('producer_identity'), evidence_kind=report['evidence_kind'],
+        source_observation_ms=original['observation_ms'], original_published_ms=original['published_ms'],
+        registry_event_as_of_ms=registry['as_of_ms'], registry_observed_ms=readback,
+        import_started_ms=start, import_returned_ms=completed,
+        source_catalog_sha256=report['source_catalog_sha256'],
+        observation_scope='PINNED_IMMUTABLE_METADATA_ONLY', current_registry_state='NOT_ATTESTED')
+    return proof
 
 
 def realtime(report, expected, now):
