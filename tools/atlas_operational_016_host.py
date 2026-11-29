@@ -6,7 +6,7 @@ the monitor. Three metadata observations maximum; later staleness is preserved.
 No 24h, live Registry, worker-health or operational-audit acceptance is implied.
 """
 import argparse
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 import sqlite3
 import tempfile
 import hashlib
@@ -659,7 +659,7 @@ def detached_native_source(capture):
 def native_run_identity(capture,pins):
     """Only after owned child exit plus fresh CIM quiescence; no live DB read."""
     path=Path(capture)/'market-feed.sqlite'
-    with sqlite3.connect(path.as_uri()+'?mode=ro',uri=True,timeout=5) as db:
+    with closing(sqlite3.connect(path.as_uri()+'?mode=ro',uri=True,timeout=5)) as db:
         db.execute('PRAGMA query_only=ON')
         rows=db.execute('SELECT run_id,producer_code_sha256,config_sha256,symbols_json,requested_observe_seconds,source_id,stopped_ms FROM service_run LIMIT 2').fetchall()
     early.require(len(rows)==1,'HOST_FINAL_NATIVE_RUN_AMBIGUOUS')
