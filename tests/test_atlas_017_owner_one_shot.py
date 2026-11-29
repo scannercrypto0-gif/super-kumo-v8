@@ -211,6 +211,17 @@ def test_canonical_single_day_export_matches_native_query_and_refuses_unsafe_inp
     assert result == export_and_research(wh, output, tmp_path / "research", **params)
     assert before == {p.relative_to(wh.root): sha256(p.read_bytes()).hexdigest()
                       for p in wh.root.rglob("*") if p.is_file()}
+    from tools.atlas_017_discoverer_review import review
+    baseline = tmp_path / "research" / "sanitized-research-status.json"
+    baseline_sha = sha256(baseline.read_bytes()).hexdigest()
+    destination = tmp_path / "research" / "discoverer-review.json"
+    discovery = review(output, proof["export_sha256"], baseline, baseline_sha, destination)
+    assert discovery["denominator"] == 32
+    assert all(sum(c["counts"].values()) == 32 for c in discovery["comparisons"])
+    assert discovery["orders"] == 0
+    assert discovery == review(output, proof["export_sha256"], baseline, baseline_sha, destination)
+    with pytest.raises(ValueError, match="017_DISCOVERER_BASELINE_PIN"):
+        review(output, proof["export_sha256"], baseline, "0" * 64, destination)
     alternate = output.with_name("unpublished.json")
     with pytest.raises(ValueError, match="017_CANONICAL_SCOPED_AUTHORITY_REQUIRED"):
         export(wh, alternate, **dict(params, live_access_ref=""))
