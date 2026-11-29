@@ -1,0 +1,109 @@
+from hashlib import sha256
+import json
+import time
+
+import pytest
+
+from aql.warehouse.engine import DAY
+from tests.test_warehouse import fixture, warehouse, START, KEY
+from tools import atlas_018_research_tick as runner
+
+
+def plan(tmp_path):
+    source = tmp_path / "source"
+    source.mkdir()
+    wh = warehouse(tmp_path / "warehouse")
+    raw, checksum = fixture(count=960)
+    with wh.writer():
+        wh.import_archive(raw, checksum, KEY, observed_ms=START + DAY)
+    jobs = []
+    for index in range(2):
+        start = START + index * 480 * 60_000
+        end = start + 480 * 60_000
+        query = wh.query("15m", start, end, cutoff_ms=START + DAY, include_registry=True)
+        export = source / f"export-{index}.json"
+        body = json.dumps(query).encode()
+        export.write_bytes(body)
+        jobs.append(dict(export=str(export), export_sha256=sha256(body).hexdigest(),
+                         registry_sha256=query["registry"]["snapshot_sha256"],
+                         custody_reference="GENERATED_FIXTURE", rights_reference="GENERATED_FIXTURE",
+                         allowed_start_ms=start, allowed_end_ms=end, holdout_start_ms=START + DAY,
+                         valid_until_ms=time.time_ns() // 1_000_000 + 3_600_000))
+    return jobs
+
+
+def freeze(tmp_path, jobs):
+    config = tmp_path / "config"
+    config.mkdir(exist_ok=True)
+    manifest = config / "jobs.json"
+    raw = runner.encode(dict(schema="atlas.018.detached-jobs.v1", jobs=jobs))
+    manifest.write_bytes(raw)
+    return manifest, sha256(raw).hexdigest(), tmp_path / "output"
+
+
+def test_native_ticks_distinct_jobs_wait_and_restart(tmp_path, monkeypatch):
+    jobs = plan(tmp_path)
+    args = freeze(tmp_path, jobs)
+    assert runner.tick(*args)["status"] == "INSPECT_ONLY"
+    assert runner.report(*args)["completed"] == 0
+    assert not args[-1].exists()
+    first = runner.tick(*args, execute_detached=True)
+    second = runner.tick(*args, execute_detached=True)
+    assert first["experiment_id"] != second["experiment_id"]
+    assert runner.report(*args)["completed"] == 2
+    for result in (first, second):
+        assert result["secretary_status"] == "WAIT_RESEARCH_REVIEW"
+        assert result["orders"] == 0
+        assert result["trading_authority"] == "NONE"
+    monkeypatch.setattr(runner.research, "execute", lambda _: pytest.fail("duplicate native execution"))
+    assert runner.tick(*args, execute_detached=True)["status"] == "WAIT_NO_NEW_ELIGIBLE_JOB"
+
+
+def test_recovery_after_native_commit_reuses_exact_result(tmp_path, monkeypatch):
+    args = freeze(tmp_path, plan(tmp_path)[:1])
+    original = runner.research.write_immutable
+
+    def interrupted(path, raw):
+        if path.parent == args[-1] and path.name != "research-manifest.json":
+            raise OSError("simulated loss before job receipt publication")
+        original(path, raw)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(runner.research, "write_immutable", interrupted)
+        with pytest.raises(OSError, match="simulated loss"):
+            runner.tick(*args, execute_detached=True)
+    native = next(args[-1].glob("*/sanitized-research-status.json"))
+    fixed = runner.tick(*args, execute_detached=True)
+    assert fixed["experiment_id"] == json.loads(native.read_bytes())["experiment_id"]
+    assert runner.tick(*args, execute_detached=True)["status"] == "WAIT_NO_NEW_ELIGIBLE_JOB"
+
+
+def test_pin_overlap_expiry_and_lock_refused(tmp_path):
+    jobs = plan(tmp_path)
+    args = freeze(tmp_path, jobs)
+    with pytest.raises(ValueError, match="018_MANIFEST_PIN"):
+        runner.tick(args[0], "0" * 64, args[2], execute_detached=True)
+    with pytest.raises(ValueError, match="018_INPUT_OUTPUT_OVERLAP"):
+        runner.tick(args[0], args[1], tmp_path / "source" / "unsafe", execute_detached=True)
+    args[2].mkdir()
+    with runner.exclusive(args[2]):
+        with pytest.raises(OSError):
+            runner.tick(*args, execute_detached=True)
+    jobs[0]["valid_until_ms"] = 1
+    args = freeze(tmp_path, jobs)
+    with pytest.raises(ValueError, match="017_MISSING_RIGHTS_OR_EXTERNAL_CUSTODY_EVIDENCE"):
+        runner.tick(*args, execute_detached=True)
+    assert not list(args[2].glob("*/private-research-evidence.json"))
+
+
+def test_tampered_result_is_refused_by_readback_and_tick(tmp_path):
+    args = freeze(tmp_path, plan(tmp_path)[:1])
+    result = runner.tick(*args, execute_detached=True)
+    record = args[-1] / (result["job_id"] + ".json")
+    modified = json.loads(record.read_bytes())
+    modified["orders"] = 1
+    record.write_bytes(runner.encode(modified))
+    with pytest.raises(ValueError, match="018_RESULT_REPLAY_DRIFT"):
+        runner.report(*args)
+    with pytest.raises(ValueError, match="018_RESULT_REPLAY_DRIFT"):
+        runner.tick(*args, execute_detached=True)
