@@ -288,3 +288,63 @@ def test_original_forward_scope_rejects_untrusted_or_expired_grants(tmp_path, mo
             expected_authorization_sha256=native_consumers.fr._sha(scope),
             start_ms=0, bar_count=8, decision_cutoff_ms=7200001)
     assert not output.exists()
+
+
+def test_close_dispatch_binds_context_and_keeps_daily_output_separate(tmp_path, monkeypatch):
+    from hashlib import sha256
+    from tools.realtime_market_feed import close_dispatch as dispatch
+
+    def write_input(name, value):
+        path = tmp_path / name
+        raw = dispatch.fr._canonical(value)
+        path.write_bytes(raw)
+        return path, sha256(raw).hexdigest()
+
+    out = tmp_path / "results"
+    authority, authority_pin = write_input("authority.json", {"output_root": str(out)})
+    close = 8100000
+    bar = dict(symbol="BTCUSDT", open_ms=7200000, close_exclusive_ms=close, sha256="a" * 64)
+    args = dict(symbol="BTCUSDT", start_ms=900000, bar_count=8, decision_cutoff_ms=close + 1,
+                clock_evidence={}, config={}, expected_config_sha256="b" * 64,
+                expected_ws_producer_code_sha256="c" * 64, expected_rest_producer_code_sha256=None,
+                baseline_root="baseline", dependency_root="kernel", warehouse_root="warehouse")
+    job = dict(schema="aql.forward.close-job.v1", feed_database="feed", research_database="scratch",
+               output_root=str(out), authorization_file=str(authority), authorization_sha256=authority_pin,
+               analysis=args, context_file="archive", context_sha256="d" * 64,
+               context_registry_sha256="e" * 64, context_end_ms=900000, holdout_start_ms=9000000)
+    path, pin = write_input("job.json", job)
+    plan, plan_pin = write_input("plan.json", dict(schema="aql.forward.close-tick.v1",
+                                                  job=str(path), job_sha256=pin))
+    context = dict(manifest_integrity_sha256="e" * 64, end_exclusive_ms=900000,
+                   decision_cutoff_ms=900000, query_sha256="f" * 64)
+    monkeypatch.setattr(dispatch, "query_export", lambda *a, **kw: context)
+
+    def native(*unused, **kwargs):
+        root = out / dispatch.fr._sha({"symbol": "BTCUSDT", "close_exclusive_ms": close})
+        root.mkdir(parents=True, exist_ok=True)
+        return {"receipt": {"receipt_sha256": "1" * 64, "window": {"projected_bar_sha256": [bar["sha256"]]}},
+                "latest_projected_bar": bar,
+                "native_consumers": {"orders": 0, "trading_authority": "NONE",
+                                     "factory_package_sha256": "2" * 64,
+                                     "secretary": {"sha256": "3" * 64}}}
+
+    monkeypatch.setattr(dispatch, "run_authorized_native_chain", native)
+    tick = dispatch.dispatch_batch(plan, plan_pin)
+    assert tick["status"] == "FORWARD_CLOSE_RESEARCH_COMPLETED"
+    result = next(out.glob("*/dispatch.json"))
+    original = result.read_bytes()
+    assert json.loads(original)["warehouse_context_query_sha256"] == "f" * 64
+
+    def daily_export(*a, **kw):
+        return {"end_exclusive_ms": close, "query_sha256": "4" * 64}, [bar]
+
+    monkeypatch.setattr(dispatch, "query_export", daily_export)
+    monkeypatch.setattr(dispatch, "reconcile_daily_bar", lambda *a: {"status": "MATCH"})
+    daily = result.with_name("daily-reconciliation.json")
+    with pytest.raises(ValueError, match="FORWARD_DAILY_HOLDOUT"):
+        dispatch.reconcile_close(result, tick["dispatch_sha256"], tmp_path / "daily.json",
+                                 "5" * 64, daily, holdout_start_ms=close - 1)
+    assert not daily.exists()
+    dispatch.reconcile_close(result, tick["dispatch_sha256"], tmp_path / "daily.json",
+                             "5" * 64, daily, holdout_start_ms=job["holdout_start_ms"])
+    assert daily.exists() and result.read_bytes() == original
