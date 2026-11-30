@@ -6,12 +6,12 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $suffix = $Date.Replace('-', '')
-if ($Date -eq '2026-11-30') { $suffix += '-0930' }
+if ($Date -eq '2026-11-30') { $suffix += '-1030' }
 $root = 'E:\ATLAS\ForwardFirstClose-' + $suffix
 $release = Join-Path $root 'release'
 $source = Join-Path $root 'source'
 $startTime = 'T00:00:00Z'
-if ($Date -eq '2026-11-30') { $startTime = 'T09:30:00Z' }
+if ($Date -eq '2026-11-30') { $startTime = 'T10:30:00Z' }
 $start = [DateTimeOffset]::Parse($Date + $startTime)
 $target = $start.AddMinutes(225)
 $now = [DateTimeOffset]::UtcNow

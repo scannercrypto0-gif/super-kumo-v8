@@ -12,10 +12,10 @@ def main():
     parser.add_argument("root", type=Path)
     parser.add_argument("date", choices=("2026-11-30", "2026-12-01", "2026-12-02"))
     args = parser.parse_args()
-    suffix = args.date.replace("-", "") + ("-0930" if args.date == "2026-11-30" else "")
+    suffix = args.date.replace("-", "") + ("-1030" if args.date == "2026-11-30" else "")
     if args.root.name != f"ForwardFirstClose-{suffix}":
         parser.error("FIRST_CLOSE_ROOT_SLOT_MISMATCH")
-    time_utc = "T09:30:00" if args.date == "2026-11-30" else "T00:00:00"
+    time_utc = "T10:30:00" if args.date == "2026-11-30" else "T00:00:00"
     start = int(datetime.fromisoformat(args.date + time_utc).replace(tzinfo=timezone.utc).timestamp() * 1000)
     end = start + 13_500_000
     path = (args.root / "source" / "market-feed.sqlite").resolve(strict=True)

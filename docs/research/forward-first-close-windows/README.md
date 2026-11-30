@@ -1,6 +1,6 @@
 # ATLAS #348 — handoff for one verified close on Windows
 
-[30 November, 09:30 UTC slot supplement](SLOT-20261130-AR.md)
+[30 November, 10:30 UTC slot supplement](SLOT-20261130-AR.md)
 
 [ابدأ هنا يا عزيز — دليل ويندوز المختصر](START-HERE-AR.md)
 

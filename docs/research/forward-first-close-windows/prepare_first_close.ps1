@@ -5,7 +5,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $suffix = $Date.Replace('-', '')
-if ($Date -eq '2026-11-30') { $suffix += '-0930' }
+if ($Date -eq '2026-11-30') { $suffix += '-1030' }
 $root = 'E:\ATLAS\ForwardFirstClose-' + $suffix
 $baseline = Join-Path $root 'baseline'
 $release = Join-Path $root 'release'
