@@ -58,20 +58,32 @@ def main():
     parser.add_argument("approval", type=Path)
     parser.add_argument("approval_sha256")
     parser.add_argument("--qualified-trust-sha256")
+    parser.add_argument("--owner-trust-approval", type=Path)
+    parser.add_argument("--owner-trust-approval-sha256",
+                        help="Approval file SHA-256 retained independently by the project owner")
     args = parser.parse_args()
+    qualified_inputs = (args.qualified_trust_sha256, args.owner_trust_approval,
+                        args.owner_trust_approval_sha256)
+    if any(qualified_inputs) and not all(qualified_inputs):
+        parser.error("Qualified registration requires the trust pin and independently pinned owner approval")
     if args.qualified_trust_sha256 is None:
         result = register(args.approval, args.approval_sha256)
     else:
         result = register_qualified(args.approval, args.approval_sha256,
-                                    trust_pin=args.qualified_trust_sha256)
+                                    trust_pin=args.qualified_trust_sha256,
+                                    trust_approval_path=args.owner_trust_approval,
+                                    trust_approval_pin=args.owner_trust_approval_sha256)
     print(json.dumps(result, sort_keys=True))
 
 
-def register_qualified(authorization_path, authorization_pin, *, trust_pin, now_ms=None):
+def register_qualified(authorization_path, authorization_pin, *, trust_pin,
+                       trust_approval_path=None, trust_approval_pin=None, now_ms=None):
     """Register a prospective Factory result only under independently verified approvals.
 
     The witness bundle is a prerequisite. Separate Audit and owner signatures
     decide qualification and local Paper registration for the exact result.
+    The caller must obtain the approval file hash from the owner out of band.
+    The evidence submitter's authorization cannot supply that trust anchor.
     """
     from research_wp_r0.frozen_research_plan import verify_research_plan
     from tools.pit_oos_readiness.proof import (
@@ -88,6 +100,17 @@ def register_qualified(authorization_path, authorization_pin, *, trust_pin, now_
     } and authorization["schema"] == "aql.pit-qualified-paper-request.v1",
         "REAL_PIT_OOS_BLOCKED")
     trust_file = _safe_generated_path(authorization["trust"], generated=False)
+    need(trust_file.parent.resolve() != auth_path.parent.resolve(), "QUALIFIED_TRUST_COLOCATED")
+    need(trust_approval_path is not None and sha(trust_approval_pin),
+         "QUALIFIED_OWNER_TRUST_APPROVAL_REQUIRED")
+    approval_file = _safe_generated_path(trust_approval_path, generated=False)
+    need(approval_file.parent.resolve() != auth_path.parent.resolve() and approval_file != trust_file,
+         "QUALIFIED_OWNER_TRUST_APPROVAL_NOT_SEPARATE")
+    approval = read(approval_file, trust_approval_pin)
+    need(type(approval) is dict and set(approval) == {"schema", "trust_sha256"}
+         and approval["schema"] == "aql.paper.owner-trust-approval.v1"
+         and sha(trust_pin) and trust_pin == approval["trust_sha256"],
+         "QUALIFIED_TRUST_NOT_OWNER_APPROVED")
     trust = read(trust_file, trust_pin)
     need(type(trust) is dict and set(trust) == {*ROLES, "audit"}
          and len({public_key_identity(key) for key in trust.values()}) == len(trust),
@@ -124,7 +147,7 @@ def register_qualified(authorization_path, authorization_pin, *, trust_pin, now_
     need(type(protected) is list and bool(protected) and all(type(root) is str for root in protected),
          "REGISTRATION_ROOT_SCOPE")
     restricted = [Path(root) for root in protected]
-    restricted.extend(item.parent for item in (auth_path, trust_file, bundle_path, plan_path, result_path))
+    restricted.extend(item.parent for item in (auth_path, trust_file, approval_file, bundle_path, plan_path, result_path))
     need(output.is_dir() and all(not _is_under(output, root) and not _is_under(root, output)
                                  for root in restricted), "REGISTRATION_ROOT_SCOPE")
     bundle = read(bundle_path, authorization["bundle_sha256"])
@@ -158,7 +181,7 @@ def register_qualified(authorization_path, authorization_pin, *, trust_pin, now_
     receipt = dict(
         schema="aql.local-paper-registration.v1", status="REGISTERED_QUALIFIED_PAPER",
         evidence_grade="REAL_PROSPECTIVE_PIT_OOS", authorization_sha256=authorization_pin,
-        trust_sha256=trust_pin, plan_sha256=authorization["plan_sha256"],
+        trust_sha256=trust_pin, trust_approval_sha256=trust_approval_pin, plan_sha256=authorization["plan_sha256"],
         factory_evidence_sha256=authorization["factory_result_sha256"],
         strategy_sha256=factory["strategy_sha256"], factory_package_sha256=factory["factory_package_sha256"],
         policy=policy_pin, expires_ms=owner["expires_ms"], orders=0, trading_authority="NONE",
