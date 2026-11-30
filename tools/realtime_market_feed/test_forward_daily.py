@@ -175,7 +175,8 @@ def run_synthetic_atlas_flow(tmp_path, monkeypatch):
 
 
 def test_synthetic_atlas_flow(tmp_path, monkeypatch):
-    read_synthetic_core_flow(tmp_path, run_synthetic_atlas_flow(tmp_path, monkeypatch))
+    state = read_synthetic_core_flow(tmp_path, run_synthetic_atlas_flow(tmp_path, monkeypatch))
+    run_synthetic_factory_flow(tmp_path, state)
 
 
 def read_synthetic_core_flow(tmp_path, state):
@@ -251,3 +252,37 @@ def read_synthetic_core_flow(tmp_path, state):
                 intake_path=args.output_root / "private-owner-intake.json",
                 intake_sha256=intake["private_intake_sha256"], intake_args=args,
                 route_core=route)
+
+
+def run_synthetic_factory_flow(tmp_path, state):
+    """Dispatch the native Factory using the exact Warehouse receipt Core read."""
+    from tools import atlas_018_research_tick as runner
+
+    config = tmp_path / "factory-config"
+    config.mkdir()
+    manifest = config / "jobs.json"
+    args = state["intake_args"]
+    core_path, core_pin, core = state["factory_core"]
+    job = dict(
+        export=str(args.escrow_root / "native-query.json"), export_sha256=core["source_sha256"],
+        registry_sha256=core["payload"]["manifest_integrity_sha256"],
+        custody_reference=args.custody_reference, rights_reference=args.rights_reference,
+        allowed_start_ms=core["start_ms"], allowed_end_ms=core["end_ms"],
+        holdout_start_ms=args.holdout_start_ms, valid_until_ms=args.valid_until_ms,
+    )
+    manifest_pin = _write(manifest, {"schema": "atlas.018.detached-jobs.v1", "jobs": [job]})
+    identity = sha256(runner.encode(job)).hexdigest()
+    plan = config / "core-plan.json"
+    plan_pin = _write(plan, {
+        "schema": "atlas.018.core-requests.v1", "manifest_sha256": manifest_pin,
+        "requests": {identity: {"path": str(core_path), "sha256": core_pin}},
+    })
+    output = tmp_path / "factory-backtests"
+    factory = runner.tick_from_core(manifest, manifest_pin, output, plan, plan_pin)
+    assert factory["status"] == "RESEARCH_JOB_COMPLETED"
+    assert factory["job_id"] == identity and factory["export_sha256"] == core["source_sha256"]
+    assert factory["orders"] == 0 and factory["secretary_status"] == "WAIT_RESEARCH_REVIEW"
+    assert runner.tick_from_core(manifest, manifest_pin, output, plan, plan_pin)["status"] == (
+        "WAIT_NO_NEW_ELIGIBLE_JOB")
+    assert runner.report(manifest, manifest_pin, output)["completed"] == 1
+    return dict(state, factory=factory, factory_output=output / identity)

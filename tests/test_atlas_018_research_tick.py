@@ -196,3 +196,14 @@ def test_manifest_preparation_from_pinned_intakes_never_runs_research(tmp_path):
     assert not (tmp_path / "output").exists()
     with pytest.raises(ValueError, match="018_MANIFEST_PIN"):
         runner.prepare_manifest([refs[0], (refs[1][0], "0" * 64)], target)
+
+
+def test_repeated_tick_refuses_manifest_rebinding(tmp_path, monkeypatch):
+    jobs = plan(tmp_path)
+    first = freeze(tmp_path, jobs[:1])
+    initial = runner.tick(*first, execute_detached=True)
+    assert initial["orders"] == 0
+    second = freeze(tmp_path, jobs[1:])
+    monkeypatch.setattr(runner.research, "execute", lambda _: pytest.fail("new manifest reached Factory"))
+    with pytest.raises(ValueError, match="018_OUTPUT_MANIFEST_DRIFT"):
+        runner.tick(*second, execute_detached=True)
