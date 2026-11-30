@@ -1,0 +1,25 @@
+name: Core 017 source export (generated)
+on:
+  pull_request:
+    paths:
+      - 'tools/atlas_017_core_source_export.py'
+      - 'tests/test_atlas_017_core_source_export.py'
+      - '.github/workflows/core-017-source-export.yml'
+  workflow_dispatch:
+
+jobs:
+  generated-source-export:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      PYTHONPATH: ${{ runner.os == 'Windows' && 'src;.' || 'src:.' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install pytest==9.0.2
+      - run: python -B -m pytest -q tests/test_atlas_017_core_source_export.py tests/test_atlas_017_owner_one_shot.py tests/test_atlas_017_research.py
