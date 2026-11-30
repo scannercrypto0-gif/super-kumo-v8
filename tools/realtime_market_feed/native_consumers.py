@@ -350,8 +350,7 @@ def run_authorized_native_chain(feed_database, research_database, *, output_root
         expected_strategy_definition_sha256=analysis_arguments["config"]["strategy_definition_sha256"],
         expected_config_sha256=authorization["config_sha256"])
     rows = _validate_census(receipt)
-    from tools.atlas_017_owner_one_shot import write_immutable
-    from tools.atlas_018_research_tick import exclusive
+    from tools.realtime_market_feed.close_io import exclusive, write_immutable
 
     slot = {"symbol": receipt["source"]["symbol"],
             "close_exclusive_ms": receipt["window"]["end_exclusive_ms"]}
