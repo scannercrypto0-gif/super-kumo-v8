@@ -5,9 +5,7 @@ import argparse
 import json
 from pathlib import Path
 
-from research_wp_r0.aql_warehouse_research_export_v1 import query_export
-from tools.atlas_017_owner_one_shot import write_immutable
-from tools.atlas_018_research_tick import read
+from tools.realtime_market_feed.close_io import read, write_immutable
 from tools.realtime_market_feed import forward_research as fr
 from tools.realtime_market_feed.atlas_integration import reconcile_daily_bar
 from tools.realtime_market_feed.native_consumers import (
@@ -18,7 +16,13 @@ from tools.realtime_market_feed.native_consumers import (
 def _pinned(path, pin):
     fr._need(type(pin) is str and len(pin) == 64 and set(pin) <= fr._HEX,
              "FORWARD_JOB_EXTERNAL_PIN_REQUIRED")
-    return read(path, pin)[0]
+    return read(path, pin)
+
+
+def query_export(*args, **kwargs):
+    from research_wp_r0.aql_warehouse_research_export_v1 import query_export as read_export
+
+    return read_export(*args, **kwargs)
 
 
 def dispatch_close(job_path, expected_job_sha256):
