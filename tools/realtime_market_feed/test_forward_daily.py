@@ -293,7 +293,7 @@ def register_synthetic_paper_flow(tmp_path, state):
     """Register the exact Factory result under a generated, local-only approval."""
     from time import time_ns
 
-    from tools.atlas_paper_registration import register
+    from tools.atlas_paper_registration import register, register_qualified
 
     approvals = tmp_path / "paper-approvals"
     approvals.mkdir()
@@ -314,6 +314,9 @@ def register_synthetic_paper_flow(tmp_path, state):
         trading_authority="NONE",
     )
     pin = _write(approval, body)
+    with pytest.raises(ValueError, match="REAL_PIT_OOS_BLOCKED"):
+        register_qualified(approval, pin, trust_pin="0" * 64, now_ms=now)
+    assert not list(output.iterdir())
     registered = register(approval, pin, now_ms=now)
     assert registered == register(approval, pin, now_ms=now)
     assert registered["factory_evidence_sha256"] == evidence_pin

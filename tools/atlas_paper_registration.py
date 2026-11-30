@@ -57,8 +57,107 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("approval", type=Path)
     parser.add_argument("approval_sha256")
+    parser.add_argument("--qualified-trust-sha256")
     args = parser.parse_args()
-    print(json.dumps(register(args.approval, args.approval_sha256), sort_keys=True))
+    if args.qualified_trust_sha256 is None:
+        result = register(args.approval, args.approval_sha256)
+    else:
+        result = register_qualified(args.approval, args.approval_sha256,
+                                    trust_pin=args.qualified_trust_sha256)
+    print(json.dumps(result, sort_keys=True))
+
+
+def register_qualified(authorization_path, authorization_pin, *, trust_pin, now_ms=None):
+    """Register a prospective Factory result only under independently verified approvals.
+
+    The witness bundle is a prerequisite. Separate Audit and owner signatures
+    decide qualification and local Paper registration for the exact result.
+    """
+    from tools.pit_oos_readiness.proof import (
+        ROLES, public_key_identity, verify_bundle, verify_signature,
+    )
+
+    now = time_ns() // 1_000_000 if now_ms is None else now_ms
+    auth_path = _safe_generated_path(authorization_path, generated=False)
+    authorization = read(auth_path, authorization_pin)
+    need(type(authorization) is dict and set(authorization) == {
+        "schema", "trust", "bundle", "bundle_sha256", "plan", "plan_sha256",
+        "factory_result", "factory_result_sha256", "audit", "owner",
+        "output_root", "protected_roots", "policy",
+    } and authorization["schema"] == "aql.pit-qualified-paper-request.v1",
+        "REAL_PIT_OOS_BLOCKED")
+    trust_file = _safe_generated_path(authorization["trust"], generated=False)
+    trust = read(trust_file, trust_pin)
+    need(type(trust) is dict and set(trust) == {*ROLES, "audit"}
+         and len({public_key_identity(key) for key in trust.values()}) == len(trust),
+         "QUALIFIED_INDEPENDENT_ROLES")
+    audit = verify_signature("audit", authorization["audit"], trust["audit"])
+    owner = verify_signature("owner", authorization["owner"], trust["owner"])
+    need(type(audit) is dict and audit.get("decision") == "ACCEPTED_REAL_PROSPECTIVE_PIT_OOS"
+         and audit.get("factory_result_sha256") == authorization["factory_result_sha256"]
+         and audit.get("plan_sha256") == authorization["plan_sha256"]
+         and audit.get("bundle_sha256") == authorization["bundle_sha256"]
+         and audit.get("holdout") == "SEALED_UNOPENED"
+         and all(sha(audit.get(key)) for key in (
+             "population_sha256", "timing_sha256", "custody_sha256", "independent_review_sha256")),
+         "REAL_PIT_OOS_BLOCKED")
+    policy = Policy(**authorization["policy"])
+    policy_pin = digest(policy.__dict__)
+    need(type(owner) is dict and owner.get("decision") == "APPROVED_LOCAL_PAPER_REGISTRATION"
+         and owner.get("trading_authority") == "NONE"
+         and owner.get("factory_result_sha256") == authorization["factory_result_sha256"]
+         and owner.get("audit_sha256") == sha256(_canonical(authorization["audit"])).hexdigest()
+         and owner.get("policy_sha256") == policy_pin
+         and owner.get("output_root") == authorization["output_root"]
+         and owner.get("protected_roots") == authorization["protected_roots"]
+         and type(owner.get("expires_ms")) is int and 0 <= now < owner["expires_ms"],
+         "QUALIFIED_PAPER_OWNER_SCOPE")
+
+    bundle_path = _safe_generated_path(authorization["bundle"], generated=False)
+    plan_path = _safe_generated_path(authorization["plan"], generated=False)
+    result_path = _safe_generated_path(authorization["factory_result"], generated=False)
+    output = _safe_generated_path(authorization["output_root"], generated=False)
+    protected = authorization["protected_roots"]
+    need(type(protected) is list and bool(protected) and all(type(root) is str for root in protected),
+         "REGISTRATION_ROOT_SCOPE")
+    restricted = [Path(root) for root in protected]
+    restricted.extend(item.parent for item in (auth_path, trust_file, bundle_path, plan_path, result_path))
+    need(output.is_dir() and all(not _is_under(output, root) and not _is_under(root, output)
+                                 for root in restricted), "REGISTRATION_ROOT_SCOPE")
+    bundle = read(bundle_path, authorization["bundle_sha256"])
+    need(plan_path.is_file() and plan_path.stat().st_size <= 65536 and plan_path.stat().st_nlink == 1,
+         "QUALIFIED_PLAN_FILE")
+    with plan_path.open("rb") as stream:
+        plan_raw = stream.read(65537)
+    need(len(plan_raw) <= 65536 and sha256(plan_raw).hexdigest() == authorization["plan_sha256"],
+         "QUALIFIED_PLAN_PIN")
+    role_trust = {role: trust[role] for role in ROLES}
+    proof = verify_bundle(bundle, role_trust, sha256(_canonical(role_trust)).hexdigest(), plan_raw)
+    need(proof["status"] == "SIGNED_PROOF_CONTRACT_VERIFIED_RELATIVE_TO_SUPPLIED_PINS"
+         and proof["bundle_sha256"] == authorization["bundle_sha256"]
+         and proof["plan_sha256"] == authorization["plan_sha256"], "REAL_PIT_OOS_BLOCKED")
+
+    factory = read(result_path, authorization["factory_result_sha256"])
+    need(type(factory) is dict and factory.get("schema") == "aql.factory.prospective-result.v1"
+         and factory.get("evidence_grade") == "REAL_PROSPECTIVE_PIT_OOS"
+         and factory.get("plan_sha256") == authorization["plan_sha256"]
+         and factory.get("population_sha256") == audit["population_sha256"]
+         and factory.get("holdout") == "SEALED_UNOPENED"
+         and factory.get("trading_authority") == "NONE"
+         and type(factory.get("orders")) is int and factory["orders"] == 0
+         and sha(factory.get("strategy_sha256")) and sha(factory.get("factory_package_sha256"))
+         and factory["strategy_sha256"] == audit.get("strategy_sha256") == owner.get("strategy_sha256"),
+         "REAL_PIT_OOS_BLOCKED")
+    receipt = dict(
+        schema="aql.local-paper-registration.v1", status="REGISTERED_QUALIFIED_PAPER",
+        evidence_grade="REAL_PROSPECTIVE_PIT_OOS", authorization_sha256=authorization_pin,
+        trust_sha256=trust_pin, plan_sha256=authorization["plan_sha256"],
+        factory_evidence_sha256=authorization["factory_result_sha256"],
+        strategy_sha256=factory["strategy_sha256"], factory_package_sha256=factory["factory_package_sha256"],
+        policy=policy_pin, expires_ms=owner["expires_ms"], orders=0, trading_authority="NONE",
+    )
+    write_immutable(output / f"{authorization_pin}.json", _canonical(receipt))
+    return receipt
 
 
 if __name__ == "__main__":

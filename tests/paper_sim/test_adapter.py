@@ -89,3 +89,15 @@ def test_paper_registration_refuses_real_scope_before_opening_factory(tmp_path):
     with pytest.raises(ValueError, match="REAL_PIT_OOS_BLOCKED"):
         register(path, sha256(raw).hexdigest(), now_ms=1)
     assert list(tmp_path.iterdir()) == [path]
+
+
+def test_qualified_paper_refuses_synthetic_approval_before_trust_or_output(tmp_path):
+    from hashlib import sha256
+    from tools.atlas_paper_registration import register_qualified
+
+    approval = tmp_path / "generated-approval.json"
+    raw = b'{"schema":"aql.local-paper-approval.v1","scope":"SYNTHETIC_TESTED"}'
+    approval.write_bytes(raw)
+    with pytest.raises(ValueError, match="REAL_PIT_OOS_BLOCKED"):
+        register_qualified(approval, sha256(raw).hexdigest(), trust_pin="0" * 64, now_ms=1)
+    assert list(tmp_path.iterdir()) == [approval]
