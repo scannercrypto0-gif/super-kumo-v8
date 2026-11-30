@@ -112,3 +112,61 @@ def _check_reconciliation(detached_inputs, changed, result, *, start=START):
     assert not (tmp_path / "forward-daily-reconciliation.json").exists()
     assert dispatch.read_bytes() == original
     assert archive.read_bytes() == raw and checksum.read_bytes() == check
+
+
+def run_synthetic_atlas_flow(tmp_path, monkeypatch):
+    """Drive the offline integration flow using real stage inputs and receipts."""
+    from pathlib import Path
+
+    from research_wp_r0.attempt_ledger import AttemptLedger
+    from tools.realtime_market_feed.test_forward_research import STRATEGY_SHA256, run_generated_close
+
+    state = run_generated_close(tmp_path, monkeypatch)
+    start = state["start_ms"]
+    close = state["close"]
+    dispatch = Path(close["dispatch_file"])
+    archive_root = tmp_path / "publisher"
+    archive_root.mkdir()
+    archive = archive_root / "BTCUSDT-1m-2024-01-02.zip"
+    sidecar = archive.with_suffix(".zip.CHECKSUM")
+    key = KEY.replace("2026-12-01", "2024-01-02")
+    raw, checksum = fixture(start=start, key=key)
+    archive.write_bytes(raw)
+    sidecar.write_bytes(checksum)
+    grant = archive_root / "daily-authority.json"
+    authority = dict(
+        schema="aql.forward.detached-daily-authority.v1", dispatch_sha256=close["dispatch_sha256"],
+        partition=state["partition"], holdout_start_ms=state["holdout_start_ms"],
+        archive_sha256=sha256(raw).hexdigest(), checksum_sha256=sha256(checksum).hexdigest(),
+        observed_ms=start + DAY, rights_reference="GENERATED", custody_reference="GENERATED",
+        trading_authority="NONE",
+    )
+    daily_output = tmp_path / "daily-match"
+    daily_output.mkdir()
+    ledger = AttemptLedger(tmp_path / "flow-attempts.sqlite")
+    grant_pin = _write(grant, authority)
+    args = (dispatch, close["dispatch_sha256"], grant)
+    try:
+        reconcile_forward_daily(*args, "0" * 64, archive, sidecar, output_root=daily_output)
+    except ValueError as error:
+        assert str(error) == "FORWARD_FILE_PIN"
+        ledger.record_attempt(dict(
+            state="INVALID", family_id="synthetic-flow", candidate_id="daily-pin",
+            input_digest="0" * 64, strategy_digest=STRATEGY_SHA256, error_type=str(error),
+        ))
+    else:
+        raise AssertionError("A Daily authority with a wrong pin was accepted")
+    report = reconcile_forward_daily(*args, grant_pin, archive, sidecar, output_root=daily_output)
+    assert report["forward_dispatch_sha256"] == close["dispatch_sha256"]
+    assert report["daily_archive_sha256"] == authority["archive_sha256"]
+    assert report["match"]["status"] == "MATCH_IDEMPOTENT"
+    assert report["orders"] == 0 and report["trading_authority"] == "NONE"
+    events, checkpoint = ledger.snapshot()
+    assert [item["candidate_id"] for item in events] == ["daily-pin"]
+    assert events[0]["state"] == "INVALID"
+    return dict(state, daily=report, daily_path=daily_output / "forward-daily-reconciliation.json",
+                archive=archive, daily_authority=authority, ledger=ledger, checkpoint=checkpoint)
+
+
+def test_synthetic_atlas_flow(tmp_path, monkeypatch):
+    run_synthetic_atlas_flow(tmp_path, monkeypatch)
