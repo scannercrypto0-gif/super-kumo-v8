@@ -355,3 +355,35 @@ def test_failed_final_commit_cannot_refresh_progress(tmp_path,monkeypatch):
         assert service._last_final_bar==before
         assert store.db.execute('SELECT count(*) FROM final_bar').fetchone()[0]==0
     finally:store.db.close()
+
+
+@pytest.mark.parametrize("first_clock", [60005, 59999])
+def test_commit_witness_is_post_commit_and_never_backfilled(tmp_path, monkeypatch, first_clock):
+    path = tmp_path / "market.sqlite"
+    store = Store(path)
+    try:
+        run_id = store.begin_run(["btcusdt"], 60)
+        raw = json.dumps({"e": "kline", "s": "BTCUSDT", "k": {
+            "i": "1m", "t": 0, "T": 59999, "o": "1", "h": "2",
+            "l": "1", "c": "2", "v": "3", "n": 1, "x": True,
+        }})
+
+        def observe_committed_bar():
+            with sqlite3.connect(path) as reader:
+                assert reader.execute("SELECT COUNT(*) FROM final_bar_lineage").fetchone() == (1,)
+            return first_clock
+
+        monkeypatch.setattr("tools.realtime_market_feed.service.utc_ms", observe_committed_bar)
+        assert store.ingest(raw, 60001) == "final_bar"
+        monkeypatch.setattr("tools.realtime_market_feed.service.utc_ms", lambda: 60010)
+        assert store.ingest(raw, 60002) == "final_bar_no_progress"
+        rows = store.db.execute("""
+            SELECT w.run_id,w.commit_return_observed_at_ms,l.receipt_sha256
+            FROM final_bar_commit_witness AS w JOIN final_bar_lineage AS l
+            ON (w.symbol,w.interval,w.open_ms)=(l.symbol,l.interval,l.open_ms)
+            AND w.lineage_sha256=l.receipt_sha256
+        """).fetchall()
+        pin = store.db.execute("SELECT receipt_sha256 FROM final_bar_lineage").fetchone()[0]
+        assert rows == ([(run_id, first_clock, pin)] if first_clock >= 60001 else [])
+    finally:
+        store.db.close()
