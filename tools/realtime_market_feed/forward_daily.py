@@ -28,7 +28,13 @@ def _read_detached(path, expected, limit):
 
 
 def reconcile_forward_daily(dispatch_path, dispatch_pin, authority_path, authority_pin,
-                            archive, checksum):
+                            archive, checksum, *, output_root):
+    output_root = _safe_generated_path(output_root, generated=False).resolve()
+    fr._need(output_root.is_dir() and all(
+        not fr._is_under(output_root, Path(source).resolve().parent)
+        and not fr._is_under(Path(source).resolve(), output_root)
+        for source in (dispatch_path, authority_path, archive, checksum)
+    ), "FORWARD_DAILY_OUTPUT_SCOPE")
     authority = _pinned(authority_path, authority_pin)
     fr._need(type(authority) is dict and set(authority) == {
         "schema", "dispatch_sha256", "partition", "holdout_start_ms", "archive_sha256",
@@ -66,6 +72,7 @@ def reconcile_forward_daily(dispatch_path, dispatch_pin, authority_path, authori
              and type(available) is int and observed >= available, "FORWARD_DAILY_PERIOD_SCOPE")
     date = datetime.fromtimestamp(day / 1000, timezone.utc).strftime("%Y-%m-%d")
     key = f"data/spot/daily/klines/BTCUSDT/1m/BTCUSDT-1m-{date}.zip"
+    fr._need(Path(archive).exists() and Path(checksum).exists(), "FORWARD_DAILY_PUBLICATION_PENDING")
     raw = _read_detached(archive, authority["archive_sha256"], MAX_ZIP)
     sidecar = _read_detached(checksum, authority["checksum_sha256"], 4096)
     minutes, metadata = parse_archive(raw, sidecar, key, observed)
@@ -80,8 +87,7 @@ def reconcile_forward_daily(dispatch_path, dispatch_pin, authority_path, authori
                   daily_checksum_sha256=authority["checksum_sha256"],
                   daily_member_sha256=metadata["member_sha256"],
                   match=reconcile_daily_bar(row, archived), orders=0, trading_authority="NONE")
-    output = _safe_generated_path(Path(dispatch_path).with_name("forward-daily-reconciliation.json"),
-                                  generated=False)
+    output = output_root / "forward-daily-reconciliation.json"
     write_immutable(output, fr._canonical(report))
     return report
 
@@ -94,9 +100,10 @@ def main():
     parser.add_argument("authority_sha256")
     parser.add_argument("archive", type=Path)
     parser.add_argument("checksum", type=Path)
+    parser.add_argument("--output-root", type=Path, required=True)
     args = parser.parse_args()
     result = reconcile_forward_daily(args.dispatch, args.dispatch_sha256, args.authority,
-                                     args.authority_sha256, args.archive, args.checksum)
+                                     args.authority_sha256, args.archive, args.checksum, output_root=args.output_root)
     print(json.dumps({"status": result["match"]["status"], "orders": 0,
                       "reconciliation_sha256": fr._sha(result)}, sort_keys=True))
 
