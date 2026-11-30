@@ -534,3 +534,54 @@ print(json.dumps(close_pilot.run_close_tick(sys.argv[1],sys.argv[2]),sort_keys=T
         db.execute("DELETE FROM final_bar_commit_witness WHERE open_ms=?", (start,))
     with pytest.raises(ValueError, match="CLOSE_SNAPSHOT_WAIT_MISSING_OR_LATE_MINUTE"):
         publish_close_snapshot(source, detached / "incomplete.sqlite", cutoff_ms=end + 3000, **kwargs)
+
+
+def run_generated_daily_tick(tmp_path, state, archive, *, observed_ms):
+    """Observe the same forward partition's retained day without altering its close."""
+    from tools.realtime_market_feed.continuous_daily import tick
+
+    policy_root = tmp_path / "daily-tick-policy"
+    policy_root.mkdir()
+    output = tmp_path / "daily-tick-reports"
+    output.mkdir()
+    sidecar = archive.with_suffix(".zip.CHECKSUM")
+    dispatch = Path(state["close"]["dispatch_file"])
+    before = dispatch.read_bytes()
+    authority = {
+        "schema": "aql.continuous-retained-daily.v1", "source_day_ms": state["start_ms"],
+        "holdout_start_ms": state["holdout_start_ms"], "forward_partition": state["partition"],
+        "valid_until_ms": observed_ms + 60000, "archive": str(archive),
+        "zip_sha256": hashlib.sha256(archive.read_bytes()).hexdigest(),
+        "checksum_sha256": hashlib.sha256(sidecar.read_bytes()).hexdigest(),
+        "warehouse_root": None, "report_root": str(output),
+        "protected_roots": [str(dispatch.parent), state["policy"]["staging_root"]],
+        "rights_reference": "GENERATED", "custody_reference": "GENERATED",
+        "trading_authority": "NONE",
+    }
+    policy = policy_root / "daily-tick.json"
+    raw = json.dumps(authority).encode()
+    policy.write_bytes(raw)
+    pin = hashlib.sha256(raw).hexdigest()
+    assert tick(policy, pin, now_ms=observed_ms - 1)["status"] == "WAIT_DAILY_PUBLICATION"
+    result = tick(policy, pin, now_ms=observed_ms)
+    assert result == tick(policy, pin, now_ms=observed_ms)
+    assert result["dataset_id"] == state["partition"]["dataset_id"]
+    assert result["status"] == "FORWARD_DAILY_RETAINED_VERIFIED"
+    assert result["warehouse_status"] == "UNCHANGED"
+    assert dispatch.read_bytes() == before
+    return result
+
+
+def test_synthetic_close_and_daily_tick_share_partition(tmp_path, monkeypatch):
+    from tests.test_warehouse import fixture
+
+    state = run_generated_close(tmp_path, monkeypatch)
+    directory = tmp_path / "publisher"
+    directory.mkdir()
+    archive = directory / "BTCUSDT-1m-2024-01-02.zip"
+    raw, checksum = fixture(
+        start=state["start_ms"], key="data/spot/daily/klines/BTCUSDT/1m/" + archive.name)
+    archive.write_bytes(raw)
+    archive.with_suffix(".zip.CHECKSUM").write_bytes(checksum)
+    result = run_generated_daily_tick(tmp_path, state, archive, observed_ms=state["start_ms"] + 86400000)
+    assert result["archive_sha256"] == hashlib.sha256(raw).hexdigest()
