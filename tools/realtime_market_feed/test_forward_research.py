@@ -236,3 +236,30 @@ def test_missing_slot_open_gap_and_tampered_receipt_fail_closed(tmp_path):
                    "WHERE symbol='BTCUSDT' AND open_ms=?", (start3,))
     tampered = _call(tmp_path, source3, start3, end3)
     assert not tampered["ok"] and "LINEAGE" in tampered["error"]
+
+
+def test_scheduled_slot_replays_once_and_refuses_a_new_cutoff(tmp_path, monkeypatch):
+    from tools.realtime_market_feed import native_consumers
+
+    calls = []
+
+    def fake_consumer(feed, scratch, *, output_root, **kwargs):
+        calls.append(output_root)
+        return {"native_consumers": {"orders": 0, "trading_authority": "NONE"}}
+
+    monkeypatch.setattr(native_consumers, "run_generated_native_chain", fake_consumer)
+    args = dict(allow_synthetic_fixture=True, symbol="BTCUSDT", start_ms=0,
+                bar_count=8, decision_cutoff_ms=7200001,
+                clock_evidence={"observed_at_ms": 7200001},
+                expected_config_sha256="a" * 64,
+                expected_ws_producer_code_sha256="b" * 64,
+                expected_rest_producer_code_sha256=None)
+    feed, scratch, output = [tmp_path / name for name in ("feed", "scratch", "out")]
+    first = native_consumers.run_generated_slot_once(feed, scratch, output_root=output, **args)
+    assert first == native_consumers.run_generated_slot_once(
+        feed, scratch, output_root=output, **args)
+    assert len(calls) == 1
+    args["decision_cutoff_ms"] += 1
+    with pytest.raises(ValueError, match="017_OUTPUT_CONFLICT"):
+        native_consumers.run_generated_slot_once(feed, scratch, output_root=output, **args)
+    assert len(calls) == 1
