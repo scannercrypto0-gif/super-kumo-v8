@@ -333,6 +333,30 @@ def run_authorized_native_chain(feed_database, research_database, *, output_root
         expected_strategy_definition_sha256=analysis_arguments["config"]["strategy_definition_sha256"],
         expected_config_sha256=authorization["config_sha256"])
     rows = _validate_census(receipt)
-    result = _persist_forward_result(receipt, rows, source, root,
-        analysis_arguments["baseline_root"], analysis_arguments["dependency_root"], generated=False)
-    return {**value, "native_consumers": result, "authorization_sha256": expected_authorization_sha256}
+    from tools.atlas_017_owner_one_shot import write_immutable
+    from tools.atlas_018_research_tick import exclusive
+
+    slot = {"symbol": receipt["source"]["symbol"],
+            "close_exclusive_ms": receipt["window"]["end_exclusive_ms"]}
+    slot_root = _safe_generated_path(root / fr._sha(slot), generated=False)
+    slot_root.mkdir(parents=True, exist_ok=True)
+    intent = {"slot": slot, "receipt_sha256": receipt["receipt_sha256"],
+              "authorization_sha256": expected_authorization_sha256}
+    with exclusive(slot_root):
+        write_immutable(slot_root / "intent.json", fr._canonical(intent))
+        result_file = _safe_generated_path(slot_root / "result.json", generated=False)
+        if result_file.exists():
+            record = json.loads(result_file.read_bytes())
+            fr._need(record["intent_sha256"] == fr._sha(intent)
+                     and record["result_sha256"] == fr._sha(record["result"]),
+                     "NATIVE_SLOT_REPLAY_DRIFT")
+            return record["result"]
+        native = _persist_forward_result(receipt, rows, source, slot_root / "native",
+            analysis_arguments["baseline_root"], analysis_arguments["dependency_root"], generated=False)
+        result = {**value, "native_consumers": native,
+                  "authorization_sha256": expected_authorization_sha256}
+        write_immutable(result_file, fr._canonical({
+            "intent_sha256": fr._sha(intent), "result_sha256": fr._sha(result),
+            "result": result,
+        }))
+        return result
