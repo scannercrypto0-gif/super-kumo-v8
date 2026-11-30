@@ -384,7 +384,7 @@ def test_detached_snapshot_requires_all_minutes_by_cutoff_and_replays(tmp_path, 
 
     root = tmp_path / "upstream"
     source = root / "feed.sqlite"
-    start = 1704078000000
+    start = 1704153600000
     minute = 60000
     end = start + 120 * minute
     store = FeedStore(source)
@@ -397,7 +397,7 @@ def test_detached_snapshot_requires_all_minutes_by_cutoff_and_replays(tmp_path, 
             monkeypatch.setattr(service, "utc_ms", lambda value=witness: value)
             payload = {"e": "kline", "s": "BTCUSDT", "k": {
                 "i": "1m", "t": opened, "T": arrival - 1, "x": True,
-                "o": "100", "h": "101", "l": "99", "c": "100", "v": "3", "n": 1}}
+                "o": "1", "h": "2", "l": "1", "c": "1", "v": "3", "n": 1}}
             assert store.ingest(json.dumps(payload), arrival) == "final_bar"
     finally:
         store.db.close()
@@ -417,7 +417,7 @@ def test_detached_snapshot_requires_all_minutes_by_cutoff_and_replays(tmp_path, 
     from aql.warehouse.engine import HistoricalWarehouse
     from tests.test_warehouse import fixture, KEY
     warehouse = HistoricalWarehouse(tmp_path / "warehouse-context", reserve=0, test_root=True)
-    raw, checksum = fixture(count=180)
+    raw, checksum = fixture(count=1440)
     with warehouse.writer():
         warehouse.import_archive(raw, checksum, KEY, observed_ms=start)
     native = warehouse.query("15m", start - 7 * 900000, start,
@@ -445,7 +445,7 @@ def test_detached_snapshot_requires_all_minutes_by_cutoff_and_replays(tmp_path, 
         "job": {"research_database": str(tmp_path / "scratch.sqlite"), "output_root": str(outputs),
                 "context_file": str(context), "context_sha256": context_pin,
                 "context_registry_sha256": native["registry"]["snapshot_sha256"],
-                "context_end_ms": start, "holdout_start_ms": start},
+                "context_end_ms": start, "holdout_start_ms": start + 86400000},
     })
     drive = """
 import json,sys
@@ -465,6 +465,23 @@ print(json.dumps(close_pilot.run_close_tick(sys.argv[1],sys.argv[2]),sort_keys=T
     assert first["secretary_status"] == "WAIT_AUTHENTICATED_PARENTS_AND_RESEARCH_REVIEW"
     assert first["orders"] == 0 and first["trading_authority"] == "NONE"
     assert len(list(outputs.glob("*/native/factory.sqlite"))) == 1
+    from tools.realtime_market_feed.close_dispatch import reconcile_close
+    daily_key = KEY.replace("2024-01-01", "2024-01-02")
+    raw, checksum = fixture(start=start, key=daily_key, count=1440)
+    next_day = start + 86400000
+    with warehouse.writer():
+        warehouse.import_archive(raw, checksum, daily_key, observed_ms=next_day)
+    archived = warehouse.query("15m", end - 900000, end,
+                               cutoff_ms=next_day, include_registry=True)
+    daily_path = tmp_path / "daily.json"
+    daily_pin = sealed(daily_path, archived)
+    dispatch_file = Path(first["dispatch_file"])
+    original_dispatch = dispatch_file.read_bytes()
+    report = reconcile_close(dispatch_file, first["dispatch_sha256"], daily_path,
+                             daily_pin, dispatch_file.with_name("daily-reconciliation.json"),
+                             holdout_start_ms=next_day)
+    assert report["match"]["status"] == "MATCH_IDEMPOTENT"
+    assert dispatch_file.read_bytes() == original_dispatch
     with sqlite3.connect(source) as db:
         db.execute("DELETE FROM final_bar_commit_witness WHERE open_ms=?", (start,))
     with pytest.raises(ValueError, match="CLOSE_SNAPSHOT_WAIT_MISSING_OR_LATE_MINUTE"):
