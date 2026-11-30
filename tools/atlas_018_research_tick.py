@@ -162,7 +162,7 @@ def report(manifest, expected, root):
                 orders=0, trading_authority="NONE")
 
 
-def tick(manifest, expected, root, *, execute_detached=False):
+def tick(manifest, expected, root, *, execute_detached=False, _admit=None):
     jobs = load_jobs(manifest, expected)
     if not execute_detached:
         return dict(status="INSPECT_ONLY", configured=len(jobs), orders=0)
@@ -179,13 +179,17 @@ def tick(manifest, expected, root, *, execute_detached=False):
         if not binding.exists():
             research.need(not any(p.name != "research.lock" for p in root.iterdir()),
                           "018_DEDICATED_OUTPUT_REQUIRED")
-        research.write_immutable(binding, encode({"manifest_sha256": expected}))
+            research.write_immutable(binding, encode({"manifest_sha256": expected}))
+        stored_binding, _ = read(binding)
+        research.need(stored_binding == {"manifest_sha256": expected}, "018_OUTPUT_MANIFEST_DRIFT")
         for job in jobs:
             job_id = sha256(encode(job)).hexdigest()
             child = research.safe(root / job_id, required=False)
             completed = root / (job_id + ".json")
             if verified_result(root, job, job_id) is not None:
                 continue
+            if _admit is not None:
+                _admit(job, job_id)
             # 017 owns source admission and native result replay. A crash before
             # this wrapper's receipt leaves the exact same 017 output root.
             result = research.execute(argparse.Namespace(**job, detached_root=None,
@@ -194,6 +198,45 @@ def tick(manifest, expected, root, *, execute_detached=False):
             research.write_immutable(completed, encode(published))
             return dict(status="RESEARCH_JOB_COMPLETED", **published)
     return dict(status="WAIT_NO_NEW_ELIGIBLE_JOB", configured=len(jobs), orders=0, trading_authority="NONE")
+
+
+def tick_from_core(manifest, expected, root, core_plan, core_plan_sha256):
+    """Run at most one job after independently pinned Core admission."""
+    from tools.atlas_core_intake import read_core_input
+
+    research.need(research.check_pin(core_plan_sha256), "018_CORE_PLAN_PIN")
+    plan, _ = read(core_plan, core_plan_sha256)
+    jobs = load_jobs(manifest, expected)
+    job_ids = [sha256(encode(job)).hexdigest() for job in jobs]
+    research.need(type(plan) is dict and set(plan) == {"schema", "manifest_sha256", "requests"}
+                  and plan["schema"] == "atlas.018.core-requests.v1"
+                  and plan["manifest_sha256"] == expected and type(plan["requests"]) is dict
+                  and set(plan["requests"]) == set(job_ids), "018_CORE_PLAN_BINDING")
+    root = research.safe(os.path.abspath(root), required=False)
+    protected = [research.safe(core_plan).parent]
+    requests = {}
+    for identity in job_ids:
+        item = plan["requests"][identity]
+        research.need(type(item) is dict and set(item) == {"path", "sha256"}
+                      and research.check_pin(item["sha256"]), "018_CORE_REQUEST_PIN")
+        path = research.safe(item["path"])
+        protected.append(path.parent)
+        requests[identity] = (path, item["sha256"])
+    research.need(all(not root.is_relative_to(source) and not source.is_relative_to(root)
+                      for source in protected), "018_CORE_REQUEST_OUTPUT_OVERLAP")
+
+    def admit(job, identity):
+        path, pin = requests[identity]
+        result = read_core_input(path, pin)
+        research.need(result["status"] == "READY" and result["consumer"] == "FACTORY"
+                      and result["lane"] == "WAREHOUSE"
+                      and result["source_sha256"] == job["export_sha256"]
+                      and result["payload"]["manifest_integrity_sha256"] == job["registry_sha256"]
+                      and result["start_ms"] == job["allowed_start_ms"]
+                      and result["end_ms"] == job["allowed_end_ms"],
+                      "018_CORE_CUSTODY_JOB_MISMATCH")
+
+    return tick(manifest, expected, root, execute_detached=True, _admit=admit)
 
 
 def main():
@@ -205,7 +248,12 @@ def main():
     mode.add_argument("--execute-detached", action="store_true")
     mode.add_argument("--report-only", action="store_true")
     mode.add_argument("--prepare-intake", action="append", nargs=2, metavar=("FILE", "SHA256"))
+    parser.add_argument("--core-plan", type=Path)
+    parser.add_argument("--core-plan-sha256")
     args = parser.parse_args()
+    if (args.core_plan is None) != (args.core_plan_sha256 is None) or (
+            args.core_plan is not None and not args.execute_detached):
+        parser.error("--core-plan and --core-plan-sha256 require --execute-detached")
     if args.prepare_intake:
         if args.manifest_sha256 is not None or args.output is not None:
             parser.error("--prepare-intake writes only the specified --manifest")
@@ -216,6 +264,9 @@ def main():
             result = prepare_manifest(args.prepare_intake, args.manifest)
         elif args.report_only:
             result = report(args.manifest, args.manifest_sha256, args.output)
+        elif args.core_plan:
+            result = tick_from_core(args.manifest, args.manifest_sha256, args.output,
+                                    args.core_plan, args.core_plan_sha256)
         else:
             result = tick(args.manifest, args.manifest_sha256, args.output,
                           execute_detached=args.execute_detached)
