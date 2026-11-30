@@ -31,7 +31,7 @@ try {
         Start-Sleep -Milliseconds ([int][Math]::Min(2000, $remaining))
         $remaining = $attemptAt - [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
     }
-    py -3.12 -B -m tools.realtime_market_feed.close_pilot $policyPath $PolicySha256
+    py -3.12 -B -m tools.realtime_market_feed.close_pilot $policyPath $PolicySha256 --fixed-close
     if ($LASTEXITCODE -ne 0) { throw 'FORWARD_PILOT_BLOCKED' }
 } finally {
     Pop-Location

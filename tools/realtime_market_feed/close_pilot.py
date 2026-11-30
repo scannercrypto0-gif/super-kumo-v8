@@ -20,7 +20,7 @@ def _write_json(path, value):
     return sha256(raw).hexdigest()
 
 
-def run_close_tick(policy_path, expected_policy_sha256):
+def run_close_tick(policy_path, expected_policy_sha256, *, fixed_close=False):
     policy = _pinned(policy_path, expected_policy_sha256)
     fields = {
         "schema", "source_database", "staging_root", "analysis", "job",
@@ -63,7 +63,9 @@ def run_close_tick(policy_path, expected_policy_sha256):
     uncertainty = (monotonic_ns() - first_clock + 999999) // 1000000
     fr._need(type(policy["valid_until_ms"]) is int and cutoff < policy["valid_until_ms"]
              and uncertainty <= 2000, "CLOSE_PILOT_CLOCK_OR_EXPIRY")
-    if partition is not None:
+    if fixed_close:
+        fr._need(cutoff < close + fr.STEP_MS, "FIRST_CLOSE_TARGET_MISSED")
+    if partition is not None and not fixed_close:
         latest = cutoff // fr.STEP_MS * fr.STEP_MS
         if latest >= close:
             close = latest
@@ -192,13 +194,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("policy", type=Path)
     parser.add_argument("policy_sha256")
-    parser.add_argument("--continuous", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--continuous", action="store_true")
+    mode.add_argument("--fixed-close", action="store_true")
     args = parser.parse_args()
     try:
         if args.continuous:
             run_continuous(args.policy, args.policy_sha256)
             return
-        result = run_close_tick(args.policy, args.policy_sha256)
+        result = run_close_tick(args.policy, args.policy_sha256, fixed_close=args.fixed_close)
     except (ValueError, OSError) as exc:
         parser.exit(2, str(exc) + "\n")
     print(json.dumps(result, sort_keys=True))

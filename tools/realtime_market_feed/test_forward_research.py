@@ -482,6 +482,17 @@ print(json.dumps(close_pilot.run_close_tick(sys.argv[1],sys.argv[2]),sort_keys=T
     with closing(sqlite3.connect(stores[0].parent / "secretary" / "warehouse.sqlite")) as db:
         assert db.execute("SELECT count(*) FROM forward_research_wait_v1").fetchone() == (1,)
     if rolling:
+        from tools.realtime_market_feed.first_close_readback import verify_first_close
+        verified = verify_first_close(first, policy, policy_pin)
+        assert verified["status"] == "FORWARD_FIRST_CLOSE_VERIFIED"
+        assert verified["orders"] == 0
+        with pytest.raises(ValueError, match="FIRST_CLOSE_SECRETARY_BINDING"):
+            verify_first_close({**first, "secretary_sha256": "0" * 64}, policy, policy_pin)
+        late = drive.replace('sys.argv[2])', 'sys.argv[2],fixed_close=True)')
+        failure = subprocess.run([sys.executable, "-B", "-c", late, str(policy), policy_pin,
+                                  str(end+900000+3000)], cwd=ROOT, text=True,
+                                 capture_output=True, timeout=90)
+        assert failure.returncode != 0 and "FIRST_CLOSE_TARGET_MISSED" in failure.stderr
         second = tick(end+900000+3000)
         assert second == tick(end+900000+3000)
         assert second["secretary_sha256"] != first["secretary_sha256"]

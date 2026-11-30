@@ -1,6 +1,6 @@
 {
   "schema": "aql.forward.first-close-policy-proposal.v1",
-  "status": "DRAFT_PENDING_OWNER_NO_EXECUTION_AUTHORITY",
+  "status": "DRAFT_FOR_FIRST_CLOSE_HANDOFF_NOT_RUNNABLE",
   "source": "BINANCE_SPOT_PUBLIC_WEBSOCKET",
   "producer": "ATLAS native finalized bar and commit witness",
   "symbol": "BTCUSDT",
@@ -32,8 +32,19 @@
   "orders": 0,
   "trading_authority": "NONE",
   "scope_conditions": [
-    "Published source rights and custody evidence are required",
-    "No merge, host activation, or original source access is authorized by this draft",
-    "Use the next independently approved start if the proposed start has elapsed; never backdate"
-  ]
+    "Bind deployed collector, independently pinned input paths, source rights and isolated custody before authoring a runnable policy.",
+    "This draft is a human-readable decision record; it is not a close-pilot policy and cannot start a task.",
+    "Do not revise or access the historical Holdout. If the proposed close has elapsed issue a new prospectively approved UTC start; never backdate.",
+    "Authorize only the fixed first close, after completing protected release gates and receiving separate permission for Windows execution."
+  ],
+  "owner_source_decision": {
+    "received_via": "Aziz coordinator WhatsApp 10:28; reported in this task",
+    "scope": "Binance Spot public market-data WebSocket only, BTCUSDT 15m automated research, separate forward partition, Secretary WAIT, zero orders",
+    "allows_account_access": false,
+    "allows_merge": false,
+    "allows_host_execution": false
+  },
+  "dataset_id": "ATLAS-FORWARD-BTCUSDT-20261201",
+  "source_window_start_ms": 1796083200000,
+  "historical_archive_context": false
 }

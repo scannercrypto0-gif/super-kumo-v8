@@ -5,6 +5,7 @@ on:
     paths:
       - "tools/realtime_market_feed/**"
       - "tools/RUN-FORWARD-FIRST-CLOSE.ps1"
+      - "tools/RUN-FORWARD-FIRST-CLOSE-VERIFIED.ps1"
       - ".github/workflows/realtime-market-feed.yml"
       - "docs/research/realtime-daily-warehouse-integration.md"
   push:
@@ -12,6 +13,7 @@ on:
     paths:
       - "tools/realtime_market_feed/**"
       - "tools/RUN-FORWARD-FIRST-CLOSE.ps1"
+      - "tools/RUN-FORWARD-FIRST-CLOSE-VERIFIED.ps1"
       - ".github/workflows/realtime-market-feed.yml"
       - "docs/research/realtime-daily-warehouse-integration.md"
 
@@ -61,11 +63,13 @@ jobs:
         if: runner.os == 'Windows'
         shell: powershell
         run: |
-          $tokens = $null
-          $errors = $null
-          [void][System.Management.Automation.Language.Parser]::ParseFile(
-            (Join-Path $PWD 'tools\RUN-FORWARD-FIRST-CLOSE.ps1'), [ref]$tokens, [ref]$errors)
-          if ($errors.Count) { $errors | Out-String | Write-Error; exit 1 }
+          foreach ($name in @('RUN-FORWARD-FIRST-CLOSE.ps1', 'RUN-FORWARD-FIRST-CLOSE-VERIFIED.ps1')) {
+            $tokens = $null
+            $errors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile(
+              (Join-Path (Join-Path $PWD 'tools') $name), [ref]$tokens, [ref]$errors)
+            if ($errors.Count) { $errors | Out-String | Write-Error; exit 1 }
+          }
       - name: Build machine-readable isolated evidence
         run: python -B -m tools.realtime_market_feed.integration_acceptance --output integration-evidence.json
       - uses: actions/upload-artifact@v4
