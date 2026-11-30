@@ -121,7 +121,7 @@ def run_synthetic_atlas_flow(tmp_path, monkeypatch):
     from research_wp_r0.attempt_ledger import AttemptLedger
     from tools.realtime_market_feed.test_forward_research import STRATEGY_SHA256, run_generated_close
 
-    state = run_generated_close(tmp_path, monkeypatch)
+    state = run_generated_close(tmp_path, monkeypatch, continuous=True)
     start = state["start_ms"]
     close = state["close"]
     dispatch = Path(close["dispatch_file"])
