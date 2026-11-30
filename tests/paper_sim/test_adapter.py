@@ -69,3 +69,23 @@ def test_negative_source_and_identity_guards(change):
     elif change=="authority":d["trading_authority"]="PAPER"
     reseal(d)
     with pytest.raises(ValueError):read(d)
+
+
+def test_paper_registration_refuses_real_scope_before_opening_factory(tmp_path):
+    from hashlib import sha256
+    import json
+
+    from tools.atlas_paper_registration import register
+
+    path = tmp_path / "approval.json"
+    raw = json.dumps(dict(
+        schema="aql.local-paper-approval.v1", scope="PROSPECTIVE", decision="APPROVED",
+        owner_reference="test", expires_ms=1000, output_root=str(tmp_path / "missing"),
+        factory_evidence=str(tmp_path / "missing-factory.json"), factory_evidence_sha256="a" * 64,
+        strategy_sha256="b" * 64, factory_package_sha256="c" * 64, policy={},
+        trading_authority="NONE",
+    )).encode()
+    path.write_bytes(raw)
+    with pytest.raises(ValueError, match="REAL_PIT_OOS_BLOCKED"):
+        register(path, sha256(raw).hexdigest(), now_ms=1)
+    assert list(tmp_path.iterdir()) == [path]
