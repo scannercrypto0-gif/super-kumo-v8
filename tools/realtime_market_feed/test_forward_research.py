@@ -326,7 +326,7 @@ def test_close_dispatch_binds_context_and_keeps_daily_output_separate(tmp_path, 
                 "latest_projected_bar": bar,
                 "native_consumers": {"orders": 0, "trading_authority": "NONE",
                                      "factory_package_sha256": "2" * 64,
-                                     "secretary": {"sha256": "3" * 64}}}
+                                     "secretary": {"sha256": "3" * 64, "state": "WAIT_AUTHENTICATED_PARENTS_AND_RESEARCH_REVIEW"}}}
 
     monkeypatch.setattr(dispatch, "run_authorized_native_chain", native)
     tick = dispatch.dispatch_batch(plan, plan_pin)
@@ -376,3 +376,45 @@ def test_forward_warmup_binds_only_contiguous_context_known_by_cutoff(tmp_path):
     rows[-1]["observation_lower_bound_ms"] = end + 1001
     invalid = _call(tmp_path, source, start, end, warehouse_context=seal(body))
     assert not invalid["ok"] and invalid["error"] == "ANALYZER_WAREHOUSE_WARMUP_CAUSALITY"
+
+
+def test_detached_snapshot_requires_all_minutes_by_cutoff_and_replays(tmp_path, monkeypatch):
+    from tools.realtime_market_feed import service
+    from tools.realtime_market_feed.close_snapshot import publish_close_snapshot
+
+    root = tmp_path / "upstream"
+    source = root / "feed.sqlite"
+    start = 1704078000000
+    minute = 60000
+    end = start + 120 * minute
+    store = FeedStore(source)
+    try:
+        store.begin_run(["btcusdt"], 86400)
+        for i in range(120):
+            opened = start + i * minute
+            arrival = opened + minute
+            witness = arrival + (2000 if i == 119 else 5)
+            monkeypatch.setattr(service, "utc_ms", lambda value=witness: value)
+            payload = {"e": "kline", "s": "BTCUSDT", "k": {
+                "i": "1m", "t": opened, "T": arrival - 1, "x": True,
+                "o": "100", "h": "101", "l": "99", "c": "100", "v": "3", "n": 1}}
+            assert store.ingest(json.dumps(payload), arrival) == "final_bar"
+    finally:
+        store.db.close()
+    hashes_before = hashlib.sha256(source.read_bytes()).hexdigest()
+    detached = tmp_path / "detached"
+    detached.mkdir()
+    target = detached / "snapshot.sqlite"
+    kwargs = dict(symbol="BTCUSDT", start_ms=start, close_ms=end,
+                  producer_code_sha256=PRODUCER_CODE_SHA256)
+    with pytest.raises(ValueError, match="CLOSE_SNAPSHOT_WAIT_MISSING_OR_LATE_MINUTE"):
+        publish_close_snapshot(source, target, cutoff_ms=end + 1000, **kwargs)
+    assert not target.exists()
+    before = publish_close_snapshot(source, target, cutoff_ms=end + 3000, **kwargs)
+    after = publish_close_snapshot(source, target, cutoff_ms=end + 3000, **kwargs)
+    assert before == after and before["minute_count"] == 120 and before["orders"] == 0
+    assert hashlib.sha256(source.read_bytes()).hexdigest() == hashes_before
+    with sqlite3.connect(source) as db:
+        db.execute("DELETE FROM final_bar_commit_witness WHERE open_ms=?", (start,))
+    with pytest.raises(ValueError, match="CLOSE_SNAPSHOT_WAIT_MISSING_OR_LATE_MINUTE"):
+        publish_close_snapshot(source, detached / "incomplete.sqlite", cutoff_ms=end + 3000, **kwargs)
