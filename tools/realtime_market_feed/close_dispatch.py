@@ -1,0 +1,126 @@
+"""Dispatch externally pinned 15-minute forward research jobs and daily matches."""
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+
+from research_wp_r0.aql_warehouse_research_export_v1 import query_export
+from tools.atlas_017_owner_one_shot import write_immutable
+from tools.atlas_018_research_tick import read
+from tools.realtime_market_feed import forward_research as fr
+from tools.realtime_market_feed.atlas_integration import reconcile_daily_bar
+from tools.realtime_market_feed.native_consumers import (
+    _safe_generated_path, run_authorized_native_chain,
+)
+
+
+def _pinned(path, pin):
+    fr._need(type(pin) is str and len(pin) == 64 and set(pin) <= fr._HEX,
+             "FORWARD_JOB_EXTERNAL_PIN_REQUIRED")
+    return read(path, pin)[0]
+
+
+def dispatch_close(job_path, expected_job_sha256):
+    job = _pinned(job_path, expected_job_sha256)
+    fr._need(type(job) is dict and set(job) == {
+        "schema", "feed_database", "research_database", "output_root",
+        "authorization_file", "authorization_sha256", "analysis",
+        "context_file", "context_sha256", "context_registry_sha256", "holdout_start_ms",
+    } and job["schema"] == "aql.forward.close-job.v1", "FORWARD_JOB_SCHEMA")
+    scope = _pinned(job["authorization_file"], job["authorization_sha256"])
+    args = job["analysis"]
+    fr._need(type(args) is dict and set(args) == {
+        "symbol", "start_ms", "bar_count", "decision_cutoff_ms", "clock_evidence",
+        "config", "expected_config_sha256", "expected_ws_producer_code_sha256",
+        "expected_rest_producer_code_sha256", "baseline_root", "dependency_root", "warehouse_root",
+    }, "FORWARD_JOB_ANALYSIS_FIELDS")
+    start, count, cutoff = args["start_ms"], args["bar_count"], args["decision_cutoff_ms"]
+    fr._need(all(type(n) is int for n in (start, count, cutoff, job["holdout_start_ms"]))
+             and start >= 0 and start % fr.STEP_MS == 0
+             and 8 <= count <= fr.MAX_15M_BARS_PER_READ
+             and start + count * fr.STEP_MS <= cutoff, "FORWARD_JOB_CLOSE_SCOPE")
+    context = query_export(job["context_file"], expected_sha256=job["context_sha256"])
+    fr._need(context["manifest_integrity_sha256"] == job["context_registry_sha256"]
+             and args["symbol"] == "BTCUSDT"
+             and context["end_exclusive_ms"] <= min(start, job["holdout_start_ms"])
+             and context["decision_cutoff_ms"] <= cutoff,
+             "FORWARD_JOB_WAREHOUSE_CONTEXT_UNAVAILABLE")
+    # Archive context is published as provenance, never inserted in the
+    # forward indicator window or used to backdate an unavailable input.
+    out = _safe_generated_path(job["output_root"], generated=False)
+    fr._need(scope.get("output_root") == str(out), "FORWARD_JOB_OUTPUT_SCOPE")
+    end = start + count * fr.STEP_MS
+    slot = {"symbol": args["symbol"], "close_exclusive_ms": end}
+    result_path = _safe_generated_path(out / fr._sha(slot) / "dispatch.json", generated=False)
+    result = run_authorized_native_chain(
+        job["feed_database"], job["research_database"], output_root=out,
+        authorization=scope, expected_authorization_sha256=job["authorization_sha256"], **args)
+    body = {"schema": "aql.forward.close-dispatch.v1",
+            "job_sha256": expected_job_sha256, "slot": slot,
+            "warehouse_context_query_sha256": context["query_sha256"],
+            "warehouse_context_registry_sha256": context["manifest_integrity_sha256"],
+            "result": result}
+    write_immutable(result_path, fr._canonical(body))
+    return body
+
+
+def reconcile_close(result_path, expected_result_sha256, daily_path, daily_sha256,
+                    output_path, *, holdout_start_ms):
+    saved = _pinned(result_path, expected_result_sha256)
+    fr._need(saved.get("schema") == "aql.forward.close-dispatch.v1", "FORWARD_DISPATCH_SCHEMA")
+    result = saved["result"]
+    row = result["latest_projected_bar"]
+    receipt = result["receipt"]
+    fr._need(receipt["window"]["projected_bar_sha256"][-1] == row["sha256"]
+             and row["close_exclusive_ms"] == saved["slot"]["close_exclusive_ms"],
+             "FORWARD_DAILY_REALTIME_PIN")
+    # Pin and validate both the native archive query and its projection.
+    daily = query_export(daily_path, expected_sha256=daily_sha256)
+    fr._need(type(holdout_start_ms) is int and daily["end_exclusive_ms"] <= holdout_start_ms,
+             "FORWARD_DAILY_HOLDOUT")
+    archive = _pinned(daily_path, daily_sha256)
+    rows = [bar for bar in archive["bars"] if bar["open_ms"] == row["open_ms"]]
+    fr._need(len(rows) == 1, "FORWARD_DAILY_BAR_MISSING")
+    match = reconcile_daily_bar(row, rows[0])
+    report = {"schema": "aql.forward.daily-match.v1",
+              "forward_dispatch_sha256": expected_result_sha256,
+              "daily_export_sha256": daily_sha256,
+              "daily_query_sha256": daily["query_sha256"], "match": match}
+    target = _safe_generated_path(output_path, generated=False)
+    fr._need(target.parent == _safe_generated_path(result_path, generated=False).parent
+             and target.name == "daily-reconciliation.json",
+             "FORWARD_DAILY_OUTPUT_SCOPE")
+    write_immutable(target, fr._canonical(report))
+    return report
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest="mode", required=True)
+    close = sub.add_parser("close")
+    close.add_argument("job", type=Path)
+    close.add_argument("job_sha256")
+    daily = sub.add_parser("daily")
+    daily.add_argument("result", type=Path)
+    daily.add_argument("result_sha256")
+    daily.add_argument("archive", type=Path)
+    daily.add_argument("archive_sha256")
+    daily.add_argument("output", type=Path)
+    daily.add_argument("--holdout-start-ms", type=int, required=True)
+    args = parser.parse_args()
+    if args.mode == "close":
+        result = dispatch_close(args.job, args.job_sha256)
+        summary = {"slot": result["slot"], "orders": 0,
+                   "dispatch_sha256": fr._sha(result)}
+    else:
+        result = reconcile_close(args.result, args.result_sha256, args.archive,
+                                 args.archive_sha256, args.output,
+                                 holdout_start_ms=args.holdout_start_ms)
+        summary = {"status": result["match"]["status"], "orders": 0,
+                   "reconciliation_sha256": fr._sha(result)}
+    print(json.dumps(summary, sort_keys=True))
+
+
+if __name__ == "__main__":
+    main()
