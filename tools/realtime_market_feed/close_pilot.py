@@ -163,17 +163,29 @@ def run_close_tick(policy_path, expected_policy_sha256, *, fixed_close=False):
         return evidence
 
 
-def run_continuous(policy_path, expected_policy_sha256):
+def run_continuous(policy_path, expected_policy_sha256, *, owner_grant):
     """Run a pinned forward policy without replaying missed market slots."""
     policy = _pinned(policy_path, expected_policy_sha256)
     fr._need(type(policy) is dict and "forward_partition" in policy
              and type(policy.get("valid_until_ms")) is int, "CLOSE_CONTINUOUS_POLICY")
     last_tick = None
+    from tools.realtime_market_feed.continuous_authority import authorize
     while True:
         now = time_ns() // 1_000_000
         if now >= policy["valid_until_ms"]:
             print(json.dumps({"status": "STOP_FORWARD_POLICY_EXPIRED", "orders": 0}), flush=True)
             return
+        grant_path, grant_pin, previous = owner_grant
+        try:
+            authority = authorize(grant_path, grant_pin, now_ms=now, previous=previous)
+        except ValueError as exc:
+            if str(exc) != "CONTINUOUS_OWNER_STOPPED":
+                raise
+            print(json.dumps({"status": str(exc), "orders": 0, "trading_authority": "NONE"}), flush=True)
+            return
+        fr._need(authority["close_policy"] == str(policy_path)
+                 and authority["close_policy_sha256"] == expected_policy_sha256,
+                 "CONTINUOUS_OWNER_POLICY_PIN")
         close = now // fr.STEP_MS * fr.STEP_MS
         if close == last_tick or now < close + 25000:
             sleep(1)
@@ -197,10 +209,17 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--continuous", action="store_true")
     mode.add_argument("--fixed-close", action="store_true")
+    parser.add_argument("--owner-grant", nargs=2, metavar=("PATH", "SHA256"))
+    parser.add_argument("--previous-grant", nargs=2, metavar=("PATH", "SHA256"))
     args = parser.parse_args()
+    if args.continuous and not args.owner_grant:
+        parser.error("--continuous requires --owner-grant PATH SHA256")
+    if (args.owner_grant or args.previous_grant) and not args.continuous:
+        parser.error("owner grants are scoped to --continuous")
     try:
         if args.continuous:
-            run_continuous(args.policy, args.policy_sha256)
+            run_continuous(args.policy, args.policy_sha256,
+                           owner_grant=(*args.owner_grant, args.previous_grant))
             return
         result = run_close_tick(args.policy, args.policy_sha256, fixed_close=args.fixed_close)
     except (ValueError, OSError) as exc:
