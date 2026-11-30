@@ -224,9 +224,15 @@ def analyze_forward_window(feed_database, research_database, *, symbol, start_ms
         allow_synthetic_fixture=allow_synthetic_fixture,
         expected_producer_code_sha256=expected_ws_producer_code_sha256,
         expected_rest_producer_code_sha256=expected_rest_producer_code_sha256,
-        max_bars=bar_count * 15, include_lineage_evidence=True)
+        max_bars=bar_count * 15, include_lineage_evidence=True,
+        require_commit_witness=not allow_synthetic_fixture)
     one_minute = feed["bars"]
     lineage = feed["lineage"]
+    if not allow_synthetic_fixture:
+        # The original producer receipt retains the socket receipt clock.
+        # Research consumes the observed commit clock and seals its run binding.
+        lineage = [{**item, "available_at_ms": item["commit_return_observed_at_ms"]}
+                   for item in lineage]
     _need(len(one_minute) == bar_count * 15 and len(lineage) == len(one_minute),
           "ANALYZER_1M_WINDOW_INCOMPLETE")
     _need(all(item["available_at_ms"] <= decision_cutoff_ms
@@ -303,7 +309,9 @@ def analyze_forward_window(feed_database, research_database, *, symbol, start_ms
                 {key: item[key] for key in ("open_ms", "receipt_sha256", "schema",
                                              "source_class", "producer_id",
                                              "producer_code_sha256", "available_at_ms",
-                                             "finality", "replay_identity_sha256")}
+                                             "finality", "replay_identity_sha256",
+                                             "commit_run_id", "commit_return_observed_at_ms")
+                 if key in item}
                 for item in lineage]),
             "recovered_constituent_count_window": sum(
                 item["source_class"] == "BINANCE_SPOT_PUBLIC_REST_MARKET_DATA"
