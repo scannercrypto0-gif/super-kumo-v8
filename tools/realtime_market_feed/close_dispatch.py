@@ -25,13 +25,25 @@ def query_export(*args, **kwargs):
     return read_export(*args, **kwargs)
 
 
+def valid_forward_partition(partition, start, historical_holdout_start):
+    return (type(partition) is dict and set(partition) == {"dataset_id", "earliest_open_ms"}
+            and type(partition["dataset_id"]) is str
+            and partition["dataset_id"].startswith("ATLAS-FORWARD-")
+            and 14 < len(partition["dataset_id"]) <= 128
+            and type(partition["earliest_open_ms"]) is int
+            and 0 < historical_holdout_start <= partition["earliest_open_ms"] <= start
+            and partition["earliest_open_ms"] % fr.STEP_MS == 0)
+
+
 def dispatch_close(job_path, expected_job_sha256):
     job = _pinned(job_path, expected_job_sha256)
-    fr._need(type(job) is dict and set(job) == {
+    fields = {
         "schema", "feed_database", "research_database", "output_root",
         "authorization_file", "authorization_sha256", "analysis",
         "context_file", "context_sha256", "context_registry_sha256", "context_end_ms", "holdout_start_ms",
-    } and job["schema"] == "aql.forward.close-job.v1", "FORWARD_JOB_SCHEMA")
+    }
+    fr._need(type(job) is dict and (set(job) == fields or set(job) == fields | {"forward_partition"})
+             and job["schema"] == "aql.forward.close-job.v1", "FORWARD_JOB_SCHEMA")
     scope = _pinned(job["authorization_file"], job["authorization_sha256"])
     args = job["analysis"]
     fr._need(type(args) is dict and set(args) == {
@@ -43,18 +55,25 @@ def dispatch_close(job_path, expected_job_sha256):
     fr._need(all(type(n) is int for n in (start, count, cutoff, job["holdout_start_ms"]))
              and start >= 0 and start % fr.STEP_MS == 0
              and 8 <= count <= fr.MAX_15M_BARS_PER_READ
-             and start + count * fr.STEP_MS <= cutoff
-             and type(job["context_end_ms"]) is int
-             and 0 < job["context_end_ms"] == start <= job["holdout_start_ms"],
-             "FORWARD_JOB_CLOSE_SCOPE")
-    context = query_export(job["context_file"], expected_sha256=job["context_sha256"])
-    fr._need(context["manifest_integrity_sha256"] == job["context_registry_sha256"]
-             and args["symbol"] == "BTCUSDT"
-             and context["end_exclusive_ms"] == job["context_end_ms"]
-             and context["decision_cutoff_ms"] <= cutoff,
-             "FORWARD_JOB_WAREHOUSE_CONTEXT_UNAVAILABLE")
-    # The analyzer uses only a contiguous, available prefix as warmup.
-    # This never changes the forward source census or publishes old signals.
+             and start + count * fr.STEP_MS <= cutoff, "FORWARD_JOB_CLOSE_SCOPE")
+    partition = job.get("forward_partition")
+    context = None
+    if partition is None:
+        fr._need(type(job["context_end_ms"]) is int
+                 and 0 < job["context_end_ms"] == start <= job["holdout_start_ms"],
+                 "FORWARD_JOB_CLOSE_SCOPE")
+        context = query_export(job["context_file"], expected_sha256=job["context_sha256"])
+        fr._need(context["manifest_integrity_sha256"] == job["context_registry_sha256"]
+                 and args["symbol"] == "BTCUSDT"
+                 and context["end_exclusive_ms"] == job["context_end_ms"]
+                 and context["decision_cutoff_ms"] <= cutoff,
+                 "FORWARD_JOB_WAREHOUSE_CONTEXT_UNAVAILABLE")
+    else:
+        fr._need(valid_forward_partition(partition, start, job["holdout_start_ms"])
+                 and count == 15 and args["symbol"] == "BTCUSDT"
+                 and all(job[key] is None for key in (
+                     "context_file", "context_sha256", "context_registry_sha256", "context_end_ms")),
+                 "FORWARD_JOB_PARTITION_SCOPE")
     out = _safe_generated_path(job["output_root"], generated=False)
     fr._need(scope.get("output_root") == str(out), "FORWARD_JOB_OUTPUT_SCOPE")
     end = start + count * fr.STEP_MS
@@ -74,8 +93,8 @@ def dispatch_close(job_path, expected_job_sha256):
              "FORWARD_DISPATCH_RESULT_BINDING")
     body = {"schema": "aql.forward.close-dispatch.v1",
             "job_sha256": expected_job_sha256, "slot": slot,
-            "warehouse_context_query_sha256": context["query_sha256"],
-            "warehouse_context_registry_sha256": context["manifest_integrity_sha256"],
+            "warehouse_context_query_sha256": None if context is None else context["query_sha256"],
+            "warehouse_context_registry_sha256": None if context is None else context["manifest_integrity_sha256"],
             "holdout_start_ms": job["holdout_start_ms"],
             "analysis_receipt_sha256": receipt["receipt_sha256"],
             "latest_projected_bar": latest,
@@ -83,6 +102,9 @@ def dispatch_close(job_path, expected_job_sha256):
             "secretary_sha256": native["secretary"]["sha256"],
             "secretary_status": native["secretary"]["state"],
             "orders": 0, "trading_authority": "NONE"}
+    if partition is not None:
+        body["forward_partition_sha256"] = fr._sha(partition)
+        body["context_basis"] = "15_COMMIT_WITNESSED_FORWARD_WAREHOUSE_BARS"
     write_immutable(result_path, fr._canonical(body))
     return body
 

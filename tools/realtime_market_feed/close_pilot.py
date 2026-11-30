@@ -5,11 +5,11 @@ import argparse
 from hashlib import sha256
 import json
 from pathlib import Path
-from time import monotonic_ns, time_ns
+from time import monotonic_ns, sleep, time_ns
 
 from tools.realtime_market_feed.close_io import exclusive, write_immutable
 from tools.realtime_market_feed import forward_research as fr
-from tools.realtime_market_feed.close_dispatch import _pinned, dispatch_close
+from tools.realtime_market_feed.close_dispatch import _pinned, dispatch_close, valid_forward_partition
 from tools.realtime_market_feed.close_snapshot import publish_close_snapshot
 from tools.realtime_market_feed.native_consumers import _safe_generated_path
 
@@ -22,15 +22,18 @@ def _write_json(path, value):
 
 def run_close_tick(policy_path, expected_policy_sha256):
     policy = _pinned(policy_path, expected_policy_sha256)
-    fr._need(type(policy) is dict and set(policy) == {
+    fields = {
         "schema", "source_database", "staging_root", "analysis", "job",
         "rights_reference", "custody_reference", "valid_until_ms", "trading_authority",
-    } and policy["schema"] == "aql.forward.close-pilot-policy.v1"
+    }
+    fr._need(type(policy) is dict and (set(policy) == fields or set(policy) == fields | {"forward_partition"})
+        and policy["schema"] == "aql.forward.close-pilot-policy.v1"
         and policy["trading_authority"] == "NONE"
         and all(type(policy[k]) is str and 0 < len(policy[k].strip()) <= 1024
                 for k in ("rights_reference", "custody_reference")), "CLOSE_PILOT_POLICY")
-    a = policy["analysis"]
-    job = policy["job"]
+    a = dict(policy["analysis"])
+    job = dict(policy["job"])
+    partition = policy.get("forward_partition")
     fr._need(type(a) is dict and set(a) == {
         "symbol", "start_ms", "bar_count", "config", "expected_config_sha256",
         "expected_ws_producer_code_sha256", "expected_rest_producer_code_sha256",
@@ -43,23 +46,49 @@ def run_close_tick(policy_path, expected_policy_sha256):
     count = a["bar_count"]
     fr._need(a["symbol"] == "BTCUSDT" and type(begin) is int and begin >= 0
              and begin % fr.STEP_MS == 0 and type(count) is int and 8 <= count <= 96
-             and type(job["holdout_start_ms"]) is int and job["context_end_ms"] == begin
-             and begin <= job["holdout_start_ms"], "CLOSE_PILOT_CONTEXT_SCOPE")
+             and type(job["holdout_start_ms"]) is int, "CLOSE_PILOT_CONTEXT_SCOPE")
+    if partition is None:
+        fr._need(job["context_end_ms"] == begin <= job["holdout_start_ms"],
+                 "CLOSE_PILOT_CONTEXT_SCOPE")
+    else:
+        fr._need(valid_forward_partition(partition, begin, job["holdout_start_ms"])
+                 and count == 15 and all(job[key] is None for key in (
+                     "context_file", "context_sha256", "context_registry_sha256", "context_end_ms")),
+                 "CLOSE_PILOT_PARTITION_SCOPE")
+        fr._validated_config(a["config"], a["expected_config_sha256"], a["symbol"], begin,
+                             count, fr._sha_bytes(Path(fr.__file__).read_bytes()))
     close = begin + count * fr.STEP_MS
     first_clock = monotonic_ns()
     cutoff = time_ns() // 1_000_000
     uncertainty = (monotonic_ns() - first_clock + 999999) // 1000000
     fr._need(type(policy["valid_until_ms"]) is int and cutoff < policy["valid_until_ms"]
              and uncertainty <= 2000, "CLOSE_PILOT_CLOCK_OR_EXPIRY")
+    if partition is not None:
+        latest = cutoff // fr.STEP_MS * fr.STEP_MS
+        if latest >= close:
+            close = latest
+            begin = close - count * fr.STEP_MS
+            a["start_ms"] = begin
+            a["config"] = {**a["config"], "window_start_ms": begin}
+            a["expected_config_sha256"] = fr._sha(a["config"])
     if cutoff < close:
         return {"status": "WAIT_CLOSE_NOT_FINAL", "close_exclusive_ms": close, "orders": 0}
     stage = _safe_generated_path(policy["staging_root"], generated=False)
     source = _safe_generated_path(policy["source_database"], generated=False)
     output = _safe_generated_path(job["output_root"], generated=False)
+    if partition is not None and source.drive.upper() == "E:":
+        fr._need(not fr._is_under(source, Path("E:/ATLAS/DataWarehouse")),
+                 "CLOSE_PILOT_HISTORICAL_WAREHOUSE_DENIED")
     fr._need(not any(fr._is_under(x, y) or fr._is_under(y, x)
                        for x, y in ((stage, output), (stage, source.parent), (output, source.parent))),
              "CLOSE_PILOT_SOURCE_OUTPUT_COLLISION")
     slot = _safe_generated_path(stage / expected_policy_sha256, generated=False)
+    if partition is not None:
+        # Isolate each rolling close and its disposable projection store.
+        slot = slot / str(close)
+        scratch = _safe_generated_path(job["research_database"], generated=False)
+        job["research_database"] = str(scratch.with_name(f"{scratch.stem}-{close}{scratch.suffix}"))
+        job["forward_partition"] = partition
     slot.mkdir(parents=True, exist_ok=True)
     with exclusive(slot):
         done = slot / "completed.json"
@@ -132,12 +161,43 @@ def run_close_tick(policy_path, expected_policy_sha256):
         return evidence
 
 
+def run_continuous(policy_path, expected_policy_sha256):
+    """Run a pinned forward policy without replaying missed market slots."""
+    policy = _pinned(policy_path, expected_policy_sha256)
+    fr._need(type(policy) is dict and "forward_partition" in policy
+             and type(policy.get("valid_until_ms")) is int, "CLOSE_CONTINUOUS_POLICY")
+    last_tick = None
+    while True:
+        now = time_ns() // 1_000_000
+        if now >= policy["valid_until_ms"]:
+            print(json.dumps({"status": "STOP_FORWARD_POLICY_EXPIRED", "orders": 0}), flush=True)
+            return
+        close = now // fr.STEP_MS * fr.STEP_MS
+        if close == last_tick or now < close + 25000:
+            sleep(1)
+            continue
+        last_tick = close
+        try:
+            result = run_close_tick(policy_path, expected_policy_sha256)
+        except ValueError as exc:
+            if str(exc) not in {"CLOSE_SNAPSHOT_WAIT_MISSING_OR_LATE_MINUTE",
+                                "CLOSE_SNAPSHOT_OPEN_GAP", "CLOSE_PILOT_STALE_CLOSE"}:
+                raise
+            result = {"status": "WAIT_CLOSE_INELIGIBLE", "reason": str(exc),
+                      "close_exclusive_ms": close, "orders": 0}
+        print(json.dumps(result, sort_keys=True), flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("policy", type=Path)
     parser.add_argument("policy_sha256")
+    parser.add_argument("--continuous", action="store_true")
     args = parser.parse_args()
     try:
+        if args.continuous:
+            run_continuous(args.policy, args.policy_sha256)
+            return
         result = run_close_tick(args.policy, args.policy_sha256)
     except (ValueError, OSError) as exc:
         parser.exit(2, str(exc) + "\n")

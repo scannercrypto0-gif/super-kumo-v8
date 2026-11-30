@@ -378,7 +378,8 @@ def test_forward_warmup_binds_only_contiguous_context_known_by_cutoff(tmp_path):
     assert not invalid["ok"] and invalid["error"] == "ANALYZER_WAREHOUSE_WARMUP_CAUSALITY"
 
 
-def test_detached_snapshot_requires_all_minutes_by_cutoff_and_replays(tmp_path, monkeypatch):
+@pytest.mark.parametrize("rolling", [False, True])
+def test_detached_snapshot_requires_all_minutes_by_cutoff_and_replays(tmp_path, monkeypatch, rolling):
     from tools.realtime_market_feed import service
     from tools.realtime_market_feed.close_snapshot import publish_close_snapshot
 
@@ -386,14 +387,16 @@ def test_detached_snapshot_requires_all_minutes_by_cutoff_and_replays(tmp_path, 
     source = root / "feed.sqlite"
     start = 1704153600000
     minute = 60000
-    end = start + 120 * minute
+    count = 15 if rolling else 8
+    minute_count = count * 15
+    end = start + minute_count * minute
     store = FeedStore(source)
     try:
         store.begin_run(["btcusdt"], 86400)
-        for i in range(120):
+        for i in range(minute_count + (15 if rolling else 0)):
             opened = start + i * minute
             arrival = opened + minute
-            witness = arrival + (2000 if i == 119 else 5)
+            witness = arrival + (2000 if i == minute_count - 1 else 5)
             monkeypatch.setattr(service, "utc_ms", lambda value=witness: value)
             payload = {"e": "kline", "s": "BTCUSDT", "k": {
                 "i": "1m", "t": opened, "T": arrival - 1, "x": True,
@@ -412,7 +415,7 @@ def test_detached_snapshot_requires_all_minutes_by_cutoff_and_replays(tmp_path, 
     assert not target.exists()
     before = publish_close_snapshot(source, target, cutoff_ms=end + 3000, **kwargs)
     after = publish_close_snapshot(source, target, cutoff_ms=end + 3000, **kwargs)
-    assert before == after and before["minute_count"] == 120 and before["orders"] == 0
+    assert before == after and before["minute_count"] == minute_count and before["orders"] == 0
     assert hashlib.sha256(source.read_bytes()).hexdigest() == hashes_before
     from aql.warehouse.engine import HistoricalWarehouse
     from tests.test_warehouse import fixture, KEY
@@ -430,14 +433,14 @@ def test_detached_snapshot_requires_all_minutes_by_cutoff_and_replays(tmp_path, 
     context = tmp_path / "context.json"
     context_pin = sealed(context, native)
     policy = tmp_path / "pilot.json"
-    config, config_pin = _config(start, 8)
+    config, config_pin = _config(start, count)
     outputs = tmp_path / "outputs"
-    policy_pin = sealed(policy, {
+    settings = {
         "schema": "aql.forward.close-pilot-policy.v1", "source_database": str(source),
         "staging_root": str(tmp_path / "pilot-stage"), "rights_reference": "GENERATED_FIXTURE",
         "custody_reference": "GENERATED_FIXTURE",
         "valid_until_ms": time.time_ns() // 1000000 + 60000, "trading_authority": "NONE",
-        "analysis": {"symbol": "BTCUSDT", "start_ms": start, "bar_count": 8,
+        "analysis": {"symbol": "BTCUSDT", "start_ms": start, "bar_count": count,
                      "config": config, "expected_config_sha256": config_pin,
                      "expected_ws_producer_code_sha256": PRODUCER_CODE_SHA256,
                      "expected_rest_producer_code_sha256": None, "baseline_root": str(BASELINE),
@@ -446,15 +449,22 @@ def test_detached_snapshot_requires_all_minutes_by_cutoff_and_replays(tmp_path, 
                 "context_file": str(context), "context_sha256": context_pin,
                 "context_registry_sha256": native["registry"]["snapshot_sha256"],
                 "context_end_ms": start, "holdout_start_ms": start + 86400000},
-    })
+    }
+    if rolling:
+        settings["forward_partition"] = {"dataset_id": "ATLAS-FORWARD-FIXTURE",
+                                         "earliest_open_ms": start}
+        for name in ("context_file", "context_sha256", "context_registry_sha256", "context_end_ms"):
+            settings["job"][name] = None
+        settings["job"]["holdout_start_ms"] = start - 86400000
+    policy_pin = sealed(policy, settings)
     drive = """
 import json,sys
 from tools.realtime_market_feed import close_pilot
 close_pilot.time_ns=lambda: int(sys.argv[3])*1000000
 print(json.dumps(close_pilot.run_close_tick(sys.argv[1],sys.argv[2]),sort_keys=True))
 """
-    def tick():
-        run = subprocess.run([sys.executable, "-B", "-c", drive, str(policy), policy_pin, str(end+3000)],
+    def tick(at=end+3000):
+        run = subprocess.run([sys.executable, "-B", "-c", drive, str(policy), policy_pin, str(at)],
                              cwd=ROOT, text=True, capture_output=True, timeout=90)
         assert run.returncode == 0, run.stdout + run.stderr
         return json.loads(run.stdout.splitlines()[-1])
@@ -471,6 +481,17 @@ print(json.dumps(close_pilot.run_close_tick(sys.argv[1],sys.argv[2]),sort_keys=T
         assert db.execute("SELECT count(*) FROM factory_h_research_results_v1").fetchone() == (1,)
     with closing(sqlite3.connect(stores[0].parent / "secretary" / "warehouse.sqlite")) as db:
         assert db.execute("SELECT count(*) FROM forward_research_wait_v1").fetchone() == (1,)
+    if rolling:
+        second = tick(end+900000+3000)
+        assert second == tick(end+900000+3000)
+        assert second["secretary_sha256"] != first["secretary_sha256"]
+        assert second["orders"] == 0
+        result = json.loads(Path(second["dispatch_file"]).read_text())
+        assert result["slot"]["close_exclusive_ms"] == end + 900000
+        assert result["holdout_start_ms"] == start - 86400000
+        assert result["context_basis"] == "15_COMMIT_WITNESSED_FORWARD_WAREHOUSE_BARS"
+        assert result["warehouse_context_query_sha256"] is None
+        return
     from tools.realtime_market_feed.close_dispatch import reconcile_close
     daily_key = KEY.replace("2024-01-01", "2024-01-02")
     raw, checksum = fixture(start=start, key=daily_key, count=1440)
