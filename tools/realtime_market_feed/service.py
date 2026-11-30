@@ -439,8 +439,10 @@ class Store:
 
 
 class LiveService:
-    def __init__(self, symbols: list[str], store: Store, stop_after_seconds: int = 0):
+    def __init__(self, symbols: list[str], store: Store, stop_after_seconds: int = 0,
+                 *, websocket_only: bool = False):
         self.symbols, self.store = symbols, store
+        self.websocket_only = websocket_only
         self.stop_after_seconds = stop_after_seconds
         self.started = time.monotonic()
         self.last_attempt = 0.0
@@ -571,6 +573,8 @@ class LiveService:
             LOG.exception("Rejected feed message")
 
     def _queue_gap_recovery(self, symbol: str) -> None:
+        if self.websocket_only:
+            return
         now = time.monotonic()
         with self._recovery_lock:
             if self._recovery_stopping or symbol in self._recovering_symbols:
@@ -659,6 +663,8 @@ def main() -> None:
     parser.add_argument("--symbols", default="BTCUSDT", help="Comma-separated Spot symbols")
     parser.add_argument("--observe-seconds", type=int, default=0,
                         help="Optional bounded live check; zero means continuous")
+    parser.add_argument("--websocket-only", action="store_true",
+                        help="Keep missing minutes open; never attempt REST recovery")
     parser.add_argument("--report", action="store_true", help="Read-only local status report")
     parser.add_argument("--bounded-report-root",
                         help="Opt-in preexisting separate approved producer-report root")
@@ -676,8 +682,12 @@ def main() -> None:
         return
     store = Store(db_path, bounded_report_root=args.bounded_report_root)
     run_id = store.begin_run(symbols, args.observe_seconds)
-    store.event("SERVICE_START", f"symbols={len(symbols)}")
-    live = LiveService(symbols, store, args.observe_seconds)
+    detail = f"symbols={len(symbols)}"
+    if args.websocket_only:
+        detail += ":rest_recovery=disabled"
+    store.event("SERVICE_START", detail)
+    live = LiveService(symbols, store, args.observe_seconds,
+                       websocket_only=args.websocket_only)
     try:
         live.run()
     finally:

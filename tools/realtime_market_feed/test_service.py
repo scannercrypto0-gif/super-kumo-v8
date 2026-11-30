@@ -1,6 +1,8 @@
 from contextlib import closing
 import json
 import sqlite3
+import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -430,3 +432,36 @@ def test_recovery_drain_blocks_new_workers_and_reports_unfinished_worker(tmp_pat
         release.set()
         live.drain_recovery(timeout_seconds=2)
         store.db.close()
+
+
+def test_websocket_only_cli_retains_gap_without_rest_worker(tmp_path, monkeypatch):
+    from tools.realtime_market_feed import service as module
+
+    root = tmp_path / 'forward'
+    monkeypatch.setattr(sys, 'argv', [
+        'service', '--root', str(root), '--symbols', 'BTCUSDT', '--websocket-only',
+    ])
+    monkeypatch.setattr(module, 'os', SimpleNamespace(name='test'))
+    rest_calls = []
+    monkeypatch.setattr(module.LiveService, '_recover_gaps',
+                        lambda self, symbol: rest_calls.append(symbol))
+
+    def ingest_two_final_minutes(live):
+        for opened in (0, 120000):
+            live._on_message(json.dumps({
+                'e': 'kline', 's': 'BTCUSDT', 'k': {
+                    'i': '1m', 't': opened, 'T': opened + 59999, 'o': '10',
+                    'h': '11', 'l': '9', 'c': '10.5', 'v': '2.5', 'n': 4, 'x': True,
+                },
+            }))
+    monkeypatch.setattr(module.LiveService, 'run', ingest_two_final_minutes)
+
+    module.main()
+
+    assert rest_calls == []
+    report = module.build_report(root / 'market-feed.sqlite')
+    assert any(event['kind'] == 'SERVICE_START'
+               and event['detail'] == 'symbols=1:rest_recovery=disabled'
+               for event in report['recent_events'])
+    assert report['latest_final_bars'][0]['open_ms'] == 120000
+    assert [(gap['start_ms'], gap['end_ms']) for gap in report['open_gaps']] == [(60000, 120000)]
