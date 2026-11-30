@@ -463,7 +463,7 @@ def run_generated_close(tmp_path, monkeypatch, *, rolling=True, continuous=False
                                          "earliest_open_ms": start}
         for name in ("context_file", "context_sha256", "context_registry_sha256", "context_end_ms"):
             settings["job"][name] = None
-        settings["job"]["holdout_start_ms"] = start - 86400000
+        settings["job"]["holdout_start_ms"] = start
     if continuous:
         settings["valid_until_ms"] = end + 4 * 900000
     policy_pin = sealed(policy, settings)
@@ -535,7 +535,7 @@ print(json.dumps(authorized_close_tick(sys.argv[1],sys.argv[2], now_ms=now),sort
         assert second["orders"] == 0
         result = json.loads(Path(second["dispatch_file"]).read_text())
         assert result["slot"]["close_exclusive_ms"] == end + 900000
-        assert result["holdout_start_ms"] == start - 86400000
+        assert result["holdout_start_ms"] == start
         assert result["context_basis"] == "15_COMMIT_WITNESSED_FORWARD_WAREHOUSE_BARS"
         assert result["warehouse_context_query_sha256"] is None
         if continuous:
