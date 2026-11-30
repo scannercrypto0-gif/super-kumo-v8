@@ -26,7 +26,7 @@ def dispatch_close(job_path, expected_job_sha256):
     fr._need(type(job) is dict and set(job) == {
         "schema", "feed_database", "research_database", "output_root",
         "authorization_file", "authorization_sha256", "analysis",
-        "context_file", "context_sha256", "context_registry_sha256", "holdout_start_ms",
+        "context_file", "context_sha256", "context_registry_sha256", "context_end_ms", "holdout_start_ms",
     } and job["schema"] == "aql.forward.close-job.v1", "FORWARD_JOB_SCHEMA")
     scope = _pinned(job["authorization_file"], job["authorization_sha256"])
     args = job["analysis"]
@@ -39,11 +39,14 @@ def dispatch_close(job_path, expected_job_sha256):
     fr._need(all(type(n) is int for n in (start, count, cutoff, job["holdout_start_ms"]))
              and start >= 0 and start % fr.STEP_MS == 0
              and 8 <= count <= fr.MAX_15M_BARS_PER_READ
-             and start + count * fr.STEP_MS <= cutoff, "FORWARD_JOB_CLOSE_SCOPE")
+             and start + count * fr.STEP_MS <= cutoff
+             and type(job["context_end_ms"]) is int
+             and 0 < job["context_end_ms"] <= min(start, job["holdout_start_ms"]),
+             "FORWARD_JOB_CLOSE_SCOPE")
     context = query_export(job["context_file"], expected_sha256=job["context_sha256"])
     fr._need(context["manifest_integrity_sha256"] == job["context_registry_sha256"]
              and args["symbol"] == "BTCUSDT"
-             and context["end_exclusive_ms"] <= min(start, job["holdout_start_ms"])
+             and context["end_exclusive_ms"] == job["context_end_ms"]
              and context["decision_cutoff_ms"] <= cutoff,
              "FORWARD_JOB_WAREHOUSE_CONTEXT_UNAVAILABLE")
     # Archive context is published as provenance, never inserted in the
@@ -56,11 +59,23 @@ def dispatch_close(job_path, expected_job_sha256):
     result = run_authorized_native_chain(
         job["feed_database"], job["research_database"], output_root=out,
         authorization=scope, expected_authorization_sha256=job["authorization_sha256"], **args)
+    receipt = result["receipt"]
+    latest = result["latest_projected_bar"]
+    native = result["native_consumers"]
+    fr._need(receipt["window"]["projected_bar_sha256"][-1] == latest["sha256"]
+             and latest["close_exclusive_ms"] == end and latest["symbol"] == args["symbol"]
+             and native["orders"] == 0 and native["trading_authority"] == "NONE",
+             "FORWARD_DISPATCH_RESULT_BINDING")
     body = {"schema": "aql.forward.close-dispatch.v1",
             "job_sha256": expected_job_sha256, "slot": slot,
             "warehouse_context_query_sha256": context["query_sha256"],
             "warehouse_context_registry_sha256": context["manifest_integrity_sha256"],
-            "result": result}
+            "holdout_start_ms": job["holdout_start_ms"],
+            "analysis_receipt_sha256": receipt["receipt_sha256"],
+            "latest_projected_bar": latest,
+            "factory_package_sha256": native["factory_package_sha256"],
+            "secretary_sha256": native["secretary"]["sha256"],
+            "orders": 0, "trading_authority": "NONE"}
     write_immutable(result_path, fr._canonical(body))
     return body
 
@@ -69,18 +84,18 @@ def reconcile_close(result_path, expected_result_sha256, daily_path, daily_sha25
                     output_path, *, holdout_start_ms):
     saved = _pinned(result_path, expected_result_sha256)
     fr._need(saved.get("schema") == "aql.forward.close-dispatch.v1", "FORWARD_DISPATCH_SCHEMA")
-    result = saved["result"]
-    row = result["latest_projected_bar"]
-    receipt = result["receipt"]
-    fr._need(receipt["window"]["projected_bar_sha256"][-1] == row["sha256"]
-             and row["close_exclusive_ms"] == saved["slot"]["close_exclusive_ms"],
-             "FORWARD_DAILY_REALTIME_PIN")
-    # Pin and validate both the native archive query and its projection.
-    daily = query_export(daily_path, expected_sha256=daily_sha256)
-    fr._need(type(holdout_start_ms) is int and daily["end_exclusive_ms"] <= holdout_start_ms,
+    row = saved["latest_projected_bar"]
+    fr._need(type(holdout_start_ms) is int and holdout_start_ms == saved["holdout_start_ms"]
+             and row["symbol"] == saved["slot"]["symbol"]
+             and row["close_exclusive_ms"] == saved["slot"]["close_exclusive_ms"]
+             and row["close_exclusive_ms"] <= holdout_start_ms,
              "FORWARD_DAILY_HOLDOUT")
-    archive = _pinned(daily_path, daily_sha256)
-    rows = [bar for bar in archive["bars"] if bar["open_ms"] == row["open_ms"]]
+    # A distinct sealed artifact preserves the original decision unchanged.
+    daily, projections = query_export(daily_path, expected_sha256=daily_sha256,
+                                     include_native_rows=True)
+    fr._need(daily["end_exclusive_ms"] <= holdout_start_ms,
+             "FORWARD_DAILY_HOLDOUT")
+    rows = [bar for bar in projections if bar["open_ms"] == row["open_ms"]]
     fr._need(len(rows) == 1, "FORWARD_DAILY_BAR_MISSING")
     match = reconcile_daily_bar(row, rows[0])
     report = {"schema": "aql.forward.daily-match.v1",
