@@ -144,6 +144,11 @@ def run_synthetic_atlas_flow(tmp_path, monkeypatch):
     daily_output = tmp_path / "daily-match"
     daily_output.mkdir()
     ledger = AttemptLedger(tmp_path / "flow-attempts.sqlite")
+    ledger.record_attempt(dict(
+        state="INVALID", family_id="synthetic-flow", candidate_id="websocket-gap",
+        input_digest=fr._sha(state["open_gap"]), strategy_digest=STRATEGY_SHA256,
+        error_type="WEBSOCKET_OPEN_GAP",
+    ))
     grant_pin = _write(grant, authority)
     args = (dispatch, close["dispatch_sha256"], grant)
     try:
@@ -162,8 +167,9 @@ def run_synthetic_atlas_flow(tmp_path, monkeypatch):
     assert report["match"]["status"] == "MATCH_IDEMPOTENT"
     assert report["orders"] == 0 and report["trading_authority"] == "NONE"
     events, checkpoint = ledger.snapshot()
-    assert [item["candidate_id"] for item in events] == ["daily-pin"]
-    assert events[0]["state"] == "INVALID"
+    assert [item["candidate_id"] for item in events] == ["websocket-gap", "daily-pin"]
+    assert all(item["state"] == "INVALID" for item in events)
+    assert events[0]["input_digest"] == fr._sha(state["open_gap"])
     return dict(state, daily=report, daily_path=daily_output / "forward-daily-reconciliation.json",
                 archive=archive, daily_authority=authority, ledger=ledger, checkpoint=checkpoint)
 
@@ -178,6 +184,7 @@ def read_synthetic_core_flow(tmp_path, state):
     from pathlib import Path
     from time import time_ns
 
+    from aql.research_forward_scanner_boundary import inspect_forward_15m
     from tools.atlas_017_core_source_export import export_and_prepare
     from tools.atlas_core_intake import read_core_input
     from tools.realtime_market_feed.test_forward_research import run_generated_daily_tick
@@ -189,7 +196,7 @@ def read_synthetic_core_flow(tmp_path, state):
     retained = run_generated_daily_tick(tmp_path, state, state["archive"], observed_ms=start + DAY)
     assert retained["archive_sha256"] == state["daily"]["daily_archive_sha256"]
 
-    end = start - 8 * 900000
+    end = start - 40 * 900000
     begin = end - 32 * 900000
     now = time_ns() // 1000000
     wh = state["context_warehouse"]
@@ -209,7 +216,7 @@ def read_synthetic_core_flow(tmp_path, state):
                   holdout_start_ms=state["holdout_start_ms"])
 
     def route(lane, consumer, source, parent, window, as_of, partition):
-        path = request_root / (lane.lower() + ".json")
+        path = request_root / (f"{lane.lower()}-{consumer.lower()}-{window[0]}.json")
         policy = dict(common, lane=lane, consumer=consumer, source=str(source), parent=str(parent),
                       source_sha256=sha256(source.read_bytes()).hexdigest(),
                       parent_sha256=sha256(parent.read_bytes()).hexdigest(),
@@ -228,10 +235,19 @@ def read_synthetic_core_flow(tmp_path, state):
                     args.escrow_root / "custody.json", (begin, end), now, None)
     assert realtime["source_sha256"] == close["dispatch_sha256"]
     assert daily["payload"]["match"]["realtime_row"] == realtime["payload"]
+    reporting = route("DAILY", "REPORTING", state["daily_path"], dispatch, slot, now, state["partition"])[2]
+    assert reporting["payload"] == daily["payload"]
+    scratch = Path(state["policy"]["job"]["research_database"])
+    projected = scratch.with_name(f"{scratch.stem}-{realtime_end}{scratch.suffix}")
+    boundary = inspect_forward_15m(projected, slot[0])
+    assert boundary["scanner_e_historical_route"] == "WAIT_CORE_HISTORICAL_CONTRACT_NOT_SATISFIED"
+    assert boundary["core_253_local_query_receipt"] is None and boundary["scanner_attempts"] == 0
+    assert boundary["bar_sha256"] == realtime["payload"]["sha256"]
     assert daily["evidence_grade"] == "RETROSPECTIVE_NON_PIT"
     assert realtime["evidence_grade"] == "FORWARD_UNQUALIFIED"
     assert factory[2]["source_sha256"] == intake["export_sha256"]
     assert factory[2]["payload"]["manifest_integrity_sha256"] == registry
     return dict(state, realtime_core=realtime, daily_core=daily, factory_core=factory,
                 intake_path=args.output_root / "private-owner-intake.json",
-                intake_sha256=intake["private_intake_sha256"], intake_args=args)
+                intake_sha256=intake["private_intake_sha256"], intake_args=args,
+                route_core=route)
