@@ -263,3 +263,28 @@ def test_scheduled_slot_replays_once_and_refuses_a_new_cutoff(tmp_path, monkeypa
     with pytest.raises(ValueError, match="017_OUTPUT_CONFLICT"):
         native_consumers.run_generated_slot_once(feed, scratch, output_root=output, **args)
     assert len(calls) == 1
+
+
+def test_original_forward_scope_rejects_untrusted_or_expired_grants(tmp_path, monkeypatch):
+    from tools.realtime_market_feed import native_consumers
+
+    def unexpected_analysis(*args, **kwargs):
+        pytest.fail("unapproved scope reached the source analyzer")
+
+    monkeypatch.setattr(native_consumers.fr, "analyze_forward_window", unexpected_analysis)
+    feed, scratch, output = [tmp_path / name for name in ("feed", "scratch", "out")]
+    run = native_consumers.run_authorized_native_chain
+    with pytest.raises(ValueError, match="NATIVE_FORWARD_AUTHORIZATION_REQUIRED"):
+        run(feed, scratch, output_root=output, authorization={}, expected_authorization_sha256="0" * 64)
+
+    scope = dict(schema="aql.forward.native-run-authority.v1",
+                 source_class="BINANCE_SPOT_PUBLIC_WEBSOCKET", rights_reference="fixture rights",
+                 custody_reference="fixture custody", feed_database=str(feed),
+                 output_root=str(output), symbol="BTCUSDT", start_ms=0, end_ms=8000000,
+                 valid_until_ms=1, producer_sha256="a" * 64, config_sha256="b" * 64,
+                 trading_authority="NONE")
+    with pytest.raises(ValueError, match="NATIVE_FORWARD_SCOPE_MISMATCH"):
+        run(feed, scratch, output_root=output, authorization=scope,
+            expected_authorization_sha256=native_consumers.fr._sha(scope),
+            start_ms=0, bar_count=8, decision_cutoff_ms=7200001)
+    assert not output.exists()
