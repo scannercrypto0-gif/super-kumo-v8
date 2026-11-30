@@ -81,3 +81,20 @@ def test_core_refuses_wrong_pin_and_live_alias(tmp_path):
     # Production entry does not allow test roots, regardless of registry pin.
     with pytest.raises(ValueError, match="CORE017_APPROVED_WINDOWS_WAREHOUSE_ONLY"):
         export_and_prepare(args, fixture_source=False)
+
+
+def test_core_rejects_an_advanced_generation_before_reading_any_shard(tmp_path, monkeypatch):
+    args = authorized(tmp_path)
+    registry = args.source_root / "catalog" / "registry"
+    events = sorted(registry.glob("event-*.json"))
+    next_sequence = int(events[-1].stem.split("-")[1]) + 1
+    (registry / f"event-{next_sequence:012d}.json").write_text("{}")
+
+    def unexpected_read(*args, **kwargs):
+        pytest.fail("stale Registry reached the source payload reader")
+
+    monkeypatch.setattr("tools.atlas_017_canonical_export.read_day", unexpected_read)
+    with pytest.raises(ValueError, match="017_CANONICAL_GENERATION_DRIFT"):
+        export_and_prepare(args, fixture_source=True)
+    assert not args.escrow_root.exists()
+    assert not args.output_root.exists()
