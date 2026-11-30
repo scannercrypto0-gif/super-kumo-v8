@@ -69,3 +69,83 @@ def test_negative_source_and_identity_guards(change):
     elif change=="authority":d["trading_authority"]="PAPER"
     reseal(d)
     with pytest.raises(ValueError):read(d)
+
+
+def test_paper_registration_refuses_real_scope_before_opening_factory(tmp_path):
+    from hashlib import sha256
+    import json
+
+    from tools.atlas_paper_registration import register
+
+    path = tmp_path / "approval.json"
+    raw = json.dumps(dict(
+        schema="aql.local-paper-approval.v1", scope="PROSPECTIVE", decision="APPROVED",
+        owner_reference="test", expires_ms=1000, output_root=str(tmp_path / "missing"),
+        factory_evidence=str(tmp_path / "missing-factory.json"), factory_evidence_sha256="a" * 64,
+        strategy_sha256="b" * 64, factory_package_sha256="c" * 64, policy={},
+        trading_authority="NONE",
+    )).encode()
+    path.write_bytes(raw)
+    with pytest.raises(ValueError, match="REAL_PIT_OOS_BLOCKED"):
+        register(path, sha256(raw).hexdigest(), now_ms=1)
+    assert list(tmp_path.iterdir()) == [path]
+
+
+def test_qualified_paper_refuses_synthetic_approval_before_trust_or_output(tmp_path):
+    from hashlib import sha256
+    from tools.atlas_paper_registration import register_qualified
+
+    approval = tmp_path / "generated-approval.json"
+    raw = b'{"schema":"aql.local-paper-approval.v1","scope":"SYNTHETIC_TESTED"}'
+    approval.write_bytes(raw)
+    with pytest.raises(ValueError, match="REAL_PIT_OOS_BLOCKED"):
+        register_qualified(approval, sha256(raw).hexdigest(), trust_pin="0" * 64, now_ms=1)
+    assert list(tmp_path.iterdir()) == [approval]
+
+
+@pytest.mark.parametrize(("case", "reason"), [
+    ("trust_hash_only", "QUALIFIED_OWNER_TRUST_APPROVAL_REQUIRED"),
+    ("separate_unapproved_trust", "QUALIFIED_TRUST_NOT_OWNER_APPROVED"),
+    ("substituted_approval", "FORWARD_FILE_PIN"),
+    ("colocated_trust", "QUALIFIED_TRUST_COLOCATED"),
+])
+def test_qualified_paper_rejects_self_pinned_trust(tmp_path, case, reason):
+    from hashlib import sha256
+    import json
+
+    from tools.atlas_paper_registration import register_qualified
+
+    submission = tmp_path / "submission"
+    custody = tmp_path / "custody"
+    owner = tmp_path / "owner"
+    for directory in (submission, custody, owner):
+        directory.mkdir()
+
+    def write(path, value):
+        raw = json.dumps(value).encode()
+        path.write_bytes(raw)
+        return sha256(raw).hexdigest()
+
+    trust = (submission if case == "colocated_trust" else custody) / "trust.json"
+    trust_pin = write(trust, {"owner": "self-issued"})
+    approval = owner / "approved-trust.json"
+    approval_body = {"schema": "aql.paper.owner-trust-approval.v1", "trust_sha256": "a" * 64}
+    if case == "colocated_trust":
+        approval_body["trust_sha256"] = trust_pin
+    approval_pin = write(approval, approval_body)
+    if case == "substituted_approval":
+        write(approval, {**approval_body, "trust_sha256": trust_pin})
+
+    authorization = submission / "paper.json"
+    authorization_pin = write(authorization, {
+        "schema": "aql.pit-qualified-paper-request.v1", "trust": str(trust),
+        "bundle": None, "bundle_sha256": None, "plan": None, "plan_sha256": None,
+        "factory_result": None, "factory_result_sha256": None, "audit": None, "owner": None,
+        "output_root": str(tmp_path / "output"), "protected_roots": [], "policy": {},
+    })
+    approval_args = {} if case == "trust_hash_only" else {
+        "trust_approval_path": approval, "trust_approval_pin": approval_pin,
+    }
+    with pytest.raises(ValueError, match=reason):
+        register_qualified(authorization, authorization_pin, trust_pin=trust_pin, **approval_args)
+    assert not (tmp_path / "output").exists()

@@ -176,7 +176,8 @@ def run_synthetic_atlas_flow(tmp_path, monkeypatch):
 
 def test_synthetic_atlas_flow(tmp_path, monkeypatch):
     state = read_synthetic_core_flow(tmp_path, run_synthetic_atlas_flow(tmp_path, monkeypatch))
-    run_synthetic_factory_flow(tmp_path, state)
+    state = run_synthetic_factory_flow(tmp_path, state)
+    register_synthetic_paper_flow(tmp_path, state)
 
 
 def read_synthetic_core_flow(tmp_path, state):
@@ -286,3 +287,47 @@ def run_synthetic_factory_flow(tmp_path, state):
         "WAIT_NO_NEW_ELIGIBLE_JOB")
     assert runner.report(manifest, manifest_pin, output)["completed"] == 1
     return dict(state, factory=factory, factory_output=output / identity)
+
+
+def register_synthetic_paper_flow(tmp_path, state):
+    """Register the exact Factory result under a generated, local-only approval."""
+    from time import time_ns
+
+    from tools.atlas_paper_registration import register, register_qualified
+
+    approvals = tmp_path / "paper-approvals"
+    approvals.mkdir()
+    output = tmp_path / "paper-registrations"
+    output.mkdir()
+    now = time_ns() // 1000000
+    factory_path = state["factory_output"] / "private-research-evidence.json"
+    payload = fr.json.loads(factory_path.read_bytes())
+    evidence_pin = sha256(factory_path.read_bytes()).hexdigest()
+    assert evidence_pin == state["factory"]["evidence_sha256"]
+    approval = approvals / "approval.json"
+    body = dict(
+        schema="aql.local-paper-approval.v1", scope="SYNTHETIC_TESTED",
+        decision="APPROVED_SYNTHETIC_REHEARSAL", owner_reference="GENERATED_FIXTURE",
+        expires_ms=now + 60000, output_root=str(output), factory_evidence=str(factory_path),
+        factory_evidence_sha256=evidence_pin, strategy_sha256=payload["strategy_sha256"],
+        factory_package_sha256=state["factory"]["factory_package_sha256"], policy={},
+        trading_authority="NONE",
+    )
+    pin = _write(approval, body)
+    with pytest.raises(ValueError, match="REAL_PIT_OOS_BLOCKED"):
+        register_qualified(approval, pin, trust_pin="0" * 64, now_ms=now)
+    assert not list(output.iterdir())
+    registered = register(approval, pin, now_ms=now)
+    assert registered == register(approval, pin, now_ms=now)
+    assert registered["factory_evidence_sha256"] == evidence_pin
+    assert registered["scientific_status"] == "REAL_PIT_OOS_BLOCKED"
+    assert registered["orders"] == 0 and registered["trading_authority"] == "NONE"
+    assert registered["status"] == "REGISTERED_SYNTHETIC_PAPER"
+    assert (output / f"{pin}.json").is_file()
+    with pytest.raises(ValueError, match="REGISTRATION_APPROVAL"):
+        register(approval, pin, now_ms=body["expires_ms"])
+    invalid_pin = _write(approval, {**body, "strategy_sha256": "f" * 64})
+    with pytest.raises(ValueError, match="REGISTRATION_FACTORY_EVIDENCE"):
+        register(approval, invalid_pin, now_ms=now)
+    assert len(list(output.iterdir())) == 1
+    return dict(state, paper=registered)
