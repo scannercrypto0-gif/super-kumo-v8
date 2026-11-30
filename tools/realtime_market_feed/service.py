@@ -128,6 +128,11 @@ class Store:
           symbol TEXT NOT NULL, interval TEXT NOT NULL, open_ms INTEGER NOT NULL,
           receipt_json TEXT NOT NULL, receipt_sha256 TEXT NOT NULL,
           PRIMARY KEY(symbol, interval, open_ms));
+        CREATE TABLE IF NOT EXISTS final_bar_commit_witness(
+          symbol TEXT NOT NULL, interval TEXT NOT NULL, open_ms INTEGER NOT NULL,
+          lineage_sha256 TEXT NOT NULL, run_id TEXT NOT NULL,
+          commit_return_observed_at_ms INTEGER NOT NULL,
+          PRIMARY KEY(symbol, interval, open_ms));
         CREATE TABLE IF NOT EXISTS service_run(
           run_id TEXT PRIMARY KEY, producer_code_sha256 TEXT NOT NULL,
           symbols_json TEXT NOT NULL, requested_observe_seconds INTEGER NOT NULL,
@@ -398,6 +403,20 @@ class Store:
                         (run_id,at_ms,monotonic_ms,kind,detail) VALUES(?,?,?,?,?)""",
                         (self.active_run_id,received_ms,time.monotonic_ns()//1_000_000,
                          "FINAL_BAR_RECEIVED",symbol+":"+str(opened)))
+            if cur.rowcount == 1 and lineage_verified and self.active_run_id is not None:
+                # This clock is read after the bar/lineage transaction returns.
+                # A crash before the separate witness commit leaves the bar
+                # available for retrospective reads, but ineligible for research.
+                observed = utc_ms()
+                if observed >= received_ms and observed > closed:
+                    try:
+                        with self.db:
+                            self.db.execute("""INSERT INTO final_bar_commit_witness
+                              (symbol,interval,open_ms,lineage_sha256,run_id,commit_return_observed_at_ms)
+                              VALUES(?,'1m',?,?,?,?)""",
+                              (symbol, opened, receipt_sha, self.active_run_id, observed))
+                    except sqlite3.Error:
+                        LOG.exception("FINAL_BAR_COMMIT_WITNESS_WRITE_FAILED")
             if self._report_state is not None:
                 if gap_inserted:
                     self._report_state["gaps_detected_this_run"] += 1
