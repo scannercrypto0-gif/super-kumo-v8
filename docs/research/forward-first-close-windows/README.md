@@ -1,8 +1,10 @@
 # ATLAS #348 — handoff for one verified close on Windows
 
+[ابدأ هنا يا عزيز — دليل ويندوز المختصر](START-HERE-AR.md)
+
 **Release verified.** GitHub reports #348 merged into main from reviewed head `400152b365f22a36306f02f2d7e0023a12d1d27e` at `c052f3b5a6371343dbcf3043dc9dfc8ed4210657`. Candidate service SHA-256 is `ec216c43377d4cef30aaa4f2d53af2a5b0fa31150a932720967a0a1d6dd726c1`. The guide branch is for these companion files only. The runtime worktree comes from the merged release. Keep all four scripts together. Aziz or his designated Windows operator performs the steps.
 
-| Owner-approved candidate | Collection starts before | First witness expected from | Arm once at | Target close and cutoff | Policy expires |
+| Proposed slot, pending owner selection | Collection starts before | First witness expected from | Arm once at | Target close and cutoff | Policy expires |
 | --- | --- | --- | --- | --- | --- |
 | Dec 1, 2026 | 00:00 UTC / 03:00 Riyadh | 00:01 UTC / 03:01 Riyadh | 03:44 UTC / 06:44 Riyadh | 03:45 UTC / 06:45 Riyadh; attempt +25s | 03:46 UTC / 06:46 Riyadh |
 | Dec 2, 2026 fallback | 00:00 UTC / 03:00 Riyadh | 00:01 UTC / 03:01 Riyadh | 03:44 UTC / 06:44 Riyadh | 03:45 UTC / 06:45 Riyadh; attempt +25s | 03:46 UTC / 06:46 Riyadh |
