@@ -1,11 +1,10 @@
 param(
     [Parameter(Mandatory = $true)][ValidatePattern('^[a-f0-9]{40}$')][string]$ReleaseSha,
-    [Parameter(Mandatory = $true)][ValidateSet('2026-11-30','2026-12-01','2026-12-02')][string]$Date,
+    [Parameter(Mandatory = $true)][ValidateSet('2026-12-01')][string]$Date,
     [string]$Existing = 'C:\Users\dell\Documents\ATLAS-Launch-f1a0f3fc'
 )
 $ErrorActionPreference = 'Stop'
-$suffix = $Date.Replace('-', '')
-if ($Date -eq '2026-11-30') { $suffix += '-0930' }
+$suffix = $Date.Replace('-', '') + '-0600'
 $root = 'E:\ATLAS\ForwardFirstClose-' + $suffix
 $baseline = Join-Path $root 'baseline'
 $release = Join-Path $root 'release'

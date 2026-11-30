@@ -2,7 +2,11 @@ param(
     [Parameter(Mandatory = $true)][string]$Policy,
     [Parameter(Mandatory = $true)][ValidatePattern('^[a-f0-9]{64}$')][string]$PolicySha256,
     [Parameter(Mandatory = $true)][ValidatePattern('^[a-f0-9]{40}$')][string]$ExpectedCommit,
-    [switch]$Continuous
+    [switch]$Continuous,
+    [string]$OwnerGrant,
+    [ValidatePattern('^[a-f0-9]{64}$')][string]$OwnerGrantSha256,
+    [string]$PreviousGrant,
+    [ValidatePattern('^[a-f0-9]{64}$')][string]$PreviousGrantSha256
 )
 
 $ErrorActionPreference = 'Stop'
@@ -18,7 +22,16 @@ try {
         throw 'FORWARD_POLICY_PIN_MISMATCH'
     }
     if ($Continuous) {
-        py -3.12 -B -m tools.realtime_market_feed.close_pilot $policyPath $PolicySha256 --continuous
+        if (-not $OwnerGrant -or -not $OwnerGrantSha256) { throw 'FORWARD_CONTINUOUS_OWNER_GRANT_REQUIRED' }
+        if ([bool]$PreviousGrant -ne [bool]$PreviousGrantSha256) { throw 'FORWARD_PREVIOUS_GRANT_PAIR_REQUIRED' }
+        $grantPath = (Resolve-Path -LiteralPath $OwnerGrant).Path
+        $arguments = @('-3.12', '-B', '-m', 'tools.realtime_market_feed.close_pilot',
+            $policyPath, $PolicySha256, '--continuous', '--owner-grant', $grantPath, $OwnerGrantSha256)
+        if ($PreviousGrant) {
+            $priorGrantPath = (Resolve-Path -LiteralPath $PreviousGrant).Path
+            $arguments += @('--previous-grant', $priorGrantPath, $PreviousGrantSha256)
+        }
+        & py @arguments
         if ($LASTEXITCODE -ne 0) { throw 'FORWARD_CONTINUOUS_BLOCKED' }
         return
     }
