@@ -128,6 +128,11 @@ class Store:
           symbol TEXT NOT NULL, interval TEXT NOT NULL, open_ms INTEGER NOT NULL,
           receipt_json TEXT NOT NULL, receipt_sha256 TEXT NOT NULL,
           PRIMARY KEY(symbol, interval, open_ms));
+        CREATE TABLE IF NOT EXISTS final_bar_commit_witness(
+          symbol TEXT NOT NULL, interval TEXT NOT NULL, open_ms INTEGER NOT NULL,
+          lineage_sha256 TEXT NOT NULL, run_id TEXT NOT NULL,
+          commit_return_observed_at_ms INTEGER NOT NULL,
+          PRIMARY KEY(symbol, interval, open_ms));
         CREATE TABLE IF NOT EXISTS service_run(
           run_id TEXT PRIMARY KEY, producer_code_sha256 TEXT NOT NULL,
           symbols_json TEXT NOT NULL, requested_observe_seconds INTEGER NOT NULL,
@@ -242,7 +247,9 @@ class Store:
         try:
             health = self._bounded_reporter.poll()
             if health["status"] == "DEGRADED":
+                self._report_health = dict(health)
                 self._report_blocked = True
+                LOG.warning("OPTIONAL_REPORT_STOPPED reason=%s", health.get("reason", "UNKNOWN"))
                 return
             if (not force and self._report_last_submitted_ms is not None and
                     observed_ms-self._report_last_submitted_ms < 300_000):
@@ -398,6 +405,20 @@ class Store:
                         (run_id,at_ms,monotonic_ms,kind,detail) VALUES(?,?,?,?,?)""",
                         (self.active_run_id,received_ms,time.monotonic_ns()//1_000_000,
                          "FINAL_BAR_RECEIVED",symbol+":"+str(opened)))
+            if cur.rowcount == 1 and lineage_verified and self.active_run_id is not None:
+                # This clock is read after the bar/lineage transaction returns.
+                # A crash before the separate witness commit leaves the bar
+                # available for retrospective reads, but ineligible for research.
+                observed = utc_ms()
+                if observed >= received_ms and observed > closed:
+                    try:
+                        with self.db:
+                            self.db.execute("""INSERT INTO final_bar_commit_witness
+                              (symbol,interval,open_ms,lineage_sha256,run_id,commit_return_observed_at_ms)
+                              VALUES(?,'1m',?,?,?,?)""",
+                              (symbol, opened, receipt_sha, self.active_run_id, observed))
+                    except sqlite3.Error:
+                        LOG.exception("FINAL_BAR_COMMIT_WITNESS_WRITE_FAILED")
             if self._report_state is not None:
                 if gap_inserted:
                     self._report_state["gaps_detected_this_run"] += 1
@@ -427,6 +448,8 @@ class LiveService:
         self.stop = False
         self._recovery_lock = threading.Lock()
         self._recovering_symbols = set()
+        self._recovery_threads = {}
+        self._recovery_stopping = False
         self._recovery_last_attempt = {}
         self._progress_lock = threading.Lock()
         self._last_application_message = self.started
@@ -550,15 +573,26 @@ class LiveService:
     def _queue_gap_recovery(self, symbol: str) -> None:
         now = time.monotonic()
         with self._recovery_lock:
-            if symbol in self._recovering_symbols:
+            if self._recovery_stopping or symbol in self._recovering_symbols:
                 return
             last_attempt = self._recovery_last_attempt.get(symbol)
             if last_attempt is not None and now - last_attempt < 60:
                 return
             self._recovery_last_attempt[symbol] = now
             self._recovering_symbols.add(symbol)
-        worker = threading.Thread(target=self._recover_gaps, args=(symbol,), daemon=True)
-        worker.start()
+            worker = threading.Thread(target=self._recover_gaps, args=(symbol,), daemon=True)
+            self._recovery_threads[symbol] = worker
+            worker.start()
+
+    def drain_recovery(self, timeout_seconds=30):
+        """Stop admission and wait for already-owned REST workers to close SQLite."""
+        deadline = time.monotonic() + timeout_seconds
+        with self._recovery_lock:
+            self._recovery_stopping = True
+            workers = list(self._recovery_threads.values())
+        for worker in workers:
+            worker.join(max(0, deadline - time.monotonic()))
+        return not any(worker.is_alive() for worker in workers)
 
     def _recover_gaps(self, symbol: str) -> None:
         try:
@@ -578,6 +612,7 @@ class LiveService:
         finally:
             with self._recovery_lock:
                 self._recovering_symbols.discard(symbol)
+                self._recovery_threads.pop(symbol, None)
 
 
 def build_report(path: str | Path) -> dict:
@@ -642,15 +677,21 @@ def main() -> None:
     store = Store(db_path, bounded_report_root=args.bounded_report_root)
     run_id = store.begin_run(symbols, args.observe_seconds)
     store.event("SERVICE_START", f"symbols={len(symbols)}")
+    live = LiveService(symbols, store, args.observe_seconds)
     try:
-        LiveService(symbols, store, args.observe_seconds).run()
+        live.run()
     finally:
+        recovery_drained = live.drain_recovery()
+        if not recovery_drained:
+            store.event("RECOVERY_DRAIN_TIMEOUT")
         store.event("SERVICE_STOP")
         try:
             store.end_run(run_id)
         finally:
             store.close_reporting()
             store.db.close()
+        if not recovery_drained:
+            raise RuntimeError("RECOVERY_DRAIN_TIMEOUT")
 
 
 if __name__ == "__main__":

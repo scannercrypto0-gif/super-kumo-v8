@@ -166,6 +166,8 @@ def test_failed_report_never_rolls_back_source_or_retries_forever(tmp_path):
             store.ingest(packet(opened+60_000),received_ms=opened+120_000)
         assert store._report_blocked is True
         assert store.db.execute('SELECT count(*) FROM final_bar').fetchone()[0]==2
+        assert store.reporting_health == health
+        assert store._report_sequence == 2
     finally:store.close_reporting();store.db.close()
 
 
@@ -271,3 +273,27 @@ def test_missing_helper_import_degrades_but_native_runs(tmp_path):
             store.ingest(packet(NOW),received_ms=NOW+60_000)
         assert store.db.execute('SELECT count(*) FROM final_bar').fetchone()[0]==1
     finally:store.close_reporting();store.db.close()
+
+
+def test_removed_report_root_degrades_worker_without_stopping_native_ingest(tmp_path):
+    root=tmp_path/'reports';root.mkdir()
+    with patch.object(service,'utc_ms',return_value=NOW):
+        store=service.Store(tmp_path/'feed'/'db.sqlite',bounded_report_root=root)
+        store._bounded_reporter.timeout_seconds=3
+        store.begin_run(['btcusdt'],3600)
+        wait_report(store)
+    preserved=root.rename(tmp_path/'initial-reports')
+    try:
+        opened=NOW+300_000
+        with patch.object(service,'utc_ms',return_value=opened+60_000):
+            assert store.ingest(packet(opened),received_ms=opened+60_000)=='final_bar'
+        failed=wait_report(store)
+        assert failed['status']=='DEGRADED'
+        with patch.object(service,'utc_ms',return_value=opened+120_000):
+            assert store.ingest(packet(opened+60_000),received_ms=opened+120_000)=='final_bar'
+        assert store.reporting_health==failed
+        assert len(list(preserved.glob('*.json')))==1 and not root.exists()
+        assert store.db.execute('SELECT count(*) FROM final_bar_commit_witness').fetchone()==(2,)
+    finally:
+        store.close_reporting()
+        store.db.close()

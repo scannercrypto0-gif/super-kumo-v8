@@ -1,3 +1,4 @@
+from contextlib import closing
 import json
 import sqlite3
 
@@ -355,3 +356,77 @@ def test_failed_final_commit_cannot_refresh_progress(tmp_path,monkeypatch):
         assert service._last_final_bar==before
         assert store.db.execute('SELECT count(*) FROM final_bar').fetchone()[0]==0
     finally:store.db.close()
+
+
+@pytest.mark.parametrize("first_clock", [60005, 59999])
+def test_commit_witness_is_post_commit_and_never_backfilled(tmp_path, monkeypatch, first_clock):
+    path = tmp_path / "market.sqlite"
+    store = Store(path)
+    try:
+        run_id = store.begin_run(["btcusdt"], 60)
+        raw = json.dumps({"e": "kline", "s": "BTCUSDT", "k": {
+            "i": "1m", "t": 0, "T": 59999, "o": "1", "h": "2",
+            "l": "1", "c": "2", "v": "3", "n": 1, "x": True,
+        }})
+
+        def observe_committed_bar():
+            with closing(sqlite3.connect(path)) as reader:
+                assert reader.execute("SELECT COUNT(*) FROM final_bar_lineage").fetchone() == (1,)
+            return first_clock
+
+        monkeypatch.setattr("tools.realtime_market_feed.service.utc_ms", observe_committed_bar)
+        assert store.ingest(raw, 60001) == "final_bar"
+        monkeypatch.setattr("tools.realtime_market_feed.service.utc_ms", lambda: 60010)
+        assert store.ingest(raw, 60002) == "final_bar_no_progress"
+        rows = store.db.execute("""
+            SELECT w.run_id,w.commit_return_observed_at_ms,l.receipt_sha256
+            FROM final_bar_commit_witness AS w JOIN final_bar_lineage AS l
+            ON (w.symbol,w.interval,w.open_ms)=(l.symbol,l.interval,l.open_ms)
+            AND w.lineage_sha256=l.receipt_sha256
+        """).fetchall()
+        pin = store.db.execute("SELECT receipt_sha256 FROM final_bar_lineage").fetchone()[0]
+        assert rows == ([(run_id, first_clock, pin)] if first_clock >= 60001 else [])
+        from tools.realtime_market_feed.atlas_integration import project_feed_window
+        from tools.realtime_market_feed.service import PRODUCER_CODE_SHA256
+
+        kwargs = dict(symbol="BTCUSDT", start_ms=0, end_ms=60000,
+                      expected_producer_code_sha256=PRODUCER_CODE_SHA256,
+                      require_commit_witness=True, include_lineage_evidence=True)
+        if first_clock >= 60001:
+            value = project_feed_window(path, now_ms=60010, **kwargs)
+            assert value["bars"][0]["available_at_ms"] == first_clock
+            assert value["lineage"][0]["available_at_ms"] == 60001
+            with pytest.raises(ValueError, match="FEED_COMMIT_WITNESS_INVALID"):
+                project_feed_window(path, now_ms=60004, **kwargs)
+        else:
+            with pytest.raises(ValueError, match="FEED_COMMIT_WITNESS_MISSING"):
+                project_feed_window(path, now_ms=60010, **kwargs)
+    finally:
+        store.db.close()
+
+
+def test_recovery_drain_blocks_new_workers_and_reports_unfinished_worker(tmp_path, monkeypatch):
+    from threading import Event
+    from tools.realtime_market_feed import backfill
+    from tools.realtime_market_feed.service import LiveService
+
+    store = Store(tmp_path / "feed.sqlite")
+    entered, release = Event(), Event()
+    def held_recovery(*args, **kwargs):
+        entered.set()
+        assert release.wait(5)
+
+    monkeypatch.setattr(backfill, "recover_open_gaps", held_recovery)
+    live = LiveService(["btcusdt"], store)
+    try:
+        live._queue_gap_recovery("BTCUSDT")
+        assert entered.wait(2)
+        assert not live.drain_recovery(timeout_seconds=0)
+        live._queue_gap_recovery("ETHUSDT")
+        assert "ETHUSDT" not in live._recovery_threads
+        release.set()
+        assert live.drain_recovery(timeout_seconds=2)
+    finally:
+        release.set()
+        live.drain_recovery(timeout_seconds=2)
+        store.db.close()

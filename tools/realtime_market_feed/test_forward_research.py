@@ -58,7 +58,7 @@ try:
         baseline_root=args.pop("baseline_root"),
         dependency_root=args.pop("dependency_root"),
         warehouse_root=args.pop("warehouse_root"),
-        allow_synthetic_fixture=True)
+        allow_synthetic_fixture=True, warehouse_context=args.pop('warehouse_context',None))
     print(json.dumps({"ok":True,"result":result},sort_keys=True))
 except Exception as exc:
     print(json.dumps({"ok":False,"error":str(exc)},sort_keys=True))
@@ -106,7 +106,7 @@ def _config(start, count):
 
 def _call(tmp_path, source, start, end, *, count=12, mode=None,
           cutoff=None, expected_ws=PRODUCER_CODE_SHA256, bad_config_pin=False,
-          clock=None, baseline=BASELINE, dependencies=DEPENDENCIES):
+          clock=None, baseline=BASELINE, dependencies=DEPENDENCIES, warehouse_context=None):
     config, pin = _config(start, count)
     if bad_config_pin:
         pin = "0" * 64
@@ -125,7 +125,7 @@ def _call(tmp_path, source, start, end, *, count=12, mode=None,
         "expected_ws_producer_code_sha256": expected_ws,
         "expected_rest_producer_code_sha256": REST_CODE_SHA256,
         "baseline_root": str(baseline), "dependency_root": str(dependencies),
-        "warehouse_root": str(WAREHOUSE), "mode": mode,
+        "warehouse_root": str(WAREHOUSE), "mode": mode, "warehouse_context": warehouse_context,
     }
     request = tmp_path / ("call-" + str(time.time_ns()) + ".json")
     request.write_text(json.dumps(args), encoding="utf-8")
@@ -236,3 +236,291 @@ def test_missing_slot_open_gap_and_tampered_receipt_fail_closed(tmp_path):
                    "WHERE symbol='BTCUSDT' AND open_ms=?", (start3,))
     tampered = _call(tmp_path, source3, start3, end3)
     assert not tampered["ok"] and "LINEAGE" in tampered["error"]
+
+
+def test_scheduled_slot_replays_once_and_refuses_a_new_cutoff(tmp_path, monkeypatch):
+    from tools.realtime_market_feed import native_consumers
+
+    calls = []
+
+    def fake_consumer(feed, scratch, *, output_root, **kwargs):
+        calls.append(output_root)
+        return {"native_consumers": {"orders": 0, "trading_authority": "NONE"}}
+
+    monkeypatch.setattr(native_consumers, "run_generated_native_chain", fake_consumer)
+    args = dict(allow_synthetic_fixture=True, symbol="BTCUSDT", start_ms=0,
+                bar_count=8, decision_cutoff_ms=7200001,
+                clock_evidence={"observed_at_ms": 7200001},
+                expected_config_sha256="a" * 64,
+                expected_ws_producer_code_sha256="b" * 64,
+                expected_rest_producer_code_sha256=None)
+    feed, scratch, output = [tmp_path / name for name in ("feed", "scratch", "out")]
+    first = native_consumers.run_generated_slot_once(feed, scratch, output_root=output, **args)
+    assert first == native_consumers.run_generated_slot_once(
+        feed, scratch, output_root=output, **args)
+    assert len(calls) == 1
+    args["decision_cutoff_ms"] += 1
+    with pytest.raises(ValueError, match="017_OUTPUT_CONFLICT"):
+        native_consumers.run_generated_slot_once(feed, scratch, output_root=output, **args)
+    assert len(calls) == 1
+
+
+def test_original_forward_scope_rejects_untrusted_or_expired_grants(tmp_path, monkeypatch):
+    from tools.realtime_market_feed import native_consumers
+
+    def unexpected_analysis(*args, **kwargs):
+        pytest.fail("unapproved scope reached the source analyzer")
+
+    monkeypatch.setattr(native_consumers.fr, "analyze_forward_window", unexpected_analysis)
+    feed, scratch, output = [tmp_path / name for name in ("feed", "scratch", "out")]
+    run = native_consumers.run_authorized_native_chain
+    with pytest.raises(ValueError, match="NATIVE_FORWARD_AUTHORIZATION_REQUIRED"):
+        run(feed, scratch, output_root=output, authorization={}, expected_authorization_sha256="0" * 64)
+
+    scope = dict(schema="aql.forward.native-run-authority.v1",
+                 source_class="BINANCE_SPOT_PUBLIC_WEBSOCKET", rights_reference="fixture rights",
+                 custody_reference="fixture custody", feed_database=str(feed), feed_sha256="c" * 64,
+                 output_root=str(output), symbol="BTCUSDT", start_ms=0, end_ms=8000000,
+                 valid_until_ms=1, producer_sha256="a" * 64, config_sha256="b" * 64,
+                 trading_authority="NONE")
+    with pytest.raises(ValueError, match="NATIVE_FORWARD_SCOPE_MISMATCH"):
+        run(feed, scratch, output_root=output, authorization=scope,
+            expected_authorization_sha256=native_consumers.fr._sha(scope),
+            start_ms=0, bar_count=8, decision_cutoff_ms=7200001)
+    assert not output.exists()
+
+
+def test_close_dispatch_binds_context_and_keeps_daily_output_separate(tmp_path, monkeypatch):
+    from hashlib import sha256
+    from tools.realtime_market_feed import close_dispatch as dispatch
+
+    def write_input(name, value):
+        path = tmp_path / name
+        raw = dispatch.fr._canonical(value)
+        path.write_bytes(raw)
+        return path, sha256(raw).hexdigest()
+
+    out = tmp_path / "results"
+    authority, authority_pin = write_input("authority.json", {"output_root": str(out)})
+    close = 8100000
+    bar = dict(symbol="BTCUSDT", open_ms=7200000, close_exclusive_ms=close, sha256="a" * 64)
+    args = dict(symbol="BTCUSDT", start_ms=900000, bar_count=8, decision_cutoff_ms=close + 1,
+                clock_evidence={}, config={}, expected_config_sha256="b" * 64,
+                expected_ws_producer_code_sha256="c" * 64, expected_rest_producer_code_sha256=None,
+                baseline_root="baseline", dependency_root="kernel", warehouse_root="warehouse")
+    job = dict(schema="aql.forward.close-job.v1", feed_database="feed", research_database="scratch",
+               output_root=str(out), authorization_file=str(authority), authorization_sha256=authority_pin,
+               analysis=args, context_file="archive", context_sha256="d" * 64,
+               context_registry_sha256="e" * 64, context_end_ms=900000, holdout_start_ms=9000000)
+    path, pin = write_input("job.json", job)
+    plan, plan_pin = write_input("plan.json", dict(schema="aql.forward.close-tick.v1",
+                                                  job=str(path), job_sha256=pin))
+    context = dict(manifest_integrity_sha256="e" * 64, end_exclusive_ms=900000,
+                   decision_cutoff_ms=900000, query_sha256="f" * 64)
+    monkeypatch.setattr(dispatch, "query_export", lambda *a, **kw: context)
+
+    def native(*unused, **kwargs):
+        root = out / dispatch.fr._sha({"symbol": "BTCUSDT", "close_exclusive_ms": close})
+        root.mkdir(parents=True, exist_ok=True)
+        return {"receipt": {"receipt_sha256": "1" * 64, "window": {"projected_bar_sha256": [bar["sha256"]]}},
+                "latest_projected_bar": bar,
+                "native_consumers": {"orders": 0, "trading_authority": "NONE",
+                                     "factory_package_sha256": "2" * 64,
+                                     "secretary": {"sha256": "3" * 64, "state": "WAIT_AUTHENTICATED_PARENTS_AND_RESEARCH_REVIEW"}}}
+
+    monkeypatch.setattr(dispatch, "run_authorized_native_chain", native)
+    tick = dispatch.dispatch_batch(plan, plan_pin)
+    assert tick["status"] == "FORWARD_CLOSE_RESEARCH_COMPLETED"
+    result = next(out.glob("*/dispatch.json"))
+    original = result.read_bytes()
+    assert json.loads(original)["warehouse_context_query_sha256"] == "f" * 64
+
+    def daily_export(*a, **kw):
+        return {"end_exclusive_ms": close, "query_sha256": "4" * 64}, [bar]
+
+    monkeypatch.setattr(dispatch, "query_export", daily_export)
+    monkeypatch.setattr(dispatch, "reconcile_daily_bar", lambda *a: {"status": "MATCH"})
+    daily = result.with_name("daily-reconciliation.json")
+    with pytest.raises(ValueError, match="FORWARD_DAILY_HOLDOUT"):
+        dispatch.reconcile_close(result, tick["dispatch_sha256"], tmp_path / "daily.json",
+                                 "5" * 64, daily, holdout_start_ms=close - 1)
+    assert not daily.exists()
+    dispatch.reconcile_close(result, tick["dispatch_sha256"], tmp_path / "daily.json",
+                             "5" * 64, daily, holdout_start_ms=job["holdout_start_ms"])
+    assert daily.exists() and result.read_bytes() == original
+
+
+def test_forward_warmup_binds_only_contiguous_context_known_by_cutoff(tmp_path):
+    source = tmp_path / "feed.sqlite"
+    start, end = _feed(source)
+    rows = [{"bar_open_ms": opened, "bar_close_ms": opened + 899999,
+             "observation_lower_bound_ms": opened + 900000,
+             "open": 100, "high": 101, "low": 99, "close": 100, "volume": 1,
+             "bar_checksum": "a" * 64}
+            for opened in range(start - 7 * 900000, start, 900000)]
+    body = dict(source_availability="RETROSPECTIVE_NON_PIT", coverage="COMPLETE",
+                end_exclusive_ms=start, decision_cutoff_ms=start,
+                manifest_integrity_sha256="b" * 64, bars=rows)
+
+    def seal(value):
+        raw = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode()
+        return {**value, "query_sha256": hashlib.sha256(raw).hexdigest()}
+
+    context = seal(body)
+    result = _call(tmp_path, source, start, end, warehouse_context=context)
+    assert result["ok"], result
+    receipt = result["result"]["receipt"]
+    assert receipt["decision"]["evaluated_slot_count"] == 12
+    assert receipt["evidence"]["warehouse_warmup"]["query_sha256"] == context["query_sha256"]
+    assert receipt["evidence"]["warehouse_warmup"]["bar_sha256"] == ["a" * 64] * 7
+    rows[-1]["observation_lower_bound_ms"] = end + 1001
+    invalid = _call(tmp_path, source, start, end, warehouse_context=seal(body))
+    assert not invalid["ok"] and invalid["error"] == "ANALYZER_WAREHOUSE_WARMUP_CAUSALITY"
+
+
+@pytest.mark.parametrize("rolling", [False, True])
+def test_detached_snapshot_requires_all_minutes_by_cutoff_and_replays(tmp_path, monkeypatch, rolling):
+    from tools.realtime_market_feed import service
+    from tools.realtime_market_feed.close_snapshot import publish_close_snapshot
+
+    root = tmp_path / "upstream"
+    source = root / "feed.sqlite"
+    start = 1704153600000
+    minute = 60000
+    count = 15 if rolling else 8
+    minute_count = count * 15
+    end = start + minute_count * minute
+    store = FeedStore(source)
+    try:
+        store.begin_run(["btcusdt"], 86400)
+        for i in range(minute_count + (15 if rolling else 0)):
+            opened = start + i * minute
+            arrival = opened + minute
+            witness = arrival + (2000 if i == minute_count - 1 else 5)
+            monkeypatch.setattr(service, "utc_ms", lambda value=witness: value)
+            payload = {"e": "kline", "s": "BTCUSDT", "k": {
+                "i": "1m", "t": opened, "T": arrival - 1, "x": True,
+                "o": "1", "h": "2", "l": "1", "c": "1", "v": "3", "n": 1}}
+            assert store.ingest(json.dumps(payload), arrival) == "final_bar"
+    finally:
+        store.db.close()
+    hashes_before = hashlib.sha256(source.read_bytes()).hexdigest()
+    detached = tmp_path / "detached"
+    detached.mkdir()
+    target = detached / "snapshot.sqlite"
+    kwargs = dict(symbol="BTCUSDT", start_ms=start, close_ms=end,
+                  producer_code_sha256=PRODUCER_CODE_SHA256)
+    with pytest.raises(ValueError, match="CLOSE_SNAPSHOT_WAIT_MISSING_OR_LATE_MINUTE"):
+        publish_close_snapshot(source, target, cutoff_ms=end + 1000, **kwargs)
+    assert not target.exists()
+    before = publish_close_snapshot(source, target, cutoff_ms=end + 3000, **kwargs)
+    after = publish_close_snapshot(source, target, cutoff_ms=end + 3000, **kwargs)
+    assert before == after and before["minute_count"] == minute_count and before["orders"] == 0
+    assert hashlib.sha256(source.read_bytes()).hexdigest() == hashes_before
+    from aql.warehouse.engine import HistoricalWarehouse
+    from tests.test_warehouse import fixture, KEY
+    warehouse = HistoricalWarehouse(tmp_path / "warehouse-context", reserve=0, test_root=True)
+    raw, checksum = fixture(count=1440)
+    with warehouse.writer():
+        warehouse.import_archive(raw, checksum, KEY, observed_ms=start)
+    native = warehouse.query("15m", start - 7 * 900000, start,
+                             cutoff_ms=start, include_registry=True)
+    def sealed(path, value):
+        data = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode()
+        path.write_bytes(data)
+        return hashlib.sha256(data).hexdigest()
+
+    context = tmp_path / "context.json"
+    context_pin = sealed(context, native)
+    policy = tmp_path / "pilot.json"
+    config, config_pin = _config(start, count)
+    outputs = tmp_path / "outputs"
+    settings = {
+        "schema": "aql.forward.close-pilot-policy.v1", "source_database": str(source),
+        "staging_root": str(tmp_path / "pilot-stage"), "rights_reference": "GENERATED_FIXTURE",
+        "custody_reference": "GENERATED_FIXTURE",
+        "valid_until_ms": time.time_ns() // 1000000 + 60000, "trading_authority": "NONE",
+        "analysis": {"symbol": "BTCUSDT", "start_ms": start, "bar_count": count,
+                     "config": config, "expected_config_sha256": config_pin,
+                     "expected_ws_producer_code_sha256": PRODUCER_CODE_SHA256,
+                     "expected_rest_producer_code_sha256": None, "baseline_root": str(BASELINE),
+                     "dependency_root": str(DEPENDENCIES), "warehouse_root": str(WAREHOUSE)},
+        "job": {"research_database": str(tmp_path / "scratch.sqlite"), "output_root": str(outputs),
+                "context_file": str(context), "context_sha256": context_pin,
+                "context_registry_sha256": native["registry"]["snapshot_sha256"],
+                "context_end_ms": start, "holdout_start_ms": start + 86400000},
+    }
+    if rolling:
+        settings["forward_partition"] = {"dataset_id": "ATLAS-FORWARD-FIXTURE",
+                                         "earliest_open_ms": start}
+        for name in ("context_file", "context_sha256", "context_registry_sha256", "context_end_ms"):
+            settings["job"][name] = None
+        settings["job"]["holdout_start_ms"] = start - 86400000
+    policy_pin = sealed(policy, settings)
+    drive = """
+import json,sys
+from tools.realtime_market_feed import close_pilot
+close_pilot.time_ns=lambda: int(sys.argv[3])*1000000
+print(json.dumps(close_pilot.run_close_tick(sys.argv[1],sys.argv[2]),sort_keys=True))
+"""
+    def tick(at=end+3000):
+        run = subprocess.run([sys.executable, "-B", "-c", drive, str(policy), policy_pin, str(at)],
+                             cwd=ROOT, text=True, capture_output=True, timeout=90)
+        assert run.returncode == 0, run.stdout + run.stderr
+        return json.loads(run.stdout.splitlines()[-1])
+
+    first = tick()
+    assert first == tick()
+    assert first["status"] == "FORWARD_CLOSE_RESEARCH_COMPLETED"
+    assert first["secretary_status"] == "WAIT_AUTHENTICATED_PARENTS_AND_RESEARCH_REVIEW"
+    assert first["orders"] == 0 and first["trading_authority"] == "NONE"
+    from contextlib import closing
+    stores = list(outputs.glob("*/native/factory.sqlite"))
+    assert len(stores) == 1
+    with closing(sqlite3.connect(stores[0])) as db:
+        assert db.execute("SELECT count(*) FROM factory_h_research_results_v1").fetchone() == (1,)
+    with closing(sqlite3.connect(stores[0].parent / "secretary" / "warehouse.sqlite")) as db:
+        assert db.execute("SELECT count(*) FROM forward_research_wait_v1").fetchone() == (1,)
+    if rolling:
+        from tools.realtime_market_feed.first_close_readback import verify_first_close
+        verified = verify_first_close(first, policy, policy_pin)
+        assert verified["status"] == "FORWARD_FIRST_CLOSE_VERIFIED"
+        assert verified["orders"] == 0
+        with pytest.raises(ValueError, match="FIRST_CLOSE_SECRETARY_BINDING"):
+            verify_first_close({**first, "secretary_sha256": "0" * 64}, policy, policy_pin)
+        late = drive.replace('sys.argv[2])', 'sys.argv[2],fixed_close=True)')
+        failure = subprocess.run([sys.executable, "-B", "-c", late, str(policy), policy_pin,
+                                  str(end+900000+3000)], cwd=ROOT, text=True,
+                                 capture_output=True, timeout=90)
+        assert failure.returncode != 0 and "FIRST_CLOSE_TARGET_MISSED" in failure.stderr
+        second = tick(end+900000+3000)
+        assert second == tick(end+900000+3000)
+        assert second["secretary_sha256"] != first["secretary_sha256"]
+        assert second["orders"] == 0
+        result = json.loads(Path(second["dispatch_file"]).read_text())
+        assert result["slot"]["close_exclusive_ms"] == end + 900000
+        assert result["holdout_start_ms"] == start - 86400000
+        assert result["context_basis"] == "15_COMMIT_WITNESSED_FORWARD_WAREHOUSE_BARS"
+        assert result["warehouse_context_query_sha256"] is None
+        return
+    from tools.realtime_market_feed.close_dispatch import reconcile_close
+    daily_key = KEY.replace("2024-01-01", "2024-01-02")
+    raw, checksum = fixture(start=start, key=daily_key, count=1440)
+    next_day = start + 86400000
+    with warehouse.writer():
+        warehouse.import_archive(raw, checksum, daily_key, observed_ms=next_day)
+    archived = warehouse.query("15m", end - 900000, end,
+                               cutoff_ms=next_day, include_registry=True)
+    daily_path = tmp_path / "daily.json"
+    daily_pin = sealed(daily_path, archived)
+    dispatch_file = Path(first["dispatch_file"])
+    original_dispatch = dispatch_file.read_bytes()
+    report = reconcile_close(dispatch_file, first["dispatch_sha256"], daily_path,
+                             daily_pin, dispatch_file.with_name("daily-reconciliation.json"),
+                             holdout_start_ms=next_day)
+    assert report["match"]["status"] == "MATCH_IDEMPOTENT"
+    assert dispatch_file.read_bytes() == original_dispatch
+    with sqlite3.connect(source) as db:
+        db.execute("DELETE FROM final_bar_commit_witness WHERE open_ms=?", (start,))
+    with pytest.raises(ValueError, match="CLOSE_SNAPSHOT_WAIT_MISSING_OR_LATE_MINUTE"):
+        publish_close_snapshot(source, detached / "incomplete.sqlite", cutoff_ms=end + 3000, **kwargs)
