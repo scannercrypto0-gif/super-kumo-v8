@@ -2,7 +2,7 @@
 
 Engineering bridge only. The operator MUST independently authorize any original
 data read. No live query, capture, scheduler or new import runs by default.
-The lock covers native Registry source verification and the bounded query;
+The lock covers the pinned Registry tip and one authorized daily shard;
 we never copy live SQLite files or bypass the existing immutable 017 reader.
 """
 from __future__ import annotations
@@ -14,13 +14,14 @@ import json
 import os
 from pathlib import Path
 import sys
+from tempfile import TemporaryDirectory
 
 from aql.warehouse.engine import HistoricalWarehouse
-from aql.warehouse.registry import snapshot
+from tools.atlas_017_canonical_export import export as export_day
 from aql.warehouse.storage import canonical, need
 from research_wp_r0.aql_warehouse_research_export_v1 import query_export
 from tools.atlas_017_owner_one_shot import (
-    STEP, MIN_BARS, MAX_BARS, check_pin, detached_read_lock,
+    STEP, MIN_BARS, MAX_BARS, check_pin,
     prepare_intake, safe, write_immutable,
 )
 
@@ -63,10 +64,6 @@ def export_and_prepare(args, *, fixture_source=False):
          and escrow.parent.is_dir() and results.parent.is_dir()
          and not escrow.exists() and not results.exists(),
          "CORE017_CREATE_ONLY_ISOLATED_OUTPUT_ROOTS_REQUIRED")
-    need(not any(root.glob("bars/*.sqlite-wal"))
-         and not any(root.glob("bars/*.sqlite-shm"))
-         and not any(root.glob("bars/*.sqlite-journal")),
-         "CORE017_JOURNAL_OR_INCONSISTENT_SOURCE")
     registry_file = safe(root / "catalog" / "registry" /
                          ("snapshot-" + args.registry_sha256 + ".json"), required=False)
     need(registry_file.is_file() and registry_file.stat().st_size <= 1024 * 1024,
@@ -76,8 +73,7 @@ def export_and_prepare(args, *, fixture_source=False):
          and sha256(canonical({k: v for k, v in metadata.items()
                                if k != "snapshot_sha256"})).hexdigest() == args.registry_sha256,
          "CORE017_REGISTRY_METADATA_DIGEST")
-    # The original Warehouse snapshot is verified by a native full lineage
-    # walk, which could traverse Holdout. Reject BEFORE any such traversal.
+    # Preserve the original source-scope restriction on the pinned snapshot.
     need(type(metadata.get("last_open_ms")) is int
          and metadata["last_open_ms"] + 60000 <= args.holdout_start_ms,
          "CORE017_SOURCE_CONTAINS_SEALED_HOLDOUT_STOP")
@@ -89,35 +85,22 @@ def export_and_prepare(args, *, fixture_source=False):
              pair[0] <= args.allowed_start_ms < args.allowed_end_ms <= pair[1]
              for pair in metadata.get("covered_intervals", [])),
          "CORE017_NO_COVERED_WINDOW")
-    # Lock existing writer.lock, never create it, run migration or import.
-    # This locks out native writers throughout the native evidence traversal.
-    with detached_read_lock(root):
-        need(not any(root.glob("bars/*.sqlite-wal"))
-             and not any(root.glob("bars/*.sqlite-shm"))
-             and not any(root.glob("bars/*.sqlite-journal")),
-             "CORE017_JOURNAL_OR_INCONSISTENT_SOURCE")
-        warehouse = HistoricalWarehouse(root, test_root=fixture_source)
-        verified = snapshot(warehouse)
-        need(verified["snapshot_sha256"] == args.registry_sha256,
-             "CORE017_NATIVE_REGISTRY_DRIFT")
-        need(args.allowed_end_ms <= verified["as_of_ms"],
-             "CORE017_SOURCE_AVAILABILITY_CUTOFF")
-        native = warehouse.query(
-            "15m", args.allowed_start_ms, args.allowed_end_ms,
-            cutoff_ms=verified["as_of_ms"], max_bars=MAX_BARS,
-            include_registry=True)
-        # Query rereads the Registry seal after the bounded projection.
-        need(native["registry"]["snapshot_sha256"] == args.registry_sha256,
-             "CORE017_QUERY_REGISTRY_DRIFT")
-        raw = json.dumps(native, sort_keys=True, separators=(",", ":"),
-                         allow_nan=False).encode("utf-8")
-        need(0 < len(raw) <= 8 * 1024 * 1024, "CORE017_NATIVE_EXPORT_SIZE")
-
-    # Publish only AFTER the source lock has been released. No source writes.
-    escrow.mkdir()
-    target = escrow / "native-query.json"
-    write_immutable(target, raw)
-    pin = sha256(raw).hexdigest()
+    # The bounded exporter checks the pinned generation under the writer lock
+    # before reading any shard or archive bytes. It never scans the Warehouse.
+    with TemporaryDirectory(prefix=".core017-", dir=escrow.parent) as staging:
+        staged = Path(staging) / "native-query.json"
+        source = export_day(
+            HistoricalWarehouse(root, test_root=fixture_source), staged,
+            registry_sha256=args.registry_sha256, begin=args.allowed_start_ms,
+            end=args.allowed_end_ms, holdout_start=args.holdout_start_ms,
+            rights_ref=args.rights_reference, custody_ref=args.custody_reference,
+            live_access_ref=args.source_authorization_reference,
+            valid_until_ms=args.valid_until_ms,
+        )
+        escrow.mkdir()
+        target = escrow / "native-query.json"
+        write_immutable(target, staged.read_bytes())
+    pin = source["export_sha256"]
     query = query_export(target, expected_sha256=pin)
     need(query["manifest_integrity_sha256"] == args.registry_sha256,
          "CORE017_EXPORT_REGISTRY_PIN")
