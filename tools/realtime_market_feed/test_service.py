@@ -1,3 +1,4 @@
+from contextlib import closing
 import json
 import sqlite3
 
@@ -369,7 +370,7 @@ def test_commit_witness_is_post_commit_and_never_backfilled(tmp_path, monkeypatc
         }})
 
         def observe_committed_bar():
-            with sqlite3.connect(path) as reader:
+            with closing(sqlite3.connect(path)) as reader:
                 assert reader.execute("SELECT COUNT(*) FROM final_bar_lineage").fetchone() == (1,)
             return first_clock
 
@@ -385,5 +386,20 @@ def test_commit_witness_is_post_commit_and_never_backfilled(tmp_path, monkeypatc
         """).fetchall()
         pin = store.db.execute("SELECT receipt_sha256 FROM final_bar_lineage").fetchone()[0]
         assert rows == ([(run_id, first_clock, pin)] if first_clock >= 60001 else [])
+        from tools.realtime_market_feed.atlas_integration import project_feed_window
+        from tools.realtime_market_feed.service import PRODUCER_CODE_SHA256
+
+        kwargs = dict(symbol="BTCUSDT", start_ms=0, end_ms=60000,
+                      expected_producer_code_sha256=PRODUCER_CODE_SHA256,
+                      require_commit_witness=True, include_lineage_evidence=True)
+        if first_clock >= 60001:
+            value = project_feed_window(path, now_ms=60010, **kwargs)
+            assert value["bars"][0]["available_at_ms"] == first_clock
+            assert value["lineage"][0]["available_at_ms"] == 60001
+            with pytest.raises(ValueError, match="FEED_COMMIT_WITNESS_INVALID"):
+                project_feed_window(path, now_ms=60004, **kwargs)
+        else:
+            with pytest.raises(ValueError, match="FEED_COMMIT_WITNESS_MISSING"):
+                project_feed_window(path, now_ms=60010, **kwargs)
     finally:
         store.db.close()
