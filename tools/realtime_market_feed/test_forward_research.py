@@ -58,7 +58,7 @@ try:
         baseline_root=args.pop("baseline_root"),
         dependency_root=args.pop("dependency_root"),
         warehouse_root=args.pop("warehouse_root"),
-        allow_synthetic_fixture=True)
+        allow_synthetic_fixture=True, warehouse_context=args.pop('warehouse_context',None))
     print(json.dumps({"ok":True,"result":result},sort_keys=True))
 except Exception as exc:
     print(json.dumps({"ok":False,"error":str(exc)},sort_keys=True))
@@ -106,7 +106,7 @@ def _config(start, count):
 
 def _call(tmp_path, source, start, end, *, count=12, mode=None,
           cutoff=None, expected_ws=PRODUCER_CODE_SHA256, bad_config_pin=False,
-          clock=None, baseline=BASELINE, dependencies=DEPENDENCIES):
+          clock=None, baseline=BASELINE, dependencies=DEPENDENCIES, warehouse_context=None):
     config, pin = _config(start, count)
     if bad_config_pin:
         pin = "0" * 64
@@ -125,7 +125,7 @@ def _call(tmp_path, source, start, end, *, count=12, mode=None,
         "expected_ws_producer_code_sha256": expected_ws,
         "expected_rest_producer_code_sha256": REST_CODE_SHA256,
         "baseline_root": str(baseline), "dependency_root": str(dependencies),
-        "warehouse_root": str(WAREHOUSE), "mode": mode,
+        "warehouse_root": str(WAREHOUSE), "mode": mode, "warehouse_context": warehouse_context,
     }
     request = tmp_path / ("call-" + str(time.time_ns()) + ".json")
     request.write_text(json.dumps(args), encoding="utf-8")
@@ -348,3 +348,31 @@ def test_close_dispatch_binds_context_and_keeps_daily_output_separate(tmp_path, 
     dispatch.reconcile_close(result, tick["dispatch_sha256"], tmp_path / "daily.json",
                              "5" * 64, daily, holdout_start_ms=job["holdout_start_ms"])
     assert daily.exists() and result.read_bytes() == original
+
+
+def test_forward_warmup_binds_only_contiguous_context_known_by_cutoff(tmp_path):
+    source = tmp_path / "feed.sqlite"
+    start, end = _feed(source)
+    rows = [{"bar_open_ms": opened, "bar_close_ms": opened + 899999,
+             "observation_lower_bound_ms": opened + 900000,
+             "open": 100, "high": 101, "low": 99, "close": 100, "volume": 1,
+             "bar_checksum": "a" * 64}
+            for opened in range(start - 7 * 900000, start, 900000)]
+    body = dict(source_availability="RETROSPECTIVE_NON_PIT", coverage="COMPLETE",
+                end_exclusive_ms=start, decision_cutoff_ms=start,
+                manifest_integrity_sha256="b" * 64, bars=rows)
+
+    def seal(value):
+        raw = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode()
+        return {**value, "query_sha256": hashlib.sha256(raw).hexdigest()}
+
+    context = seal(body)
+    result = _call(tmp_path, source, start, end, warehouse_context=context)
+    assert result["ok"], result
+    receipt = result["result"]["receipt"]
+    assert receipt["decision"]["evaluated_slot_count"] == 12
+    assert receipt["evidence"]["warehouse_warmup"]["query_sha256"] == context["query_sha256"]
+    assert receipt["evidence"]["warehouse_warmup"]["bar_sha256"] == ["a" * 64] * 7
+    rows[-1]["observation_lower_bound_ms"] = end + 1001
+    invalid = _call(tmp_path, source, start, end, warehouse_context=seal(body))
+    assert not invalid["ok"] and invalid["error"] == "ANALYZER_WAREHOUSE_WARMUP_CAUSALITY"
