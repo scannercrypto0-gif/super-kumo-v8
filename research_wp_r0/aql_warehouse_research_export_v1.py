@@ -16,7 +16,7 @@ def need(ok, code):
         raise ValueError(code)
 
 
-def query_export(path, *, expected_sha256):
+def query_export(path, *, expected_sha256, include_native_rows=False):
     """Read a native query(include_registry=True) JSON object from detached custody."""
     path = Path(path).absolute()
     for component in (path, *path.parents):
@@ -70,4 +70,7 @@ def query_export(path, *, expected_sha256):
                 missing_bar_opens=[], required_bar_count=len(bars), available_bar_count=len(bars),
                 bars=bars, source_availability="RETROSPECTIVE_NON_PIT", historical_pit="NOT_ATTESTED",
                 universe="NOT_ATTESTED")
-    return {**body, "query_sha256": digest(body)}
+    query = {**body, "query_sha256": digest(body)}
+    if include_native_rows:
+        return query, source["bars"]
+    return query
