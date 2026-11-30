@@ -73,6 +73,7 @@ def register_qualified(authorization_path, authorization_pin, *, trust_pin, now_
     The witness bundle is a prerequisite. Separate Audit and owner signatures
     decide qualification and local Paper registration for the exact result.
     """
+    from research_wp_r0.frozen_research_plan import verify_research_plan
     from tools.pit_oos_readiness.proof import (
         ROLES, public_key_identity, verify_bundle, verify_signature,
     )
@@ -110,7 +111,9 @@ def register_qualified(authorization_path, authorization_pin, *, trust_pin, now_
          and owner.get("policy_sha256") == policy_pin
          and owner.get("output_root") == authorization["output_root"]
          and owner.get("protected_roots") == authorization["protected_roots"]
-         and type(owner.get("expires_ms")) is int and 0 <= now < owner["expires_ms"],
+         and all(type(value) is int for value in
+                 (audit.get("reviewed_ms"), owner.get("approved_ms"), owner.get("expires_ms")))
+         and 0 <= audit["reviewed_ms"] <= owner["approved_ms"] <= now < owner["expires_ms"],
          "QUALIFIED_PAPER_OWNER_SCOPE")
 
     bundle_path = _safe_generated_path(authorization["bundle"], generated=False)
@@ -137,6 +140,9 @@ def register_qualified(authorization_path, authorization_pin, *, trust_pin, now_
          and proof["bundle_sha256"] == authorization["bundle_sha256"]
          and proof["plan_sha256"] == authorization["plan_sha256"], "REAL_PIT_OOS_BLOCKED")
 
+    plan = verify_research_plan(plan_raw, authorization["plan_sha256"])
+    need(bundle["owner"]["payload"]["oos_end_ms"] <= audit["reviewed_ms"],
+         "QUALIFIED_AUDIT_BEFORE_OOS_COMPLETION")
     factory = read(result_path, authorization["factory_result_sha256"])
     need(type(factory) is dict and factory.get("schema") == "aql.factory.prospective-result.v1"
          and factory.get("evidence_grade") == "REAL_PROSPECTIVE_PIT_OOS"
@@ -146,6 +152,7 @@ def register_qualified(authorization_path, authorization_pin, *, trust_pin, now_
          and factory.get("trading_authority") == "NONE"
          and type(factory.get("orders")) is int and factory["orders"] == 0
          and sha(factory.get("strategy_sha256")) and sha(factory.get("factory_package_sha256"))
+         and any(item["strategy_digest"] == factory["strategy_sha256"] for item in plan["candidates"])
          and factory["strategy_sha256"] == audit.get("strategy_sha256") == owner.get("strategy_sha256"),
          "REAL_PIT_OOS_BLOCKED")
     receipt = dict(
