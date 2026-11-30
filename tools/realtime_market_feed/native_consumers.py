@@ -219,3 +219,59 @@ def run_generated_native_chain(feed_database, research_database, *, output_root,
         expected_strategy_definition_sha256=analysis_arguments["config"]["strategy_definition_sha256"],
         expected_config_sha256=analysis_arguments["expected_config_sha256"])
     return {**value, "native_consumers": result}
+
+
+def run_generated_slot_once(feed_database, research_database, *, output_root, **analysis_arguments):
+    """Run a generated scheduled close once, with a pinned retry intent."""
+    from tools.atlas_017_owner_one_shot import write_immutable
+    from tools.atlas_018_research_tick import exclusive
+
+    fr._need(analysis_arguments.get("allow_synthetic_fixture") is True,
+             "NATIVE_ORIGINAL_RUN_AUTHORIZATION_NOT_IMPLEMENTED")
+    source = _safe_generated_database(feed_database)
+    scratch = _safe_generated_database(research_database)
+    fr._need(source != scratch, "NATIVE_SOURCE_OUTPUT_COLLISION")
+    root = _safe_generated_path(output_root)
+    fr._need(all(not fr._is_under(path, root) and not fr._is_under(root, path)
+                 for path in (source, scratch)), "NATIVE_SOURCE_OUTPUT_COLLISION")
+    symbol = analysis_arguments["symbol"]
+    start = analysis_arguments["start_ms"]
+    count = analysis_arguments["bar_count"]
+    fr._need(type(symbol) is str and symbol.isalnum() and symbol == symbol.upper()
+             and type(start) is int and start >= 0 and start % fr.STEP_MS == 0
+             and type(count) is int and 8 <= count <= fr.MAX_15M_BARS_PER_READ,
+             "NATIVE_SLOT_IDENTITY")
+    slot = {"symbol": symbol, "close_exclusive_ms": start + count * fr.STEP_MS}
+    slot_root = _safe_generated_path(root / fr._sha(slot))
+    # Pin the input clock and config before any execution. A restart may
+    # finish this exact intent but cannot choose a later cutoff for the slot.
+    intent = {
+        "slot": slot, "source": str(source), "scratch": str(scratch),
+        "start_ms": start, "bar_count": count,
+        "decision_cutoff_ms": analysis_arguments["decision_cutoff_ms"],
+        "clock_evidence": analysis_arguments["clock_evidence"],
+        "config_sha256": analysis_arguments["expected_config_sha256"],
+        "ws_producer_code_sha256": analysis_arguments["expected_ws_producer_code_sha256"],
+        "rest_producer_code_sha256": analysis_arguments["expected_rest_producer_code_sha256"],
+    }
+    slot_root.mkdir(parents=True, exist_ok=True)
+    with exclusive(slot_root):
+        intent_file = _safe_generated_path(slot_root / "intent.json")
+        result_file = _safe_generated_path(slot_root / "result.json")
+        write_immutable(intent_file, fr._canonical(intent))
+        if result_file.exists():
+            record = json.loads(result_file.read_bytes())
+            fr._need(record["intent_sha256"] == fr._sha(intent)
+                     and record["result_sha256"] == fr._sha(record["result"]),
+                     "NATIVE_SLOT_REPLAY_DRIFT")
+            return record["result"]
+        result = run_generated_native_chain(
+            source, scratch, output_root=slot_root / "native", **analysis_arguments)
+        fr._need(result["native_consumers"]["orders"] == 0
+                 and result["native_consumers"]["trading_authority"] == "NONE",
+                 "NATIVE_SLOT_AUTHORITY")
+        write_immutable(result_file, fr._canonical({
+            "intent_sha256": fr._sha(intent), "result_sha256": fr._sha(result),
+            "result": result,
+        }))
+        return result
