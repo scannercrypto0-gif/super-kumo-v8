@@ -116,6 +116,11 @@ def run_close_tick(policy_path, expected_policy_sha256):
                 }},
             })
         fr._load_kernel(a['baseline_root'], a['dependency_root'])
+        import research_wp_r0
+
+        local_exports = str(Path(__file__).resolve().parents[2] / 'research_wp_r0')
+        if local_exports not in research_wp_r0.__path__:
+            research_wp_r0.__path__.append(local_exports)
         dispatched = dispatch_close(known_job, job_pin)
         dispatch_file = output / fr._sha(dispatched["slot"]) / "dispatch.json"
         evidence = {"status": "FORWARD_CLOSE_RESEARCH_COMPLETED",
