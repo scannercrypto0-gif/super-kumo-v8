@@ -34,7 +34,7 @@ def _need(ok, code):
         raise ValueError("FORWARD_SECRETARY_" + code)
 
 
-def validate_wait_receipt(receipt):
+def validate_wait_receipt(receipt, *, evidence_grade="GENERATED_NATIVE_INTERFACE_TEST"):
     _need(type(receipt) is dict and set(receipt) == FIELDS | {"sha256"}, "FIELDS")
     body = {k: v for k, v in receipt.items() if k != "sha256"}
     _need(receipt["schema"] == SCHEMA and receipt["sha256"] == digest(body), "SEAL")
@@ -44,7 +44,7 @@ def validate_wait_receipt(receipt):
         "analysis_receipt_sha256", "source_snapshot_sha256", "factory_package_sha256",
         "lab_sha256", "strategy_definition_sha256", "config_sha256")), "PARENTS")
     _need(receipt["source_class"] == "FORWARD_UNQUALIFIED" and
-          receipt["evidence_grade"] == "GENERATED_NATIVE_INTERFACE_TEST" and
+          receipt["evidence_grade"] == evidence_grade and
           receipt["state"] == "WAIT_AUTHENTICATED_PARENTS_AND_RESEARCH_REVIEW" and
           all(receipt[k] is None for k in ("core_245_sha256", "core_253_sha256",
               "source_ack_sha256", "strategy_approval_sha256", "factory_consumer_ack_sha256")) and
@@ -56,13 +56,16 @@ def validate_wait_receipt(receipt):
     return receipt
 
 
-def _generated_root(root):
+def _output_root(root, *, authorized_root=None):
     """Reject direct-call original paths and linked SQLite/sidecar destinations."""
     location = Path(root).absolute()
-    try:
-        location.resolve().relative_to(Path(tempfile.gettempdir()).resolve())
-    except ValueError:
-        raise ValueError("FORWARD_SECRETARY_GENERATED_ROOT_OUTSIDE_TEMP") from None
+    if authorized_root is None:
+        try:
+            location.resolve().relative_to(Path(tempfile.gettempdir()).resolve())
+        except ValueError:
+            raise ValueError("FORWARD_SECRETARY_GENERATED_ROOT_OUTSIDE_TEMP") from None
+    else:
+        _need(location == Path(authorized_root).absolute() / "secretary", "AUTHORIZED_ROOT_MISMATCH")
     database = location / "warehouse.sqlite"
     paths = (location, *location.parents, database,
              Path(str(database) + "-wal"), Path(str(database) + "-shm"), Path(str(database) + "-journal"))
@@ -78,10 +81,12 @@ def _generated_root(root):
     return location
 
 
-def route_forward_wait(root, receipt):
+def route_forward_wait(root, receipt, *, authorized_root=None):
     """Append once via native Core connection; retry/readback return identical bytes."""
-    validate_wait_receipt(receipt)
-    root = _generated_root(root)
+    grade = ("GENERATED_NATIVE_INTERFACE_TEST" if authorized_root is None
+             else "OWNER_HOST_FORWARD_RESEARCH_PENDING_AUDIT")
+    validate_wait_receipt(receipt, evidence_grade=grade)
+    root = _output_root(root, authorized_root=authorized_root)
     from research_wp_r0.aql_core_backbone_local_v1 import _connect
     encoded = json.dumps(receipt, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
     con = _connect(root)
@@ -98,19 +103,21 @@ def route_forward_wait(root, receipt):
         raise
     finally:
         con.close()
-    return read_forward_wait(root, receipt["experiment_id"])
+    return read_forward_wait(root, receipt["experiment_id"], authorized_root=authorized_root)
 
 
-def read_forward_wait(root, experiment_id):
+def read_forward_wait(root, experiment_id, *, authorized_root=None):
     """Read an existing isolated Secretary DB without creating tables or files."""
     import sqlite3
-    path = _generated_root(root) / "warehouse.sqlite"
+    path = _output_root(root, authorized_root=authorized_root) / "warehouse.sqlite"
     _need(path.is_file() and not path.is_symlink(), "STORE_MISSING")
     con = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
     try:
         row = con.execute(f"SELECT sha,document FROM {TABLE} WHERE experiment_id=?", (experiment_id,)).fetchone()
         _need(row is not None, "MISSING")
-        receipt = validate_wait_receipt(json.loads(row[1]))
+        grade = ("GENERATED_NATIVE_INTERFACE_TEST" if authorized_root is None
+                 else "OWNER_HOST_FORWARD_RESEARCH_PENDING_AUDIT")
+        receipt = validate_wait_receipt(json.loads(row[1]), evidence_grade=grade)
         _need(receipt["experiment_id"] == experiment_id and receipt["sha256"] == row[0], "READBACK")
         return receipt
     finally:
