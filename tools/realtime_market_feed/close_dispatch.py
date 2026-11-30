@@ -41,7 +41,7 @@ def dispatch_close(job_path, expected_job_sha256):
              and 8 <= count <= fr.MAX_15M_BARS_PER_READ
              and start + count * fr.STEP_MS <= cutoff
              and type(job["context_end_ms"]) is int
-             and 0 < job["context_end_ms"] <= min(start, job["holdout_start_ms"]),
+             and 0 < job["context_end_ms"] == start <= job["holdout_start_ms"],
              "FORWARD_JOB_CLOSE_SCOPE")
     context = query_export(job["context_file"], expected_sha256=job["context_sha256"])
     fr._need(context["manifest_integrity_sha256"] == job["context_registry_sha256"]
@@ -49,8 +49,8 @@ def dispatch_close(job_path, expected_job_sha256):
              and context["end_exclusive_ms"] == job["context_end_ms"]
              and context["decision_cutoff_ms"] <= cutoff,
              "FORWARD_JOB_WAREHOUSE_CONTEXT_UNAVAILABLE")
-    # Archive context is published as provenance, never inserted in the
-    # forward indicator window or used to backdate an unavailable input.
+    # The analyzer uses only a contiguous, available prefix as warmup.
+    # This never changes the forward source census or publishes old signals.
     out = _safe_generated_path(job["output_root"], generated=False)
     fr._need(scope.get("output_root") == str(out), "FORWARD_JOB_OUTPUT_SCOPE")
     end = start + count * fr.STEP_MS
@@ -58,7 +58,8 @@ def dispatch_close(job_path, expected_job_sha256):
     result_path = _safe_generated_path(out / fr._sha(slot) / "dispatch.json", generated=False)
     result = run_authorized_native_chain(
         job["feed_database"], job["research_database"], output_root=out,
-        authorization=scope, expected_authorization_sha256=job["authorization_sha256"], **args)
+        authorization=scope, expected_authorization_sha256=job["authorization_sha256"],
+        warehouse_context=context, **args)
     receipt = result["receipt"]
     latest = result["latest_projected_bar"]
     native = result["native_consumers"]
