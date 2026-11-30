@@ -283,3 +283,60 @@ def test_native_finalizer_never_publishes_if_real_wal_changes_during_verificatio
     assert not state['result']['operational_accepted']
     assert not list(capture.glob('source-final-*.json'))
     assert not list(capture.glob('.native-final-*'))
+
+
+def test_retained_daily_tick_waits_and_replays_without_duplicate_source(tmp_path, monkeypatch):
+    from hashlib import sha256
+
+    from tests.test_warehouse import DAY, START, fixture, warehouse
+    from tools.realtime_market_feed import continuous_daily
+
+    tick = continuous_daily.tick
+
+    roots = {name: tmp_path / name for name in ("archive", "report", "policy", "protected")}
+    for root in roots.values():
+        root.mkdir()
+    wh = warehouse(tmp_path / "warehouse")
+    with wh.writer():
+        pass
+    monkeypatch.setattr(continuous_daily, "HistoricalWarehouse", lambda root: warehouse(root))
+    archive = roots["archive"] / "BTCUSDT-1m-2024-01-01.zip"
+    raw, checksum = fixture()
+    policy = dict(
+        schema="aql.continuous-retained-daily.v1", trading_authority="NONE",
+        rights_reference="GENERATED", custody_reference="GENERATED", source_day_ms=START,
+        valid_until_ms=START + 2 * DAY, archive=str(archive),
+        holdout_start_ms=START + DAY, forward_partition=None,
+        zip_sha256=sha256(raw).hexdigest(), checksum_sha256=sha256(checksum).hexdigest(),
+        warehouse_root=str(wh.root), report_root=str(roots["report"]),
+        protected_roots=[str(roots["protected"])],
+    )
+    policy_path = roots["policy"] / "daily.json"
+    config = json.dumps(policy).encode()
+    policy_path.write_bytes(config)
+    pin = sha256(config).hexdigest()
+    assert tick(policy_path, pin, now_ms=START + DAY)["status"] == "WAIT_DAILY_PUBLICATION"
+    assert not list(roots["report"].iterdir())
+    archive.write_bytes(raw)
+    archive.with_name(archive.name + ".CHECKSUM").write_bytes(checksum)
+    first = tick(policy_path, pin, now_ms=START + DAY)
+    replay = tick(policy_path, pin, now_ms=START + DAY + 1000)
+    assert first == replay
+    assert first["orders"] == 0
+    assert len(list(roots["report"].glob("daily-*.json"))) == 1
+    assert len(wh.report()["registry"]["sources"]) == 1
+    blocked = json.dumps({**policy, "holdout_start_ms": START}).encode()
+    policy_path.write_bytes(blocked)
+    with pytest.raises(ValueError, match="CONTINUOUS_DAILY_HOLDOUT_SCOPE"):
+        tick(policy_path, sha256(blocked).hexdigest(), now_ms=START + DAY)
+
+    forward = json.dumps({
+        **policy, "holdout_start_ms": START - DAY, "warehouse_root": None,
+        "forward_partition": {"dataset_id": "ATLAS-FORWARD-GENERATED", "earliest_open_ms": START},
+    }).encode()
+    policy_path.write_bytes(forward)
+    notice = tick(policy_path, sha256(forward).hexdigest(), now_ms=START + DAY)
+    assert notice["status"] == "FORWARD_DAILY_RETAINED_VERIFIED"
+    assert notice["warehouse_status"] == "UNCHANGED"
+    assert notice["source_class"] == "RETROSPECTIVE_NON_PIT"
+    assert len(wh.report()["registry"]["sources"]) == 1
