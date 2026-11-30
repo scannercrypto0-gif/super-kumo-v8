@@ -333,7 +333,7 @@ def run_authorized_native_chain(feed_database, research_database, *, output_root
              "NATIVE_DETACHED_SNAPSHOT_REQUIRED")
     with source.open("rb") as handle:
         header = handle.read(100)
-        fr._need(header[:16] == b"SQLite format 3\\0" and header[18:20] == b"\\x01\\x01",
+        fr._need(header[:16] == b"SQLite format 3\0" and header[18:20] == b"\x01\x01",
                  "NATIVE_DETACHED_SNAPSHOT_REQUIRED")
         handle.seek(0)
         fr._need(file_digest(handle, "sha256").hexdigest() == authorization["feed_sha256"],
