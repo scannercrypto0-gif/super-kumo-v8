@@ -365,7 +365,8 @@ def analyze_forward_window(feed_database, research_database, *, symbol, start_ms
         expected_strategy_definition_sha256=kernel["definition"].digest,
         expected_config_sha256=expected_config_sha256,
     )
-    return {"receipt": receipt, "factory_forward_intake": factory}
+    return {"receipt": receipt, "factory_forward_intake": factory,
+            "latest_projected_bar": latest}
 
 
 def verify_factory_forward_receipt(receipt, *, expected_adapter_code_sha256,
