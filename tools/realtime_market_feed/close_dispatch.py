@@ -110,12 +110,28 @@ def reconcile_close(result_path, expected_result_sha256, daily_path, daily_sha25
     return report
 
 
+def dispatch_batch(plan_path, expected_plan_sha256):
+    """One scheduler tick admits at most one exact close job."""
+    plan = _pinned(plan_path, expected_plan_sha256)
+    fr._need(type(plan) is dict and set(plan) == {"schema", "job", "job_sha256"}
+             and plan["schema"] == "aql.forward.close-tick.v1", "FORWARD_TICK_SCHEMA")
+    if plan["job"] is None:
+        fr._need(plan["job_sha256"] is None, "FORWARD_TICK_EMPTY_PIN")
+        return {"status": "WAIT_NO_ELIGIBLE_CLOSE", "orders": 0}
+    result = dispatch_close(plan["job"], plan["job_sha256"])
+    return {"status": "FORWARD_CLOSE_RESEARCH_COMPLETED", "slot": result["slot"],
+            "dispatch_sha256": fr._sha(result), "orders": 0}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="mode", required=True)
     close = sub.add_parser("close")
     close.add_argument("job", type=Path)
     close.add_argument("job_sha256")
+    tick = sub.add_parser("tick")
+    tick.add_argument("plan", type=Path)
+    tick.add_argument("plan_sha256")
     daily = sub.add_parser("daily")
     daily.add_argument("result", type=Path)
     daily.add_argument("result_sha256")
@@ -128,6 +144,8 @@ def main():
         result = dispatch_close(args.job, args.job_sha256)
         summary = {"slot": result["slot"], "orders": 0,
                    "dispatch_sha256": fr._sha(result)}
+    elif args.mode == "tick":
+        summary = dispatch_batch(args.plan, args.plan_sha256)
     else:
         result = reconcile_close(args.result, args.result_sha256, args.archive,
                                  args.archive_sha256, args.output,
