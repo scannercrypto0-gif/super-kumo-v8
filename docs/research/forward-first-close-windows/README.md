@@ -1,6 +1,6 @@
 # ATLAS #348 — handoff for one verified close on Windows
 
-**Draft.** Replace `<MERGED_RELEASE_SHA>` with the actual GitHub merge commit for reviewed head `400152b365f22a36306f02f2d7e0023a12d1d27e`, after GitHub reports #348 merged into main. Candidate service SHA-256 is `ec216c43377d4cef30aaa4f2d53af2a5b0fa31150a932720967a0a1d6dd726c1`. The guide branch is for these companion files only. The runtime worktree comes from the merged release. Keep all four scripts together. Aziz or his designated Windows operator performs the steps.
+**Release verified.** GitHub reports #348 merged into main from reviewed head `400152b365f22a36306f02f2d7e0023a12d1d27e` at `c052f3b5a6371343dbcf3043dc9dfc8ed4210657`. Candidate service SHA-256 is `ec216c43377d4cef30aaa4f2d53af2a5b0fa31150a932720967a0a1d6dd726c1`. The guide branch is for these companion files only. The runtime worktree comes from the merged release. Keep all four scripts together. Aziz or his designated Windows operator performs the steps.
 
 | Owner-approved candidate | Collection starts before | First witness expected from | Arm once at | Target close and cutoff | Policy expires |
 | --- | --- | --- | --- | --- | --- |
@@ -14,7 +14,7 @@ Choose the fallback only after approval for that date and generate fresh policy 
 3. **Open a second PowerShell window in the guide directory.** Run the read-only check with the selected root/date. Before midnight expect `SERVICE_START` with `rest_recovery=disabled` and `CONNECTED` for that run. From 00:01 UTC expect first witness for 00:00 UTC. Recheck before arming. Stop with a missing witness, gap, mismatched producer, wrong slot or unresolved disconnect. The diagnostic reports the latest run only. The verified wrapper enforces the complete 225-minute window and receipt checks at the cutoff.
 
 ~~~powershell
-$sha = '<MERGED_RELEASE_SHA>'
+$sha = 'c052f3b5a6371343dbcf3043dc9dfc8ed4210657'
 $date = '2026-12-01'
 $root = 'E:\ATLAS\ForwardFirstClose-' + $date.Replace('-', '')
 & .\prepare_first_close.ps1 -ReleaseSha $sha -Date $date
@@ -24,7 +24,7 @@ $root = 'E:\ATLAS\ForwardFirstClose-' + $date.Replace('-', '')
 
 ~~~powershell
 # In the second PowerShell window, in the guide folder:
-$sha = '<MERGED_RELEASE_SHA>'
+$sha = 'c052f3b5a6371343dbcf3043dc9dfc8ed4210657'
 $date = '2026-12-01'
 $root = 'E:\ATLAS\ForwardFirstClose-' + $date.Replace('-', '')
 py -3.12 -B .\read_first_close_source.py $root $date
