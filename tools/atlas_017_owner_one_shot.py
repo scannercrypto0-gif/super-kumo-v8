@@ -214,7 +214,7 @@ def detached_export(args, output):
     return path,pin,query
 
 
-def execute(args):
+def execute(args, *, _fixture_shadow_definition=None):
     now_ms = int(datetime.now(timezone.utc).timestamp()*1000)
     need(bool(args.rights_reference and args.rights_reference.strip())
          and bool(args.custody_reference and args.custody_reference.strip())
@@ -232,6 +232,13 @@ def execute(args):
          shutil.disk_usage(output.parent).free >= 256*1024*1024,
          "017_OUTPUT_BUDGET_OR_ROOT")
     definition,costs = frozen_assets()
+    if _fixture_shadow_definition is not None:
+        from tools.realtime_market_feed.native_consumers import _safe_generated_path
+        need(args.export is not None and args.detached_root is None, "017_SHADOW_DETACHED_ONLY")
+        _safe_generated_path(args.export)
+        _safe_generated_path(output)
+        definition = _fixture_shadow_definition
+    strategy_sha = StrategyDefinition.from_dict(definition).digest
     if args.export:
         path = safe(args.export)
         need(path.is_file() and path.stat().st_nlink == 1 and
@@ -263,7 +270,7 @@ def execute(args):
     base = dict(plan_sha256=plan_hash,source_sha256=pin,
                 registry_sha256=args.registry_sha256,
                 query_sha256=query["query_sha256"],
-                bars=query["required_bar_count"],strategy_sha256=STRATEGY_SHA,
+                bars=query["required_bar_count"],strategy_sha256=strategy_sha,
                 original_market_PIT="NOT_ATTESTED",scientific_OOS="NOT_ATTESTED",
                 custody_evidence="OWNER_SUPPLIED_NOT_INDEPENDENTLY_WITNESSED")
     if args.preflight_only:
@@ -281,7 +288,7 @@ def execute(args):
                     registry_sha256=args.registry_sha256,
                     query_sha256=query["query_sha256"],
                     source_use_reference_sha256=sha256(args.rights_reference.encode("utf-8")).hexdigest(),
-                    strategy_sha256=STRATEGY_SHA,
+                    strategy_sha256=strategy_sha,
                     experiment_id=wait["experiment_id"],
                     factory_package_sha256=wait["factory_package_sha256"],
                     secretary_route_sha256=wait["secretary_route_sha256"],
@@ -303,7 +310,7 @@ def execute(args):
                   plan_sha256=plan_hash,export_sha256=pin,
                   registry_sha256=args.registry_sha256,
                   query_sha256=query["query_sha256"],
-                  strategy_sha256=STRATEGY_SHA,
+                  strategy_sha256=strategy_sha,
                   experiment_id=wait["experiment_id"],
                   factory_package_sha256=wait["factory_package_sha256"],
                   secretary_route_sha256=wait["secretary_route_sha256"],

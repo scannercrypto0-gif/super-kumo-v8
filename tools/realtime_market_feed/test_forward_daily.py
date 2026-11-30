@@ -114,7 +114,7 @@ def _check_reconciliation(detached_inputs, changed, result, *, start=START):
     assert archive.read_bytes() == raw and checksum.read_bytes() == check
 
 
-def run_synthetic_atlas_flow(tmp_path, monkeypatch):
+def capture_synthetic_atlas_inputs(tmp_path, monkeypatch):
     """Drive the offline integration flow using real stage inputs and receipts."""
     from pathlib import Path
 
@@ -174,10 +174,20 @@ def run_synthetic_atlas_flow(tmp_path, monkeypatch):
                 archive=archive, daily_authority=authority, ledger=ledger, checkpoint=checkpoint)
 
 
-def test_synthetic_atlas_flow(tmp_path, monkeypatch):
-    state = read_synthetic_core_flow(tmp_path, run_synthetic_atlas_flow(tmp_path, monkeypatch))
+def run_synthetic_atlas_flow(tmp_path, monkeypatch):
+    """Rehearse the full chain without provider traffic or real qualification."""
+    state = read_synthetic_core_flow(tmp_path, capture_synthetic_atlas_inputs(tmp_path, monkeypatch))
     state = run_synthetic_factory_flow(tmp_path, state)
-    register_synthetic_paper_flow(tmp_path, state)
+    state = run_synthetic_shadow_flow(tmp_path, state, monkeypatch)
+    return register_synthetic_paper_flow(tmp_path, state)
+
+
+def test_synthetic_atlas_flow(tmp_path, monkeypatch):
+    result = run_synthetic_atlas_flow(tmp_path, monkeypatch)
+    assert result["paper"]["strategy_sha256"] == result["shadow"]["strategy_sha256"]
+    assert result["paper"]["factory_evidence_sha256"] == result["shadow"]["factory_evidence_sha256"]
+    assert result["paper"]["scientific_status"] == "REAL_PIT_OOS_BLOCKED"
+    assert result["paper"]["orders"] == 0 and result["close"]["orders"] == 0
 
 
 def read_synthetic_core_flow(tmp_path, state):
@@ -196,7 +206,10 @@ def read_synthetic_core_flow(tmp_path, state):
     close = state["close"]
     dispatch = Path(close["dispatch_file"])
     retained = run_generated_daily_tick(tmp_path, state, state["archive"], observed_ms=start + DAY)
+    assert retained["status"] == "FORWARD_DAILY_RETAINED_VERIFIED"
+    assert state["daily"]["match"]["status"] == "MATCH_IDEMPOTENT"
     assert retained["archive_sha256"] == state["daily"]["daily_archive_sha256"]
+    assert retained["member_sha256"] == state["daily"]["daily_member_sha256"]
 
     end = start - 40 * 900000
     begin = end - 32 * 900000
@@ -300,7 +313,7 @@ def register_synthetic_paper_flow(tmp_path, state):
     output = tmp_path / "paper-registrations"
     output.mkdir()
     now = time_ns() // 1000000
-    factory_path = state["factory_output"] / "private-research-evidence.json"
+    factory_path = state.get("shadow_evidence", state["factory_output"] / "private-research-evidence.json")
     payload = fr.json.loads(factory_path.read_bytes())
     evidence_pin = sha256(factory_path.read_bytes()).hexdigest()
     assert evidence_pin == state["factory"]["evidence_sha256"]
@@ -331,3 +344,130 @@ def register_synthetic_paper_flow(tmp_path, state):
         register(approval, invalid_pin, now_ms=now)
     assert len(list(output.iterdir())) == 1
     return dict(state, paper=registered)
+
+
+def run_synthetic_shadow_flow(tmp_path, state, monkeypatch):
+    """Lab proposes a variant, Factory evaluates a fresh cohort, Paper takes that result."""
+    from argparse import Namespace
+    from datetime import datetime, timezone
+    from time import time_ns
+
+    from research_wp_r0.attempt_ledger import AttemptLedger
+    from tools import atlas_shadow_cycle as shadow
+    from tools.atlas_017_core_source_export import export_and_prepare
+
+    settings = state["intake_args"]
+    base_core_path, base_core_pin, base_core = state["factory_core"]
+    base = state["factory_output"] / "private-research-evidence.json"
+    base_pin = state["factory"]["evidence_sha256"]
+    config = tmp_path / "shadow-config"
+    config.mkdir()
+    output = tmp_path / "shadow-backtests"
+    output.mkdir()
+    proposal = shadow.propose(base, base_pin, base_end_ms=base_core["end_ms"], slow_period=9)
+    assert proposal["parent_factory_package_sha256"] == state["factory"]["factory_package_sha256"]
+    assert proposal["strategy_sha256"] != proposal["parent_strategy_sha256"]
+    proposal_path = config / "proposal.json"
+    proposal_pin = _write(proposal_path, proposal)
+
+    begin = settings.allowed_end_ms + 8 * 900000
+    end = begin + 32 * 900000
+    fresh = Namespace(**{
+        **vars(settings), "allowed_start_ms": begin, "allowed_end_ms": end,
+        "escrow_root": tmp_path / "shadow-escrow", "output_root": tmp_path / "shadow-intake",
+    })
+    export = export_and_prepare(fresh, fixture_source=True)
+    new_path, new_pin, new_core = state["route_core"](
+        "WAREHOUSE", "FACTORY", fresh.escrow_root / "native-query.json", fresh.escrow_root / "custody.json",
+        (begin, end), int(datetime.now(timezone.utc).timestamp() * 1000) - 10000, None)
+    assert new_core["source_sha256"] == export["export_sha256"]
+
+    approval = config / "approval.json"
+    auth = dict(
+        schema="aql.lab.shadow-approval.v1", scope="SYNTHETIC_TESTED", trading_authority="NONE",
+        decision="APPROVED_DETACHED_SHADOW_EVALUATION", owner_reference="GENERATED",
+        expires_ms=settings.valid_until_ms, proposal=str(proposal_path), proposal_sha256=proposal_pin,
+        base=str(base), base_sha256=base_pin, base_request=str(base_core_path),
+        base_request_sha256=base_core_pin, rights_reference=settings.rights_reference,
+        custody_reference=settings.custody_reference, core_request=str(new_path),
+        core_request_sha256=new_pin, output_root=str(output),
+    )
+    now = time_ns() // 1000000
+    bad = _write(approval, {**auth, "core_request": str(base_core_path), "core_request_sha256": base_core_pin})
+    with pytest.raises(ValueError, match="SHADOW_FRESH_DISJOINT_COHORT"):
+        shadow.evaluate(approval, bad, now_ms=now)
+
+    def simulated_factory_failure(*args, **kwargs):
+        raise OSError("GENERATED_FACTORY_WRITE_FAILURE")
+
+    failed_pin = _write(approval, {**auth, "owner_reference": "GENERATED_FAILURE_SCENARIO"})
+    with monkeypatch.context() as patch:
+        patch.setattr(shadow.factory, "execute", simulated_factory_failure)
+        with pytest.raises(OSError, match="GENERATED_FACTORY_WRITE_FAILURE"):
+            shadow.evaluate(approval, failed_pin, now_ms=now)
+    with pytest.raises(ValueError, match="SHADOW_FAILED_ATTEMPT_REQUIRES_NEW_APPROVAL"):
+        shadow.evaluate(approval, failed_pin, now_ms=now)
+    ledger = AttemptLedger(output / "shadow-attempts.sqlite")
+    assert [event["state"] for event in ledger.snapshot()[0]] == ["PENDING", "FAILED"]
+    assert ledger.snapshot()[0][-1]["input_digest"] == failed_pin
+
+    pin = _write(approval, auth)
+    result, evidence = shadow.evaluate(approval, pin, now_ms=now)
+    assert (result, evidence) == shadow.evaluate(approval, pin, now_ms=now)
+    assert result["factory_package_sha256"] != state["factory"]["factory_package_sha256"]
+    assert result["proposal_sha256"] == proposal_pin and result["core_receipt_sha256"] == new_core["receipt_sha256"]
+    assert sha256(evidence.read_bytes()).hexdigest() == result["factory_evidence_sha256"]
+    assert result["status"] == "SHADOW_BACKTEST_COMPLETED"
+    assert [event["state"] for event in ledger.snapshot()[0]] == ["PENDING", "FAILED", "PENDING"]
+    assert result["orders"] == 0 and result["trading_authority"] == "NONE"
+    return dict(state, shadow=result, shadow_evidence=evidence, factory={**state["factory"], **result,
+                "evidence_sha256": result["factory_evidence_sha256"]})
+
+
+def test_retained_next_day_policy_preserves_scope_and_requires_pin(tmp_path):
+    import json
+
+    from tools.realtime_market_feed.continuous_daily import generate_next_policy, tick
+
+    dirs = {name: tmp_path / name for name in ("current", "archives", "next", "report", "protected")}
+    for root in dirs.values():
+        root.mkdir()
+    partition = {"dataset_id": "ATLAS-FORWARD-DAILY-RENEWAL", "earliest_open_ms": START}
+    previous = dirs["current"] / "policy.json"
+    policy = dict(
+        schema="aql.continuous-retained-daily.v1", source_day_ms=START,
+        holdout_start_ms=HOLDOUT, forward_partition=partition, valid_until_ms=START+DAY,
+        archive=str(dirs["archives"] / "BTCUSDT-1m-2026-12-01.zip"),
+        zip_sha256="0" * 64, checksum_sha256="0" * 64, warehouse_root=None,
+        report_root=str(dirs["report"]), protected_roots=[str(dirs["protected"])],
+        rights_reference="GENERATED", custody_reference="GENERATED", trading_authority="NONE",
+    )
+    previous_pin = _write(previous, policy)
+    archive = dirs["archives"] / "BTCUSDT-1m-2026-12-02.zip"
+    sidecar = archive.with_suffix(".zip.CHECKSUM")
+    raw, checksum = fixture(start=START+DAY, key=KEY.replace("12-01", "12-02"), unit=1000)
+    archive.write_bytes(raw)
+    sidecar.write_bytes(checksum)
+    output = dirs["next"] / "candidate.json"
+    now = START + 2 * DAY
+    kwargs = dict(now_ms=now, expires_ms=now+60000)
+    with pytest.raises(ValueError, match="CONTINUOUS_DAILY_NEXT_DAY_CLOCK"):
+        generate_next_policy(previous, previous_pin, archive, output, **{**kwargs, "now_ms": now-1})
+    sidecar.write_bytes(checksum.replace(sha256(raw).hexdigest().encode(), b"0" * 64))
+    with pytest.raises(ValueError, match="PUBLISHER_CHECKSUM_MISMATCH"):
+        generate_next_policy(previous, previous_pin, archive, output, **kwargs)
+    assert not output.exists()
+    sidecar.write_bytes(checksum)
+    result = generate_next_policy(previous, previous_pin, archive, output, **kwargs)
+    assert result == generate_next_policy(previous, previous_pin, archive, output, **kwargs)
+    assert result["status"] == "DAILY_POLICY_CANDIDATE_REQUIRES_OWNER_PIN"
+    assert not list(dirs["report"].iterdir())
+    candidate = json.loads(output.read_bytes())
+    assert {k: v for k, v in policy.items() if k not in {
+        "archive", "source_day_ms", "valid_until_ms", "zip_sha256", "checksum_sha256",
+    }} == {k: v for k, v in candidate.items() if k not in {
+        "archive", "source_day_ms", "valid_until_ms", "zip_sha256", "checksum_sha256",
+    }}
+    with pytest.raises(ValueError, match="FORWARD_FILE_PIN"):
+        tick(output, previous_pin, now_ms=now)
+    assert tick(output, result["candidate_sha256"], now_ms=now)["status"] == "FORWARD_DAILY_RETAINED_VERIFIED"

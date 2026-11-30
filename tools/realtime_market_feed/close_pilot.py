@@ -169,15 +169,19 @@ def run_continuous(policy_path, expected_policy_sha256, *, owner_grant):
     fr._need(type(policy) is dict and "forward_partition" in policy
              and type(policy.get("valid_until_ms")) is int, "CLOSE_CONTINUOUS_POLICY")
     last_tick = None
-    from tools.realtime_market_feed.continuous_authority import authorize
+    from tools.realtime_market_feed.continuous_authority import authorize, monitor_close_witnesses
+    grant_path, grant_pin, previous = owner_grant
+    authority = authorize(grant_path, grant_pin, now_ms=time_ns() // 1_000_000, previous=previous)
+    fr._need(authority["close_policy"] == str(policy_path)
+             and authority["close_policy_sha256"] == expected_policy_sha256,
+             "CONTINUOUS_OWNER_POLICY_PIN")
     while True:
         now = time_ns() // 1_000_000
         if now >= policy["valid_until_ms"]:
             print(json.dumps({"status": "STOP_FORWARD_POLICY_EXPIRED", "orders": 0}), flush=True)
             return
-        grant_path, grant_pin, previous = owner_grant
         try:
-            authority = authorize(grant_path, grant_pin, now_ms=now, previous=previous)
+            authority = authorize(grant_path, grant_pin, now_ms=now, previous=previous, preflight=False)
         except ValueError as exc:
             if str(exc) != "CONTINUOUS_OWNER_STOPPED":
                 raise
@@ -192,10 +196,14 @@ def run_continuous(policy_path, expected_policy_sha256, *, owner_grant):
             continue
         last_tick = close
         try:
+            if close >= policy["analysis"]["start_ms"] + 15 * fr.STEP_MS:
+                monitor_close_witnesses(authority, grant_pin, close)
             result = run_close_tick(policy_path, expected_policy_sha256)
         except ValueError as exc:
             if str(exc) not in {"CLOSE_SNAPSHOT_WAIT_MISSING_OR_LATE_MINUTE",
-                                "CLOSE_SNAPSHOT_OPEN_GAP", "CLOSE_PILOT_STALE_CLOSE"}:
+                                "CLOSE_SNAPSHOT_OPEN_GAP", "CLOSE_PILOT_STALE_CLOSE",
+                                "CONTINUOUS_FINAL_BAR_WITNESS_MISSING",
+                                "CONTINUOUS_FINAL_BAR_ROWS_INCOMPLETE"}:
                 raise
             result = {"status": "WAIT_CLOSE_INELIGIBLE", "reason": str(exc),
                       "close_exclusive_ms": close, "orders": 0}
