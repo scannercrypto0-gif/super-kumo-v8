@@ -1,14 +1,18 @@
 param(
     [Parameter(Mandatory = $true)][ValidateSet('Capture','Research')][string]$Mode,
     [Parameter(Mandatory = $true)][ValidatePattern('^[a-f0-9]{40}$')][string]$ReleaseSha,
-    [Parameter(Mandatory = $true)][ValidateSet('2026-12-01','2026-12-02')][string]$Date,
+    [Parameter(Mandatory = $true)][ValidateSet('2026-11-30','2026-12-01','2026-12-02')][string]$Date,
     [ValidatePattern('^[a-f0-9]{64}$')][string]$PolicySha256
 )
 $ErrorActionPreference = 'Stop'
-$root = 'E:\ATLAS\ForwardFirstClose-' + $Date.Replace('-', '')
+$suffix = $Date.Replace('-', '')
+if ($Date -eq '2026-11-30') { $suffix += '-0930' }
+$root = 'E:\ATLAS\ForwardFirstClose-' + $suffix
 $release = Join-Path $root 'release'
 $source = Join-Path $root 'source'
-$start = [DateTimeOffset]::Parse($Date + 'T00:00:00Z')
+$startTime = 'T00:00:00Z'
+if ($Date -eq '2026-11-30') { $startTime = 'T09:30:00Z' }
+$start = [DateTimeOffset]::Parse($Date + $startTime)
 $target = $start.AddMinutes(225)
 $now = [DateTimeOffset]::UtcNow
 $head = git -C $release rev-parse HEAD

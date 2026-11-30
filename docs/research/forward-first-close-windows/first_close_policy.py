@@ -17,10 +17,14 @@ def encode(value):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", type=Path)
-    parser.add_argument("date", choices=("2026-12-01", "2026-12-02"))
+    parser.add_argument("date", choices=("2026-11-30", "2026-12-01", "2026-12-02"))
     args = parser.parse_args()
     root = args.root.resolve(strict=True)
-    start = int(datetime.fromisoformat(args.date).replace(tzinfo=timezone.utc).timestamp() * 1000)
+    suffix = args.date.replace("-", "") + ("-0930" if args.date == "2026-11-30" else "")
+    if args.root.name != f"ForwardFirstClose-{suffix}":
+        parser.error("FIRST_CLOSE_ROOT_SLOT_MISMATCH")
+    time_utc = "T09:30:00" if args.date == "2026-11-30" else "T00:00:00"
+    start = int(datetime.fromisoformat(args.date + time_utc).replace(tzinfo=timezone.utc).timestamp() * 1000)
     if datetime.now(timezone.utc).timestamp() * 1000 >= start + 13_500_000:
         parser.error("FIRST_CLOSE_TARGET_ALREADY_CLOSED")
     for file, expected in (("service.py", PRODUCER), ("forward_research.py", ADAPTER)):
@@ -31,7 +35,7 @@ def main():
     custody = input("Approved source custody reference: ").strip()
     if not all(0 < len(value) <= 1024 for value in (rights, custody)):
         parser.error("ACTUAL_RIGHTS_AND_CUSTODY_REQUIRED")
-    scratch = Path(tempfile.gettempdir()) / f"ATLAS-FirstClose-{args.date}"
+    scratch = Path(tempfile.gettempdir()) / f"ATLAS-FirstClose-{root.name}"
     scratch.mkdir(exist_ok=True)
     config = dict(adapter_code_sha256=ADAPTER, bar_count=15, max_age_ms=120000,
                   max_signal_lag_ms=60000, schema="atlas.realtime-market-feed.forward-analysis-config.v1",
@@ -49,7 +53,7 @@ def main():
         job=dict(research_database=str(scratch / "close.sqlite"), output_root=str(root / "output"),
                  context_file=None, context_sha256=None, context_registry_sha256=None, context_end_ms=None,
                  holdout_start_ms=1795392000000),
-        forward_partition=dict(dataset_id=f"ATLAS-FORWARD-BTCUSDT-{args.date.replace('-', '')}",
+        forward_partition=dict(dataset_id=f"ATLAS-FORWARD-BTCUSDT-{root.name.removeprefix('ForwardFirstClose-')}",
                                earliest_open_ms=start),
         rights_reference=rights, custody_reference=custody,
         valid_until_ms=start + 13_560_000, trading_authority="NONE",
