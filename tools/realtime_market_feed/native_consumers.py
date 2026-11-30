@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from collections import Counter
 from contextlib import closing
+from hashlib import file_digest
 import importlib.util
 import inspect
 import json
@@ -293,7 +294,7 @@ def run_authorized_native_chain(feed_database, research_database, *, output_root
     from time import time_ns
 
     scope_fields = {"schema", "source_class", "rights_reference", "custody_reference",
-                    "feed_database", "output_root", "symbol", "start_ms", "end_ms",
+                    "feed_database", "feed_sha256", "output_root", "symbol", "start_ms", "end_ms",
                     "valid_until_ms", "producer_sha256", "config_sha256", "trading_authority"}
     fr._need(type(authorization) is dict and set(authorization) == scope_fields
              and fr._sha(authorization) == expected_authorization_sha256
@@ -326,7 +327,23 @@ def run_authorized_native_chain(feed_database, research_database, *, output_root
         and analysis_arguments["expected_config_sha256"] == authorization["config_sha256"]
         and analysis_arguments.get("allow_synthetic_fixture", False) is False,
         "NATIVE_FORWARD_SCOPE_MISMATCH")
+    sidecars = [Path(str(source) + suffix) for suffix in ("-wal", "-shm", "-journal")]
+    fr._need(source.is_file() and 0 < source.stat().st_size <= 128 * 1024 * 1024
+             and not any(path.exists() for path in sidecars),
+             "NATIVE_DETACHED_SNAPSHOT_REQUIRED")
+    with source.open("rb") as handle:
+        header = handle.read(100)
+        fr._need(header[:16] == b"SQLite format 3\\0" and header[18:20] == b"\\x01\\x01",
+                 "NATIVE_DETACHED_SNAPSHOT_REQUIRED")
+        handle.seek(0)
+        fr._need(file_digest(handle, "sha256").hexdigest() == authorization["feed_sha256"],
+                 "NATIVE_DETACHED_SNAPSHOT_PIN")
     value = fr.analyze_forward_window(source, scratch, **analysis_arguments)
+    with source.open("rb") as handle:
+        fr._need(not any(path.exists() for path in sidecars)
+                 and source.stat().st_size <= 128 * 1024 * 1024
+                 and file_digest(handle, "sha256").hexdigest() == authorization["feed_sha256"],
+                 "NATIVE_DETACHED_SNAPSHOT_DRIFT")
     receipt = value["receipt"]
     fr.verify_factory_forward_receipt(receipt,
         expected_adapter_code_sha256=analysis_arguments["config"]["adapter_code_sha256"],
