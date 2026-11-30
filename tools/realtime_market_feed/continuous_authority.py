@@ -117,25 +117,32 @@ def monitor_close_witnesses(grant, grant_pin, close_ms):
     database = _safe_generated_database(
         Path(grant["source_root"]) / "market-feed.sqlite", generated=False)
     begin = close_ms - 15 * STEP_MS
+    expected_opens = list(range(begin, close_ms, MINUTE_MS))
     with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
         rows = db.execute(
-            """SELECT bar.open_ms, bar.received_ms - bar.close_ms
+            """SELECT bar.open_ms, bar.received_ms - bar.close_ms, witness.run_id
                FROM final_bar AS bar
                LEFT JOIN final_bar_commit_witness AS witness
                  ON witness.symbol=bar.symbol AND witness.interval=bar.interval
                  AND witness.open_ms=bar.open_ms
+                 AND witness.run_id=(
+                   SELECT run_id FROM service_run ORDER BY started_ms DESC, rowid DESC LIMIT 1
+                 )
                WHERE bar.symbol=? AND bar.interval='1m' AND bar.open_ms>=?
-                 AND bar.open_ms<? AND witness.open_ms IS NULL
+                 AND bar.open_ms<?
                ORDER BY bar.open_ms LIMIT 226""",
             (grant["symbols"][0], begin, close_ms),
         ).fetchall()
-    if not rows:
+    _need([opened for opened, _, _ in rows] == expected_opens,
+          "CONTINUOUS_FINAL_BAR_ROWS_INCOMPLETE")
+    missing = [dict(open_ms=opened, receipt_minus_close_ms=lag)
+               for opened, lag, run_id in rows if run_id is None]
+    if not missing:
         return
     event = dict(
         schema="aql.continuity-event.v1", kind="FINAL_BAR_COMMIT_WITNESS_MISSING",
         grant_sha256=grant_pin, symbol=grant["symbols"][0], start_ms=begin, close_exclusive_ms=close_ms,
-        expected_minutes=225, missing_count=len(rows),
-        missing=[dict(open_ms=opened, receipt_minus_close_ms=lag) for opened, lag in rows],
+        expected_minutes=len(expected_opens), missing_count=len(missing), missing=missing,
         qualification="WAIT_CLOSE_INELIGIBLE", orders=0, trading_authority="NONE",
     )
     path = Path(grant["continuity_root"]) / f"witness-skip-{close_ms}-{_sha(event)}.json"

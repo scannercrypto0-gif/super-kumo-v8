@@ -202,7 +202,8 @@ def run_continuous(policy_path, expected_policy_sha256, *, owner_grant):
         except ValueError as exc:
             if str(exc) not in {"CLOSE_SNAPSHOT_WAIT_MISSING_OR_LATE_MINUTE",
                                 "CLOSE_SNAPSHOT_OPEN_GAP", "CLOSE_PILOT_STALE_CLOSE",
-                                "CONTINUOUS_FINAL_BAR_WITNESS_MISSING"}:
+                                "CONTINUOUS_FINAL_BAR_WITNESS_MISSING",
+                                "CONTINUOUS_FINAL_BAR_ROWS_INCOMPLETE"}:
                 raise
             result = {"status": "WAIT_CLOSE_INELIGIBLE", "reason": str(exc),
                       "close_exclusive_ms": close, "orders": 0}

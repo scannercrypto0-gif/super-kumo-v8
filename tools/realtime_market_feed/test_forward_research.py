@@ -715,3 +715,59 @@ def test_continuity_detects_21_nonpositive_lag_witness_skips(tmp_path, monkeypat
                                producer_code_sha256=PRODUCER_CODE_SHA256)
     assert not (evidence / "snapshot.sqlite").exists()
     assert hashlib.sha256(database.read_bytes()).hexdigest() == original
+
+
+@pytest.mark.parametrize(("case", "reason"), [
+    ("stale_run_witness", "CONTINUOUS_FINAL_BAR_WITNESS_MISSING"),
+    ("missing_bar", "CONTINUOUS_FINAL_BAR_ROWS_INCOMPLETE"),
+    ("off_grid_bar_with_same_count", "CONTINUOUS_FINAL_BAR_ROWS_INCOMPLETE"),
+])
+def test_continuity_requires_latest_run_and_consecutive_bars(tmp_path, monkeypatch, case, reason):
+    from contextlib import closing
+
+    from tools.realtime_market_feed import service
+    from tools.realtime_market_feed.continuous_authority import monitor_close_witnesses
+
+    evidence = tmp_path / "evidence"
+    evidence.mkdir()
+    start = 1704153600000
+    minute = 60000
+    close = start + 225 * minute
+    database = tmp_path / "market-feed.sqlite"
+    store = service.Store(database)
+    with closing(store.db) as db:
+        monkeypatch.setattr(service, "utc_ms", lambda: start - 1000)
+        first_run = store.begin_run(["BTCUSDT"], 3600)
+        collector = service.LiveService(["BTCUSDT"], store, websocket_only=True)
+        for i in range(225):
+            if i == 1 and case == "stale_run_witness":
+                monkeypatch.setattr(service, "utc_ms", lambda: start + minute)
+                latest_run = store.begin_run(["BTCUSDT"], 3600)
+                assert latest_run != first_run
+            opened = start + i * minute
+            closed = opened + minute - 1
+            monkeypatch.setattr(service, "utc_ms", lambda value=closed + 5: value)
+            frame = dict(e="kline", s="BTCUSDT", k=dict(
+                t=opened, T=closed, i="1m", x=True, o="1", h="2", l="1", c="1", v="3", n=1))
+            collector._on_message(json.dumps(frame))
+        with db:
+            if case == "missing_bar":
+                db.execute("DELETE FROM final_bar WHERE open_ms=?", (start + minute,))
+            if case == "off_grid_bar_with_same_count":
+                db.execute("UPDATE final_bar SET open_ms=open_ms+1 WHERE open_ms=?", (start + minute,))
+        if case == "stale_run_witness":
+            assert db.execute(
+                "SELECT run_id FROM final_bar_commit_witness WHERE open_ms=?", (start,)
+            ).fetchone() == (first_run,)
+            assert db.execute("SELECT count(*) FROM final_bar_commit_witness").fetchone() == (225,)
+
+    grant = dict(source_root=str(tmp_path), continuity_root=str(evidence), symbols=["BTCUSDT"])
+    with pytest.raises(ValueError, match=reason):
+        monitor_close_witnesses(grant, "f" * 64, close)
+    if case == "stale_run_witness":
+        [event_path] = evidence.iterdir()
+        assert json.loads(event_path.read_bytes())["missing"] == [
+            {"open_ms": start, "receipt_minus_close_ms": 5},
+        ]
+    else:
+        assert not list(evidence.iterdir())
