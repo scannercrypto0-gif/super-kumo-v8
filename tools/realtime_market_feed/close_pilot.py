@@ -71,6 +71,7 @@ def run_close_tick(policy_path, expected_policy_sha256):
             fr._need(completed["policy_sha256"] == expected_policy_sha256
                      and downstream["slot"] == {"symbol": a["symbol"], "close_exclusive_ms": close}
                      and downstream["secretary_sha256"] == evidence["secretary_sha256"]
+                     and downstream["secretary_status"] == "WAIT_AUTHENTICATED_PARENTS_AND_RESEARCH_REVIEW"
                      and downstream["trading_authority"] == "NONE" and downstream["orders"] == 0,
                      "CLOSE_PILOT_REPLAY_DRIFT")
             return evidence
@@ -78,7 +79,13 @@ def run_close_tick(policy_path, expected_policy_sha256):
         if known_job.exists():
             job_pin = sha256(known_job.read_bytes()).hexdigest()
         else:
-            fr._need(cutoff - close <= a["config"]["max_signal_lag_ms"], "CLOSE_PILOT_STALE_CLOSE")
+            clock_path = slot / "decision-clock.json"
+            if clock_path.exists():
+                clock = _pinned(clock_path, sha256(clock_path.read_bytes()).hexdigest())
+                cutoff, uncertainty = clock["cutoff_ms"], clock["uncertainty_ms"]
+            else:
+                fr._need(cutoff - close <= a["config"]["max_signal_lag_ms"], "CLOSE_PILOT_STALE_CLOSE")
+                _write_json(clock_path, {"cutoff_ms": cutoff, "uncertainty_ms": uncertainty})
             fr._warehouse_api(a["warehouse_root"])
             snapshot = slot / "feed.sqlite"
             result = publish_close_snapshot(source, snapshot, symbol=a["symbol"], start_ms=begin,
@@ -113,7 +120,8 @@ def run_close_tick(policy_path, expected_policy_sha256):
         dispatch_file = output / fr._sha(dispatched["slot"]) / "dispatch.json"
         evidence = {"status": "FORWARD_CLOSE_RESEARCH_COMPLETED",
                     "dispatch_file": str(dispatch_file), "dispatch_sha256": fr._sha(dispatched),
-                    "secretary_sha256": dispatched["secretary_sha256"], "orders": 0,
+                    "secretary_sha256": dispatched["secretary_sha256"],
+                    "secretary_status": dispatched["secretary_status"], "orders": 0,
                     "trading_authority": "NONE"}
         _write_json(done, {"policy_sha256": expected_policy_sha256, "evidence": evidence})
         return evidence
