@@ -464,7 +464,13 @@ print(json.dumps(close_pilot.run_close_tick(sys.argv[1],sys.argv[2]),sort_keys=T
     assert first["status"] == "FORWARD_CLOSE_RESEARCH_COMPLETED"
     assert first["secretary_status"] == "WAIT_AUTHENTICATED_PARENTS_AND_RESEARCH_REVIEW"
     assert first["orders"] == 0 and first["trading_authority"] == "NONE"
-    assert len(list(outputs.glob("*/native/factory.sqlite"))) == 1
+    from contextlib import closing
+    stores = list(outputs.glob("*/native/factory.sqlite"))
+    assert len(stores) == 1
+    with closing(sqlite3.connect(stores[0])) as db:
+        assert db.execute("SELECT count(*) FROM factory_h_research_results_v1").fetchone() == (1,)
+    with closing(sqlite3.connect(stores[0].parent / "secretary" / "warehouse.sqlite")) as db:
+        assert db.execute("SELECT count(*) FROM forward_research_wait_v1").fetchone() == (1,)
     from tools.realtime_market_feed.close_dispatch import reconcile_close
     daily_key = KEY.replace("2024-01-01", "2024-01-02")
     raw, checksum = fixture(start=start, key=daily_key, count=1440)
