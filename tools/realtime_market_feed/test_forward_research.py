@@ -414,6 +414,57 @@ def test_detached_snapshot_requires_all_minutes_by_cutoff_and_replays(tmp_path, 
     after = publish_close_snapshot(source, target, cutoff_ms=end + 3000, **kwargs)
     assert before == after and before["minute_count"] == 120 and before["orders"] == 0
     assert hashlib.sha256(source.read_bytes()).hexdigest() == hashes_before
+    from aql.warehouse.engine import HistoricalWarehouse
+    from tests.test_warehouse import fixture, KEY
+    warehouse = HistoricalWarehouse(tmp_path / "warehouse-context", reserve=0, test_root=True)
+    raw, checksum = fixture(count=180)
+    with warehouse.writer():
+        warehouse.import_archive(raw, checksum, KEY, observed_ms=start)
+    native = warehouse.query("15m", start - 7 * 900000, start,
+                             cutoff_ms=start, include_registry=True)
+    def sealed(path, value):
+        data = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode()
+        path.write_bytes(data)
+        return hashlib.sha256(data).hexdigest()
+
+    context = tmp_path / "context.json"
+    context_pin = sealed(context, native)
+    policy = tmp_path / "pilot.json"
+    config, config_pin = _config(start, 8)
+    outputs = tmp_path / "outputs"
+    policy_pin = sealed(policy, {
+        "schema": "aql.forward.close-pilot-policy.v1", "source_database": str(source),
+        "staging_root": str(tmp_path / "pilot-stage"), "rights_reference": "GENERATED_FIXTURE",
+        "custody_reference": "GENERATED_FIXTURE",
+        "valid_until_ms": time.time_ns() // 1000000 + 60000, "trading_authority": "NONE",
+        "analysis": {"symbol": "BTCUSDT", "start_ms": start, "bar_count": 8,
+                     "config": config, "expected_config_sha256": config_pin,
+                     "expected_ws_producer_code_sha256": PRODUCER_CODE_SHA256,
+                     "expected_rest_producer_code_sha256": None, "baseline_root": str(BASELINE),
+                     "dependency_root": str(DEPENDENCIES), "warehouse_root": str(WAREHOUSE)},
+        "job": {"research_database": str(tmp_path / "scratch.sqlite"), "output_root": str(outputs),
+                "context_file": str(context), "context_sha256": context_pin,
+                "context_registry_sha256": native["registry"]["snapshot_sha256"],
+                "context_end_ms": start, "holdout_start_ms": start},
+    })
+    drive = """
+import json,sys
+from tools.realtime_market_feed import close_pilot
+close_pilot.time_ns=lambda: int(sys.argv[3])*1000000
+print(json.dumps(close_pilot.run_close_tick(sys.argv[1],sys.argv[2]),sort_keys=True))
+"""
+    def tick():
+        run = subprocess.run([sys.executable, "-B", "-c", drive, str(policy), policy_pin, str(end+3000)],
+                             cwd=ROOT, text=True, capture_output=True, timeout=90)
+        assert run.returncode == 0, run.stdout + run.stderr
+        return json.loads(run.stdout.splitlines()[-1])
+
+    first = tick()
+    assert first == tick()
+    assert first["status"] == "FORWARD_CLOSE_RESEARCH_COMPLETED"
+    assert first["secretary_status"] == "WAIT_AUTHENTICATED_PARENTS_AND_RESEARCH_REVIEW"
+    assert first["orders"] == 0 and first["trading_authority"] == "NONE"
+    assert len(list(outputs.glob("*/native/factory.sqlite"))) == 1
     with sqlite3.connect(source) as db:
         db.execute("DELETE FROM final_bar_commit_witness WHERE open_ms=?", (start,))
     with pytest.raises(ValueError, match="CLOSE_SNAPSHOT_WAIT_MISSING_OR_LATE_MINUTE"):
