@@ -18,6 +18,13 @@ from tools.realtime_market_feed.forward_research import _canonical, _is_under, _
 from tools.realtime_market_feed.native_consumers import _safe_generated_path
 
 
+POLICY_FIELDS = {
+    "schema", "source_day_ms", "holdout_start_ms", "forward_partition",
+    "valid_until_ms", "archive", "zip_sha256", "checksum_sha256",
+    "warehouse_root", "report_root", "protected_roots", "rights_reference",
+    "custody_reference", "trading_authority",
+}
+
 def read_pinned_archive(path, expected, limit):
     source = _safe_generated_path(path, generated=False)
     _need(source.is_file() and source.stat().st_nlink == 1, "CONTINUOUS_DAILY_INPUT_SCOPE")
@@ -31,13 +38,7 @@ def tick(policy_path, policy_pin, *, now_ms=None):
     """Advance one retained pre-Holdout Daily import independently of WebSocket closes."""
     policy = read(policy_path, policy_pin)
     now_ms = time_ns() // 1_000_000 if now_ms is None else now_ms
-    fields = {
-        "schema", "source_day_ms", "holdout_start_ms", "forward_partition",
-        "valid_until_ms", "archive", "zip_sha256",
-        "checksum_sha256", "warehouse_root", "report_root", "protected_roots",
-        "rights_reference", "custody_reference", "trading_authority",
-    }
-    _need(type(policy) is dict and set(policy) == fields
+    _need(type(policy) is dict and set(policy) == POLICY_FIELDS
           and policy["schema"] == "aql.continuous-retained-daily.v1"
           and policy["trading_authority"] == "NONE"
           and type(policy["valid_until_ms"]) is int and now_ms < policy["valid_until_ms"]
@@ -108,12 +109,72 @@ def tick(policy_path, policy_pin, *, now_ms=None):
         return evidence
 
 
+def generate_next_policy(previous_path, previous_pin, archive, output, *, expires_ms, now_ms=None):
+    """Create candidate policy bytes from a locally retained, verified next day."""
+    now = time_ns() // 1_000_000 if now_ms is None else now_ms
+    previous = read(previous_path, previous_pin)
+    _need(type(previous) is dict and set(previous) == POLICY_FIELDS
+          and previous["schema"] == "aql.continuous-retained-daily.v1"
+          and previous["trading_authority"] == "NONE"
+          and type(previous["source_day_ms"]) is int and previous["source_day_ms"] > 0
+          and previous["source_day_ms"] % DAY == 0,
+          "CONTINUOUS_DAILY_PREVIOUS_POLICY")
+    day = previous["source_day_ms"] + DAY
+    _need(type(expires_ms) is int and day + DAY <= now < expires_ms,
+          "CONTINUOUS_DAILY_NEXT_DAY_CLOCK")
+    holdout, partition = previous["holdout_start_ms"], previous["forward_partition"]
+    _need(type(holdout) is int and holdout > 0
+          and ((partition is None and day + DAY <= holdout)
+               or (previous["warehouse_root"] is None and valid_forward_partition(partition, day, holdout))),
+          "CONTINUOUS_DAILY_HOLDOUT_SCOPE")
+    archive = _safe_generated_path(archive, generated=False).resolve()
+    checksum = _safe_generated_path(archive.with_suffix(".zip.CHECKSUM"), generated=False)
+    date = datetime.fromtimestamp(day // 1000, tz=timezone.utc).date().isoformat()
+    _need(archive.name == f"BTCUSDT-1m-{date}.zip", "DAILY_ARCHIVE_DAY_MISMATCH")
+    output = _safe_generated_path(output, generated=False).resolve()
+    protected = [Path(previous_path).resolve().parent, archive.parent,
+                 Path(previous["report_root"]), *(Path(root) for root in previous["protected_roots"])]
+    if previous["warehouse_root"] is not None:
+        protected.append(Path(previous["warehouse_root"]))
+    _need(output.parent.is_dir() and all(not _is_under(output, root) for root in protected),
+          "CONTINUOUS_DAILY_CANDIDATE_OUTPUT_SCOPE")
+
+    def capture(path, limit):
+        _need(path.is_file() and path.stat().st_nlink == 1, "CONTINUOUS_DAILY_INPUT_SCOPE")
+        with path.open("rb") as stream:
+            value = stream.read(limit + 1)
+        _need(0 < len(value) <= limit, "CONTINUOUS_DAILY_INPUT_BOUND")
+        return value
+
+    raw, sidecar = capture(archive, MAX_ZIP), capture(checksum, 512)
+    rows, _ = parse_archive(raw, sidecar, "data/spot/daily/klines/BTCUSDT/1m/" + archive.name, now)
+    _need(len(rows) == DAY // 60000, "CONTINUOUS_DAILY_INCOMPLETE_ARCHIVE")
+    candidate = dict(previous, source_day_ms=day, valid_until_ms=expires_ms, archive=str(archive),
+                     zip_sha256=sha256(raw).hexdigest(), checksum_sha256=sha256(sidecar).hexdigest())
+    document = _canonical(candidate)
+    write_immutable(output, document)
+    return dict(status="DAILY_POLICY_CANDIDATE_REQUIRES_OWNER_PIN", candidate_sha256=sha256(document).hexdigest(),
+                source_day_ms=day, orders=0, trading_authority="NONE")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("policy", type=Path)
     parser.add_argument("policy_sha256")
+    parser.add_argument("--generate-next", type=Path, metavar="RETAINED_ZIP")
+    parser.add_argument("--output", type=Path)
+    parser.add_argument("--expires-ms", type=int)
     args = parser.parse_args()
-    print(json.dumps(tick(args.policy, args.policy_sha256), sort_keys=True))
+    if args.generate_next is not None:
+        if args.output is None or args.expires_ms is None:
+            parser.error("--generate-next requires --output and --expires-ms")
+        result = generate_next_policy(args.policy, args.policy_sha256, args.generate_next,
+                                      args.output, expires_ms=args.expires_ms)
+    else:
+        if args.output is not None or args.expires_ms is not None:
+            parser.error("--output and --expires-ms require --generate-next")
+        result = tick(args.policy, args.policy_sha256)
+    print(json.dumps(result, sort_keys=True))
 
 
 if __name__ == "__main__":

@@ -206,7 +206,10 @@ def read_synthetic_core_flow(tmp_path, state):
     close = state["close"]
     dispatch = Path(close["dispatch_file"])
     retained = run_generated_daily_tick(tmp_path, state, state["archive"], observed_ms=start + DAY)
+    assert retained["status"] == "FORWARD_DAILY_RETAINED_VERIFIED"
+    assert state["daily"]["match"]["status"] == "MATCH_IDEMPOTENT"
     assert retained["archive_sha256"] == state["daily"]["daily_archive_sha256"]
+    assert retained["member_sha256"] == state["daily"]["daily_member_sha256"]
 
     end = start - 40 * 900000
     begin = end - 32 * 900000
@@ -419,3 +422,52 @@ def run_synthetic_shadow_flow(tmp_path, state, monkeypatch):
     assert result["orders"] == 0 and result["trading_authority"] == "NONE"
     return dict(state, shadow=result, shadow_evidence=evidence, factory={**state["factory"], **result,
                 "evidence_sha256": result["factory_evidence_sha256"]})
+
+
+def test_retained_next_day_policy_preserves_scope_and_requires_pin(tmp_path):
+    import json
+
+    from tools.realtime_market_feed.continuous_daily import generate_next_policy, tick
+
+    dirs = {name: tmp_path / name for name in ("current", "archives", "next", "report", "protected")}
+    for root in dirs.values():
+        root.mkdir()
+    partition = {"dataset_id": "ATLAS-FORWARD-DAILY-RENEWAL", "earliest_open_ms": START}
+    previous = dirs["current"] / "policy.json"
+    policy = dict(
+        schema="aql.continuous-retained-daily.v1", source_day_ms=START,
+        holdout_start_ms=HOLDOUT, forward_partition=partition, valid_until_ms=START+DAY,
+        archive=str(dirs["archives"] / "BTCUSDT-1m-2026-12-01.zip"),
+        zip_sha256="0" * 64, checksum_sha256="0" * 64, warehouse_root=None,
+        report_root=str(dirs["report"]), protected_roots=[str(dirs["protected"])],
+        rights_reference="GENERATED", custody_reference="GENERATED", trading_authority="NONE",
+    )
+    previous_pin = _write(previous, policy)
+    archive = dirs["archives"] / "BTCUSDT-1m-2026-12-02.zip"
+    sidecar = archive.with_suffix(".zip.CHECKSUM")
+    raw, checksum = fixture(start=START+DAY, key=KEY.replace("12-01", "12-02"), unit=1000)
+    archive.write_bytes(raw)
+    sidecar.write_bytes(checksum)
+    output = dirs["next"] / "candidate.json"
+    now = START + 2 * DAY
+    kwargs = dict(now_ms=now, expires_ms=now+60000)
+    with pytest.raises(ValueError, match="CONTINUOUS_DAILY_NEXT_DAY_CLOCK"):
+        generate_next_policy(previous, previous_pin, archive, output, **{**kwargs, "now_ms": now-1})
+    sidecar.write_bytes(checksum.replace(sha256(raw).hexdigest().encode(), b"0" * 64))
+    with pytest.raises(ValueError, match="PUBLISHER_CHECKSUM_MISMATCH"):
+        generate_next_policy(previous, previous_pin, archive, output, **kwargs)
+    assert not output.exists()
+    sidecar.write_bytes(checksum)
+    result = generate_next_policy(previous, previous_pin, archive, output, **kwargs)
+    assert result == generate_next_policy(previous, previous_pin, archive, output, **kwargs)
+    assert result["status"] == "DAILY_POLICY_CANDIDATE_REQUIRES_OWNER_PIN"
+    assert not list(dirs["report"].iterdir())
+    candidate = json.loads(output.read_bytes())
+    assert {k: v for k, v in policy.items() if k not in {
+        "archive", "source_day_ms", "valid_until_ms", "zip_sha256", "checksum_sha256",
+    }} == {k: v for k, v in candidate.items() if k not in {
+        "archive", "source_day_ms", "valid_until_ms", "zip_sha256", "checksum_sha256",
+    }}
+    with pytest.raises(ValueError, match="FORWARD_FILE_PIN"):
+        tick(output, previous_pin, now_ms=now)
+    assert tick(output, result["candidate_sha256"], now_ms=now)["status"] == "FORWARD_DAILY_RETAINED_VERIFIED"

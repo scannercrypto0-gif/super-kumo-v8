@@ -1,20 +1,52 @@
 """Renew one exact continuous WebSocket scope without repinning individual closes."""
+from contextlib import closing
 from pathlib import Path
+import sqlite3
 
-from tools.realtime_market_feed.close_io import exclusive, read
-from tools.realtime_market_feed.forward_research import STEP_MS, _is_under, _need, _sha_bytes
-from tools.realtime_market_feed.native_consumers import _safe_generated_path
+from tools.realtime_market_feed.close_io import exclusive, read, write_immutable
+from tools.realtime_market_feed.forward_research import STEP_MS, _canonical, _is_under, _need, _sha, _sha_bytes
+from tools.realtime_market_feed.native_consumers import _safe_generated_database, _safe_generated_path
 from tools.realtime_market_feed import service
 
 FIELDS = {
     "schema", "symbols", "producer_sha256", "close_policy", "close_policy_sha256",
     "source_root", "stop_file", "owner_reference", "stop_authority_reference",
     "issued_ms", "expires_ms", "previous_sha256", "trading_authority",
+    "clock_measurement", "clock_measurement_sha256", "continuity_root",
 }
 
 
-def authorize(path, pin, *, now_ms, previous=None):
-    """Return one immutable, renewable owner grant and its exact close policy."""
+MAX_OFFSET_US = 10_000
+MAX_PREFLIGHT_AGE_MS = 60_000
+MINUTE_MS = 60_000
+
+
+def check_clock(grant, now_ms, *, preflight):
+    """Accept a bounded, pinned measurement injected by the operator."""
+    try:
+        value = read(grant["clock_measurement"], grant["clock_measurement_sha256"])
+    except (OSError, ValueError) as exc:
+        raise ValueError("CONTINUOUS_CLOCK_MEASUREMENT_UNAVAILABLE") from exc
+    _need(type(value) is dict and set(value) == {"schema", "method", "measured_ms", "offset_us"}
+          and value["schema"] == "aql.continuous-clock-measurement.v1"
+          and value["method"] in {"W32TM_STRIPCHART", "INJECTED_INDEPENDENT_TIME_REFERENCE"}
+          and type(value["measured_ms"]) is int
+          and type(value["offset_us"]) is int
+          and grant["issued_ms"] <= value["measured_ms"] <= now_ms,
+          "CONTINUOUS_CLOCK_MEASUREMENT_INVALID")
+    _need(abs(value["offset_us"]) < MAX_OFFSET_US, "CONTINUOUS_CLOCK_OFFSET_TOO_HIGH")
+    if preflight:
+        _need(now_ms - value["measured_ms"] <= MAX_PREFLIGHT_AGE_MS,
+              "CONTINUOUS_CLOCK_MEASUREMENT_STALE")
+    return value
+
+
+def authorize(path, pin, *, now_ms, previous=None, preflight=True):
+    """Return one immutable, renewable owner grant and its exact close policy.
+
+    References identify the decisions retained by the project owner. Possessing
+    this document does not grant owner or delegated stop authority.
+    """
     grant = read(path, pin)
     _need(type(grant) is dict and set(grant) == FIELDS
           and grant["schema"] == "aql.continuous-ws-owner-grant.v1"
@@ -38,7 +70,9 @@ def authorize(path, pin, *, now_ms, previous=None):
               and old["issued_ms"] <= grant["issued_ms"] <= old["expires_ms"] <= now_ms
               and old["expires_ms"] < grant["expires_ms"]
               and all(grant[k] == old[k] for k in FIELDS - {
-                  "issued_ms", "expires_ms", "previous_sha256", "close_policy_sha256", "close_policy"}),
+                  "issued_ms", "expires_ms", "previous_sha256", "close_policy_sha256", "close_policy",
+                  "clock_measurement", "clock_measurement_sha256"})
+              and grant["clock_measurement_sha256"] != old["clock_measurement_sha256"],
               "CONTINUOUS_RENEWAL_SCOPE")
     policy = read(grant["close_policy"], grant["close_policy_sha256"])
     source = _safe_generated_path(grant["source_root"], generated=False).resolve()
@@ -58,13 +92,65 @@ def authorize(path, pin, *, now_ms, previous=None):
         _need({k: v for k, v in policy.items() if k != "valid_until_ms"}
               == {k: v for k, v in old_policy.items() if k != "valid_until_ms"},
               "CONTINUOUS_RENEWAL_POLICY_DRIFT")
+    clock = check_clock(grant, now_ms, preflight=preflight)
+    root = _safe_generated_path(grant["continuity_root"], generated=False)
+    protected = (source, Path(policy["staging_root"]), Path(policy["job"]["output_root"]),
+                 Path(policy["job"]["research_database"]).parent,
+                 Path(path).parent, Path(grant["clock_measurement"]).parent)
+    _need(root.is_dir() and all(not _is_under(root, parent) and not _is_under(parent, root)
+                                  for parent in protected), "CONTINUOUS_EVIDENCE_ROOT_SCOPE")
+    if preflight:
+        evidence = dict(
+            schema="aql.continuous-clock-preflight.v1", grant_sha256=pin,
+            measurement_sha256=grant["clock_measurement_sha256"], **{
+                key: clock[key] for key in ("method", "measured_ms", "offset_us")},
+            max_absolute_offset_us_exclusive=MAX_OFFSET_US, orders=0, trading_authority="NONE",
+        )
+        write_immutable(root / f"clock-{pin}.json", _canonical(evidence))
     return grant
 
 
-def authorized_close_tick(grant_path, grant_pin, *, now_ms, previous=None):
+def monitor_close_witnesses(grant, grant_pin, close_ms):
+    """Compare one fixed-size close window without mutating the feed database."""
+    _need(type(close_ms) is int and close_ms >= 15 * STEP_MS and close_ms % STEP_MS == 0,
+          "CONTINUOUS_WITNESS_WINDOW")
+    database = _safe_generated_database(
+        Path(grant["source_root"]) / "market-feed.sqlite", generated=False)
+    begin = close_ms - 15 * STEP_MS
+    with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
+        rows = db.execute(
+            """SELECT bar.open_ms, bar.received_ms - bar.close_ms
+               FROM final_bar AS bar
+               LEFT JOIN final_bar_commit_witness AS witness
+                 ON witness.symbol=bar.symbol AND witness.interval=bar.interval
+                 AND witness.open_ms=bar.open_ms
+               WHERE bar.symbol=? AND bar.interval='1m' AND bar.open_ms>=?
+                 AND bar.open_ms<? AND witness.open_ms IS NULL
+               ORDER BY bar.open_ms LIMIT 226""",
+            (grant["symbols"][0], begin, close_ms),
+        ).fetchall()
+    if not rows:
+        return
+    event = dict(
+        schema="aql.continuity-event.v1", kind="FINAL_BAR_COMMIT_WITNESS_MISSING",
+        grant_sha256=grant_pin, symbol=grant["symbols"][0], start_ms=begin, close_exclusive_ms=close_ms,
+        expected_minutes=225, missing_count=len(rows),
+        missing=[dict(open_ms=opened, receipt_minus_close_ms=lag) for opened, lag in rows],
+        qualification="WAIT_CLOSE_INELIGIBLE", orders=0, trading_authority="NONE",
+    )
+    path = Path(grant["continuity_root"]) / f"witness-skip-{close_ms}-{_sha(event)}.json"
+    write_immutable(path, _canonical(event))
+    raise ValueError("CONTINUOUS_FINAL_BAR_WITNESS_MISSING")
+
+
+def authorized_close_tick(grant_path, grant_pin, *, now_ms, previous=None, preflight=True):
     from tools.realtime_market_feed.close_pilot import run_close_tick
 
-    grant = authorize(grant_path, grant_pin, now_ms=now_ms, previous=previous)
+    grant = authorize(grant_path, grant_pin, now_ms=now_ms, previous=previous, preflight=preflight)
+    policy = read(grant["close_policy"], grant["close_policy_sha256"])
+    close = now_ms // STEP_MS * STEP_MS
+    if close >= policy["analysis"]["start_ms"] + 15 * STEP_MS:
+        monitor_close_witnesses(grant, grant_pin, close)
     return run_close_tick(grant["close_policy"], grant["close_policy_sha256"])
 
 
@@ -101,7 +187,7 @@ def supervise(collector, close, grant, args, now, subprocess, sleep):
         workers.append(subprocess.Popen(close))
         while all(worker.poll() is None for worker in workers):
             try:
-                authorize(args.grant, args.grant_sha256, now_ms=now(), previous=args.previous_grant)
+                authorize(args.grant, args.grant_sha256, now_ms=now(), previous=args.previous_grant, preflight=False)
             except ValueError as exc:
                 if str(exc) == "CONTINUOUS_OWNER_STOPPED" or now() >= grant["expires_ms"]:
                     return

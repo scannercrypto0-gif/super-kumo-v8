@@ -443,6 +443,8 @@ def run_generated_close(tmp_path, monkeypatch, *, rolling=True, continuous=False
     policy = tmp_path / "pilot.json"
     config, config_pin = _config(start, count)
     outputs = tmp_path / "outputs"
+    scratch_dir = tmp_path / "pilot-scratch"
+    scratch_dir.mkdir()
     settings = {
         "schema": "aql.forward.close-pilot-policy.v1", "source_database": str(source),
         "staging_root": str(tmp_path / "pilot-stage"), "rights_reference": "GENERATED_FIXTURE",
@@ -453,7 +455,7 @@ def run_generated_close(tmp_path, monkeypatch, *, rolling=True, continuous=False
                      "expected_ws_producer_code_sha256": PRODUCER_CODE_SHA256,
                      "expected_rest_producer_code_sha256": None, "baseline_root": str(BASELINE),
                      "dependency_root": str(DEPENDENCIES), "warehouse_root": str(WAREHOUSE)},
-        "job": {"research_database": str(tmp_path / "scratch.sqlite"), "output_root": str(outputs),
+        "job": {"research_database": str(scratch_dir / "scratch.sqlite"), "output_root": str(outputs),
                 "context_file": str(context), "context_sha256": context_pin,
                 "context_registry_sha256": native["registry"]["snapshot_sha256"],
                 "context_end_ms": start, "holdout_start_ms": start + 86400000},
@@ -467,16 +469,29 @@ def run_generated_close(tmp_path, monkeypatch, *, rolling=True, continuous=False
     if continuous:
         settings["valid_until_ms"] = end + 4 * 900000
     policy_pin = sealed(policy, settings)
-    grant = tmp_path / "continuous-owner-grant.json"
-    stop = tmp_path / "owner-stop"
+    controls = tmp_path / "owner-controls"
+    controls.mkdir()
+    grant = controls / "continuous-owner-grant.json"
+    stop = controls / "owner-stop"
     if continuous:
+        evidence_root = tmp_path / "continuity-evidence"
+        evidence_root.mkdir()
+        measurement = controls / "clock-measurement.json"
+
+        def measure(path, observed_ms, offset_us):
+            return sealed(path, dict(schema="aql.continuous-clock-measurement.v1",
+                                     method="W32TM_STRIPCHART", measured_ms=observed_ms,
+                                     offset_us=offset_us))
+
+        measurement_pin = measure(measurement, end + 2000, 2500)
         body = {
             "schema": "aql.continuous-ws-owner-grant.v1", "symbols": ["BTCUSDT"],
             "producer_sha256": PRODUCER_CODE_SHA256, "close_policy": str(policy),
             "close_policy_sha256": policy_pin, "source_root": str(root), "stop_file": str(stop),
             "owner_reference": "GENERATED_FIXTURE", "stop_authority_reference": "GENERATED_FIXTURE",
             "issued_ms": start, "expires_ms": settings["valid_until_ms"], "previous_sha256": None,
-            "trading_authority": "NONE",
+            "trading_authority": "NONE", "continuity_root": str(evidence_root),
+            "clock_measurement": str(measurement), "clock_measurement_sha256": measurement_pin,
         }
         grant_pin = sealed(grant, body)
     drive = """
@@ -497,10 +512,10 @@ from tools.realtime_market_feed.continuous_authority import authorized_close_tic
 now = int(sys.argv[3])
 close_pilot.time_ns=lambda: now*1000000
 time.time_ns=lambda: now*1000000
-print(json.dumps(authorized_close_tick(sys.argv[1],sys.argv[2], now_ms=now),sort_keys=True))
+print(json.dumps(authorized_close_tick(sys.argv[1],sys.argv[2], now_ms=now, preflight=sys.argv[4]=="1"),sort_keys=True))
 """
             config_path, config_pin = grant, grant_pin
-        run = subprocess.run([sys.executable, "-B", "-c", entry, str(config_path), config_pin, str(at)],
+        run = subprocess.run([sys.executable, "-B", "-c", entry, str(config_path), config_pin, str(at), str(int(at <= end+3000))],
                              cwd=ROOT, text=True, capture_output=True, timeout=90)
         assert run.returncode == 0, run.stdout + run.stderr
         return json.loads(run.stdout.splitlines()[-1])
@@ -543,14 +558,26 @@ print(json.dumps(authorized_close_tick(sys.argv[1],sys.argv[2], now_ms=now),sort
             expired = body["expires_ms"]
             with pytest.raises(ValueError, match="CONTINUOUS_OWNER_SCOPE"):
                 authorize(grant, grant_pin, now_ms=expired)
-            renewal_policy = tmp_path / "continuous-renewal-policy.json"
+            assert json.loads((evidence_root / f"clock-{grant_pin}.json").read_bytes())["offset_us"] == 2500
+            with pytest.raises(ValueError, match="CONTINUOUS_CLOCK_MEASUREMENT_STALE"):
+                authorize(grant, grant_pin, now_ms=end+63000)
+            renewal_policy = controls / "continuous-renewal-policy.json"
             new_expiry = expired + 4 * 900000
             renewal_pin = sealed(renewal_policy, {**settings, "valid_until_ms": new_expiry})
-            renewal = tmp_path / "continuous-renewal-grant.json"
-            renewed = sealed(renewal, {**body, "close_policy": str(renewal_policy),
+            renewal = controls / "continuous-renewal-grant.json"
+            renewed_clock = controls / "renewal-clock-measurement.json"
+            renewal_body = {**body, "close_policy": str(renewal_policy),
                 "close_policy_sha256": renewal_pin, "issued_ms": expired - 1000,
-                "expires_ms": new_expiry, "previous_sha256": grant_pin})
+                "expires_ms": new_expiry, "previous_sha256": grant_pin,
+                "clock_measurement": str(renewed_clock)}
+            bad_clock = measure(renewed_clock, expired, -10000)
+            bad_pin = sealed(renewal, {**renewal_body, "clock_measurement_sha256": bad_clock})
+            with pytest.raises(ValueError, match="CONTINUOUS_CLOCK_OFFSET_TOO_HIGH"):
+                authorize(renewal, bad_pin, now_ms=expired, previous=(grant, grant_pin))
+            clock_pin = measure(renewed_clock, expired, -3100)
+            renewed = sealed(renewal, {**renewal_body, "clock_measurement_sha256": clock_pin})
             assert authorize(renewal, renewed, now_ms=expired, previous=(grant, grant_pin))["symbols"] == ["BTCUSDT"]
+            assert json.loads((evidence_root / f"clock-{renewed}.json").read_bytes())["offset_us"] == -3100
             stop.write_text("GENERATED_OPERATOR_STOP", encoding="utf-8")
             with pytest.raises(ValueError, match="CONTINUOUS_OWNER_STOPPED"):
                 authorize(renewal, renewed, now_ms=expired, previous=(grant, grant_pin))
@@ -641,3 +668,50 @@ def test_synthetic_close_and_daily_tick_share_partition(tmp_path, monkeypatch):
     archive.with_suffix(".zip.CHECKSUM").write_bytes(checksum)
     result = run_generated_daily_tick(tmp_path, state, archive, observed_ms=state["start_ms"] + 86400000)
     assert result["archive_sha256"] == hashlib.sha256(raw).hexdigest()
+
+
+def test_continuity_detects_21_nonpositive_lag_witness_skips(tmp_path, monkeypatch):
+    from contextlib import closing
+
+    from tools.realtime_market_feed import service
+    from tools.realtime_market_feed.close_snapshot import publish_close_snapshot
+    from tools.realtime_market_feed.continuous_authority import monitor_close_witnesses
+
+    root = tmp_path / "feed"
+    root.mkdir()
+    evidence = tmp_path / "evidence"
+    evidence.mkdir()
+    database = root / "market-feed.sqlite"
+    start = 1704153600000
+    close = start + 225 * 60000
+    lags = [-14 + (i % 13) for i in range(21)]
+    store = service.Store(database)
+    with closing(store.db):
+        store.begin_run(["BTCUSDT"], 3600)
+        collector = service.LiveService(["BTCUSDT"], store, websocket_only=True)
+        for i in range(225):
+            opened = start + i * 60000
+            closed = opened + 59999
+            lag = lags[i] if i < len(lags) else 5
+            monkeypatch.setattr(service, "utc_ms", lambda value=closed+lag: value)
+            frame = dict(e="kline", s="BTCUSDT", k=dict(
+                t=opened, T=closed, i="1m", x=True, o="1", h="2", l="1", c="1", v="3", n=1))
+            collector._on_message(json.dumps(frame))
+        assert store.db.execute("SELECT count(*) FROM final_bar").fetchone() == (225,)
+        assert store.db.execute("SELECT count(*) FROM final_bar_commit_witness").fetchone() == (204,)
+    original = hashlib.sha256(database.read_bytes()).hexdigest()
+    grant = dict(source_root=str(root), continuity_root=str(evidence), symbols=["BTCUSDT"])
+    for _ in range(2):
+        with pytest.raises(ValueError, match="CONTINUOUS_FINAL_BAR_WITNESS_MISSING"):
+            monitor_close_witnesses(grant, "f" * 64, close)
+    [event_file] = evidence.iterdir()
+    event = json.loads(event_file.read_bytes())
+    assert event["missing_count"] == 21
+    assert [row["receipt_minus_close_ms"] for row in event["missing"]] == lags
+    assert event["qualification"] == "WAIT_CLOSE_INELIGIBLE" and event["orders"] == 0
+    with pytest.raises(ValueError, match="CLOSE_SNAPSHOT_WAIT_MISSING_OR_LATE_MINUTE"):
+        publish_close_snapshot(database, evidence / "snapshot.sqlite", symbol="BTCUSDT",
+                               start_ms=start, close_ms=close, cutoff_ms=close+25000,
+                               producer_code_sha256=PRODUCER_CODE_SHA256)
+    assert not (evidence / "snapshot.sqlite").exists()
+    assert hashlib.sha256(database.read_bytes()).hexdigest() == original
