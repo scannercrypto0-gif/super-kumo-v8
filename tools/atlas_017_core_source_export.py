@@ -49,7 +49,7 @@ def export_and_prepare(args, *, fixture_source=False):
          and args.allowed_end_ms <= args.holdout_start_ms,
          "CORE017_WINDOW_OR_HOLDOUT_AUTHORITY")
     root = safe(args.source_root)
-    live = safe(LIVE)
+    live = safe(LIVE, required=False)
     if not fixture_source:
         need(os.name == "nt" and root == live,
              "CORE017_APPROVED_WINDOWS_WAREHOUSE_ONLY")
@@ -68,7 +68,7 @@ def export_and_prepare(args, *, fixture_source=False):
          and not any(root.glob("bars/*.sqlite-journal")),
          "CORE017_JOURNAL_OR_INCONSISTENT_SOURCE")
     registry_file = safe(root / "catalog" / "registry" /
-                         ("snapshot-" + args.registry_sha256 + ".json"))
+                         ("snapshot-" + args.registry_sha256 + ".json"), required=False)
     need(registry_file.is_file() and registry_file.stat().st_size <= 1024 * 1024,
          "CORE017_EXTERNAL_REGISTRY_PIN_NOT_FOUND")
     metadata = json.loads(registry_file.read_bytes())
