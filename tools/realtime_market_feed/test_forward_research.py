@@ -383,13 +383,13 @@ def test_detached_snapshot_requires_all_minutes_by_cutoff_and_replays(tmp_path, 
     run_generated_close(tmp_path, monkeypatch, rolling=rolling)
 
 
-def run_generated_close(tmp_path, monkeypatch, *, rolling=True):
+def run_generated_close(tmp_path, monkeypatch, *, rolling=True, continuous=False):
     """Drive the real WebSocket callback and native close with generated clocks."""
     from tools.realtime_market_feed import service
     from tools.realtime_market_feed.close_snapshot import publish_close_snapshot
 
     root = tmp_path / "upstream"
-    source = root / "feed.sqlite"
+    source = root / "market-feed.sqlite"
     start = 1704153600000
     minute = 60000
     count = 15 if rolling else 8
@@ -464,7 +464,21 @@ def run_generated_close(tmp_path, monkeypatch, *, rolling=True):
         for name in ("context_file", "context_sha256", "context_registry_sha256", "context_end_ms"):
             settings["job"][name] = None
         settings["job"]["holdout_start_ms"] = start - 86400000
+    if continuous:
+        settings["valid_until_ms"] = end + 4 * 900000
     policy_pin = sealed(policy, settings)
+    grant = tmp_path / "continuous-owner-grant.json"
+    stop = tmp_path / "owner-stop"
+    if continuous:
+        body = {
+            "schema": "aql.continuous-ws-owner-grant.v1", "symbols": ["BTCUSDT"],
+            "producer_sha256": PRODUCER_CODE_SHA256, "close_policy": str(policy),
+            "close_policy_sha256": policy_pin, "source_root": str(root), "stop_file": str(stop),
+            "owner_reference": "GENERATED_FIXTURE", "stop_authority_reference": "GENERATED_FIXTURE",
+            "issued_ms": start, "expires_ms": settings["valid_until_ms"], "previous_sha256": None,
+            "trading_authority": "NONE",
+        }
+        grant_pin = sealed(grant, body)
     drive = """
 import json,sys
 from tools.realtime_market_feed import close_pilot
@@ -472,7 +486,21 @@ close_pilot.time_ns=lambda: int(sys.argv[3])*1000000
 print(json.dumps(close_pilot.run_close_tick(sys.argv[1],sys.argv[2]),sort_keys=True))
 """
     def tick(at=end+3000):
-        run = subprocess.run([sys.executable, "-B", "-c", drive, str(policy), policy_pin, str(at)],
+        entry = drive
+        config_path, config_pin = policy, policy_pin
+        if continuous:
+            entry = """
+import json,sys
+from tools.realtime_market_feed import close_pilot
+import time
+from tools.realtime_market_feed.continuous_authority import authorized_close_tick
+now = int(sys.argv[3])
+close_pilot.time_ns=lambda: now*1000000
+time.time_ns=lambda: now*1000000
+print(json.dumps(authorized_close_tick(sys.argv[1],sys.argv[2], now_ms=now),sort_keys=True))
+"""
+            config_path, config_pin = grant, grant_pin
+        run = subprocess.run([sys.executable, "-B", "-c", entry, str(config_path), config_pin, str(at)],
                              cwd=ROOT, text=True, capture_output=True, timeout=90)
         assert run.returncode == 0, run.stdout + run.stderr
         return json.loads(run.stdout.splitlines()[-1])
@@ -510,7 +538,35 @@ print(json.dumps(close_pilot.run_close_tick(sys.argv[1],sys.argv[2]),sort_keys=T
         assert result["holdout_start_ms"] == start - 86400000
         assert result["context_basis"] == "15_COMMIT_WITNESSED_FORWARD_WAREHOUSE_BARS"
         assert result["warehouse_context_query_sha256"] is None
+        if continuous:
+            from tools.realtime_market_feed.continuous_authority import authorize
+            expired = body["expires_ms"]
+            with pytest.raises(ValueError, match="CONTINUOUS_OWNER_SCOPE"):
+                authorize(grant, grant_pin, now_ms=expired)
+            renewal_policy = tmp_path / "continuous-renewal-policy.json"
+            new_expiry = expired + 4 * 900000
+            renewal_pin = sealed(renewal_policy, {**settings, "valid_until_ms": new_expiry})
+            renewal = tmp_path / "continuous-renewal-grant.json"
+            renewed = sealed(renewal, {**body, "close_policy": str(renewal_policy),
+                "close_policy_sha256": renewal_pin, "issued_ms": expired - 1000,
+                "expires_ms": new_expiry, "previous_sha256": grant_pin})
+            assert authorize(renewal, renewed, now_ms=expired, previous=(grant, grant_pin))["symbols"] == ["BTCUSDT"]
+            stop.write_text("GENERATED_OPERATOR_STOP", encoding="utf-8")
+            with pytest.raises(ValueError, match="CONTINUOUS_OWNER_STOPPED"):
+                authorize(renewal, renewed, now_ms=expired, previous=(grant, grant_pin))
+        gap_store = FeedStore(root / "gap-case.sqlite")
+        with closing(gap_store.db) as db:
+            gap_store.begin_run(["BTCUSDT"], 60)
+            gap_collector = service.LiveService(["BTCUSDT"], gap_store, websocket_only=True)
+            for offset in (0, 2):
+                opened = start + offset * minute
+                monkeypatch.setattr(service, "utc_ms", lambda at=opened + minute + 5: at)
+                message = {**payload, "k": {**payload["k"], "t": opened, "T": opened + minute - 1}}
+                gap_collector._on_message(json.dumps(message))
+            gaps = db.execute("SELECT start_ms,end_ms,status FROM open_gap").fetchall()
+            assert len(gaps) == 1 and tuple(gaps[0]) == (start + minute, start + 2 * minute, "OPEN")
         return dict(close=first, snapshot=before, partition=settings["forward_partition"],
+                    open_gap=tuple(gaps[0]),
                     start_ms=start, end_ms=end, holdout_start_ms=settings["job"]["holdout_start_ms"],
                     context_warehouse=warehouse, policy=settings)
     from tools.realtime_market_feed.close_dispatch import reconcile_close
@@ -575,7 +631,7 @@ def run_generated_daily_tick(tmp_path, state, archive, *, observed_ms):
 def test_synthetic_close_and_daily_tick_share_partition(tmp_path, monkeypatch):
     from tests.test_warehouse import fixture
 
-    state = run_generated_close(tmp_path, monkeypatch)
+    state = run_generated_close(tmp_path, monkeypatch, continuous=True)
     directory = tmp_path / "publisher"
     directory.mkdir()
     archive = directory / "BTCUSDT-1m-2024-01-02.zip"
