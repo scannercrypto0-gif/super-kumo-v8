@@ -1,0 +1,39 @@
+{
+  "schema": "aql.forward.first-close-policy-proposal.v1",
+  "status": "DRAFT_PENDING_OWNER_NO_EXECUTION_AUTHORITY",
+  "source": "BINANCE_SPOT_PUBLIC_WEBSOCKET",
+  "producer": "ATLAS native finalized bar and commit witness",
+  "symbol": "BTCUSDT",
+  "decision_interval": "15m",
+  "proposed_start_utc": "2026-12-01T00:00:00Z",
+  "earliest_candidate_close_utc": "2026-12-01T03:45:00Z",
+  "first_close_count": 1,
+  "required_preclose_context_bars_15m": 7,
+  "required_forward_bars_15m_including_target": 8,
+  "required_contiguous_finalized_minutes": 225,
+  "context_source": "Dedicated forward-only Warehouse partition derived from the same post-start committed WebSocket receipts",
+  "holdout": {
+    "historical_boundary_utc": "2026-11-23T00:00:00Z",
+    "historical_boundary_changed": false,
+    "proof_required": [
+      "Independent pin of the existing protected dataset and Holdout policy",
+      "Distinct forward dataset identifier and storage locations; no historical Holdout store access",
+      "Every admitted minute matches the approved forward source, starts at or after the fixed UTC start and is durably available by its decision cutoff",
+      "External review of the partition boundary and scope before issuing a runnable policy"
+    ],
+    "daily_comparison": "Separate prospective archive permission and sealed non-Holdout admission required before comparison"
+  },
+  "allowed_outputs": [
+    "Isolated native research result",
+    "Secretary WAIT_AUTHENTICATED_PARENTS_AND_RESEARCH_REVIEW",
+    "Sanitized status and provenance digests",
+    "Standalone daily reconciliation when admitted"
+  ],
+  "orders": 0,
+  "trading_authority": "NONE",
+  "scope_conditions": [
+    "Published source rights and custody evidence are required",
+    "No merge, host activation, or original source access is authorized by this draft",
+    "Use the next independently approved start if the proposed start has elapsed; never backdate"
+  ]
+}

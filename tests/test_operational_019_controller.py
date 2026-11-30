@@ -256,3 +256,30 @@ def test_source_finalization_closes_monitor_during_handoff(monkeypatch):
         controller.join(5)
     assert results[0]['attempted']
     assert stopped == [monitor]
+
+
+def test_native_finalizer_never_publishes_if_real_wal_changes_during_verification(tmp_path,monkeypatch):
+    from tools.realtime_market_feed.service import Store,PRODUCER_CODE_SHA256
+    capture=tmp_path/'capture'
+    store=Store(capture/'market-feed.sqlite')
+    run=store.begin_run(['btcusdt'],86400)
+    store.end_run(run)
+    pins=dict(code_sha256=PRODUCER_CODE_SHA256,config_sha256=store.db.execute('select config_sha256 from service_run').fetchone()[0])
+    store.db.close()
+    monkeypatch.setattr(host,'feed_processes',lambda:[])
+    monkeypatch.setattr(host,'validate_checkout',lambda *args:None)
+    original=host.collect_final_source
+    def verify_then_write(*args,**kwargs):
+        result=original(*args,**kwargs)
+        with sqlite3.connect(capture/'market-feed.sqlite') as db:
+            db.execute('PRAGMA journal_mode=WAL')
+            db.execute("INSERT INTO service_event(kind,detail,at_ms) VALUES('GENERATED_RACE','test',1)")
+        assert (capture/'market-feed.sqlite-wal').exists()
+        return result
+    monkeypatch.setattr(host,'collect_final_source',verify_then_write)
+    state={};events=[]
+    host.finalize_native_source_once(state,SimpleNamespace(poll=lambda:0),capture,ROOT,pins,'a'*40,events.append)
+    assert state['result']['reason']=='HOST_FINAL_SOURCE_CHANGED'
+    assert not state['result']['operational_accepted']
+    assert not list(capture.glob('source-final-*.json'))
+    assert not list(capture.glob('.native-final-*'))

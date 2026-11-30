@@ -264,13 +264,16 @@ def load_final_verifier(repo):
     return module
 
 
-def collect_final_source(capture, repo, run_id, pins, exit_code, expected_commit, *, verification_root=None):
+def collect_final_source(capture, repo, run_id, pins, exit_code, expected_commit, *, verification_root=None, publish_root=None):
     """Caller has just observed own child exit and an empty read-only CIM result."""
     validate_checkout(repo, expected_commit)
     before = source_file_state(capture); verifier = load_final_verifier(repo)
     read_root=Path(capture) if verification_root is None else early.checked_root(verification_root,'HOST_FINAL_COPY_ROOT')
     if verification_root is not None:
         early.require(read_root.parent==Path(capture).absolute() and read_root.name.startswith('.native-final-'),
+                      'HOST_FINAL_COPY_SCOPE')
+    if publish_root is not None:
+        early.require(verification_root is not None and Path(publish_root).absolute()==read_root,
                       'HOST_FINAL_COPY_SCOPE')
     body = verifier.build_observation_evidence(read_root/'market-feed.sqlite', run_id)
     early.require(source_file_state(capture) == before, 'HOST_FINAL_SOURCE_CHANGED')
@@ -288,7 +291,9 @@ def collect_final_source(capture, repo, run_id, pins, exit_code, expected_commit
     core = {k:v for k,v in body.items() if k != 'verification'}
     early.require(verification.get('evidence_sha256') == wd.digest(wd.canonical(core)), 'HOST_FINAL_EVIDENCE_SEAL')
     raw = wd.canonical(body); early.require(len(raw) <= 8*1024*1024, 'HOST_FINAL_EVIDENCE_SIZE')
-    pin = wd.digest(raw); path = Path(capture)/('source-final-' + pin + '.json'); new_json(path, body)
+    pin = wd.digest(raw)
+    path = Path(capture if publish_root is None else publish_root)/('source-final-' + pin + '.json')
+    new_json(path, body)
     return dict(status='SOURCE_FINAL_EVIDENCE_COLLECTED', source_final_evidence_collected=True,
         path=str(path), sha256=pin, bytes=len(raw), source_exit_code=exit_code,
         verified_at_ms=verification['verified_at_ms'], operational_accepted=False,
@@ -683,7 +688,13 @@ def finalize_native_source_once(state,child,capture,repo,pins,commit,notify):
     try:
         with detached_native_source(capture) as (snapshot,source_manifest):
             run_id=native_run_identity(snapshot,pins)
-            result=collect_final_source(capture,repo,run_id,pins,child.poll(),commit,verification_root=snapshot)
+            result=collect_final_source(capture,repo,run_id,pins,child.poll(),commit,
+                                        verification_root=snapshot,publish_root=snapshot)
+            staged=Path(result['path'])
+            body,_=exact_bytes(staged,result['sha256'],8*1024*1024)
+        target=Path(capture)/staged.name
+        new_json(target,body)
+        result['path']=str(target)
         result['source_snapshot_manifest']=source_manifest
         result['source_snapshot_manifest_sha256']=wd.digest(wd.canonical(source_manifest))
     except (ValueError,OSError,sqlite3.Error,subprocess.SubprocessError) as exc:

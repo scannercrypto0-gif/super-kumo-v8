@@ -247,7 +247,9 @@ class Store:
         try:
             health = self._bounded_reporter.poll()
             if health["status"] == "DEGRADED":
+                self._report_health = dict(health)
                 self._report_blocked = True
+                LOG.warning("OPTIONAL_REPORT_STOPPED reason=%s", health.get("reason", "UNKNOWN"))
                 return
             if (not force and self._report_last_submitted_ms is not None and
                     observed_ms-self._report_last_submitted_ms < 300_000):
@@ -446,6 +448,8 @@ class LiveService:
         self.stop = False
         self._recovery_lock = threading.Lock()
         self._recovering_symbols = set()
+        self._recovery_threads = {}
+        self._recovery_stopping = False
         self._recovery_last_attempt = {}
         self._progress_lock = threading.Lock()
         self._last_application_message = self.started
@@ -569,15 +573,26 @@ class LiveService:
     def _queue_gap_recovery(self, symbol: str) -> None:
         now = time.monotonic()
         with self._recovery_lock:
-            if symbol in self._recovering_symbols:
+            if self._recovery_stopping or symbol in self._recovering_symbols:
                 return
             last_attempt = self._recovery_last_attempt.get(symbol)
             if last_attempt is not None and now - last_attempt < 60:
                 return
             self._recovery_last_attempt[symbol] = now
             self._recovering_symbols.add(symbol)
-        worker = threading.Thread(target=self._recover_gaps, args=(symbol,), daemon=True)
-        worker.start()
+            worker = threading.Thread(target=self._recover_gaps, args=(symbol,), daemon=True)
+            self._recovery_threads[symbol] = worker
+            worker.start()
+
+    def drain_recovery(self, timeout_seconds=30):
+        """Stop admission and wait for already-owned REST workers to close SQLite."""
+        deadline = time.monotonic() + timeout_seconds
+        with self._recovery_lock:
+            self._recovery_stopping = True
+            workers = list(self._recovery_threads.values())
+        for worker in workers:
+            worker.join(max(0, deadline - time.monotonic()))
+        return not any(worker.is_alive() for worker in workers)
 
     def _recover_gaps(self, symbol: str) -> None:
         try:
@@ -597,6 +612,7 @@ class LiveService:
         finally:
             with self._recovery_lock:
                 self._recovering_symbols.discard(symbol)
+                self._recovery_threads.pop(symbol, None)
 
 
 def build_report(path: str | Path) -> dict:
@@ -661,15 +677,21 @@ def main() -> None:
     store = Store(db_path, bounded_report_root=args.bounded_report_root)
     run_id = store.begin_run(symbols, args.observe_seconds)
     store.event("SERVICE_START", f"symbols={len(symbols)}")
+    live = LiveService(symbols, store, args.observe_seconds)
     try:
-        LiveService(symbols, store, args.observe_seconds).run()
+        live.run()
     finally:
+        recovery_drained = live.drain_recovery()
+        if not recovery_drained:
+            store.event("RECOVERY_DRAIN_TIMEOUT")
         store.event("SERVICE_STOP")
         try:
             store.end_run(run_id)
         finally:
             store.close_reporting()
             store.db.close()
+        if not recovery_drained:
+            raise RuntimeError("RECOVERY_DRAIN_TIMEOUT")
 
 
 if __name__ == "__main__":

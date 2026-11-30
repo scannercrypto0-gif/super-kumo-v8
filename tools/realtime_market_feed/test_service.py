@@ -403,3 +403,30 @@ def test_commit_witness_is_post_commit_and_never_backfilled(tmp_path, monkeypatc
                 project_feed_window(path, now_ms=60010, **kwargs)
     finally:
         store.db.close()
+
+
+def test_recovery_drain_blocks_new_workers_and_reports_unfinished_worker(tmp_path, monkeypatch):
+    from threading import Event
+    from tools.realtime_market_feed import backfill
+    from tools.realtime_market_feed.service import LiveService
+
+    store = Store(tmp_path / "feed.sqlite")
+    entered, release = Event(), Event()
+    def held_recovery(*args, **kwargs):
+        entered.set()
+        assert release.wait(5)
+
+    monkeypatch.setattr(backfill, "recover_open_gaps", held_recovery)
+    live = LiveService(["btcusdt"], store)
+    try:
+        live._queue_gap_recovery("BTCUSDT")
+        assert entered.wait(2)
+        assert not live.drain_recovery(timeout_seconds=0)
+        live._queue_gap_recovery("ETHUSDT")
+        assert "ETHUSDT" not in live._recovery_threads
+        release.set()
+        assert live.drain_recovery(timeout_seconds=2)
+    finally:
+        release.set()
+        live.drain_recovery(timeout_seconds=2)
+        store.db.close()

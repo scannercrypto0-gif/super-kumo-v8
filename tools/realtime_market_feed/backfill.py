@@ -159,7 +159,16 @@ def recover_gap(database: str | Path, symbol: str, start_ms: int, end_ms: int, *
         _event(path, "GAP_BACKFILL_LIMIT", f"{symbol}:{start_ms}:{end_ms}:bars={expected_count}", run_id)
         return {"status": "OPEN_LIMIT_EXCEEDED", "bars": 0}
 
-    _event(path, "GAP_BACKFILL_STARTED", f"{symbol}:{start_ms}:{end_ms}", run_id)
+    identity = f"{symbol}:{start_ms}:{end_ms}"
+    if run_id is not None:
+        from contextlib import closing
+        with closing(sqlite3.connect(path, timeout=10)) as db:
+            rejected = db.execute(
+                "SELECT 1 FROM service_event WHERE run_id=? AND kind=? AND detail=? LIMIT 1",
+                (run_id, "GAP_BACKFILL_HTTP_400_NO_RETRY", identity)).fetchone()
+        if rejected:
+            return {"status": "OPEN_HTTP_400_NO_RETRY", "bars": 0}
+    _event(path, "GAP_BACKFILL_STARTED", identity, run_id)
     try:
         server = fetch_json(BASE + "/api/v3/time")
         server_ms = server.get("serverTime") if isinstance(server, dict) else None
@@ -175,7 +184,7 @@ def recover_gap(database: str | Path, symbol: str, start_ms: int, end_ms: int, *
             request = {"base_url": BASE, "endpoint": "/api/v3/klines", "symbol": symbol,
                        "interval": "1m", "startTime": cursor,
                        "endTime": end_ms - 1, "limit": count}
-            query = urlencode({k: v for k, v in request.items() if k != "endpoint"})
+            query = urlencode({k: v for k, v in request.items() if k not in ("endpoint", "base_url")})
             batch = fetch_json(BASE + request["endpoint"] + "?" + query)
             batch_received_ms = time.time_ns() // 1_000_000
             if not isinstance(batch, list) or not batch:
@@ -253,8 +262,11 @@ def recover_gap(database: str | Path, symbol: str, start_ms: int, end_ms: int, *
             db.close()
         return {"status": "CLOSED", "bars": expected_count}
     except (HTTPError, URLError, TimeoutError, OSError, ValueError, RuntimeError, sqlite3.Error) as exc:
+        if isinstance(exc, HTTPError) and exc.code == 400 and run_id is not None:
+            _event(path, "GAP_BACKFILL_HTTP_400_NO_RETRY", identity, run_id)
+            return {"status": "OPEN_HTTP_400_NO_RETRY", "bars": 0}
         reason = type(exc).__name__ + ":" + str(exc)
-        _event(path, "GAP_BACKFILL_FAILED", f"{symbol}:{start_ms}:{end_ms}:{reason}", run_id)
+        _event(path, "GAP_BACKFILL_FAILED", f"{identity}:{reason}", run_id)
         return {"status": "OPEN_FAILED", "bars": 0, "reason": reason[:180]}
 
 def recover_open_gaps(database: str | Path, symbol: str, *, run_id=None):
@@ -264,7 +276,11 @@ def recover_open_gaps(database: str | Path, symbol: str, *, run_id=None):
     try:
         gaps = db.execute(
             """SELECT start_ms,end_ms FROM open_gap WHERE symbol=? AND interval='1m'
-               AND status='OPEN' ORDER BY start_ms LIMIT 3""", (symbol,)).fetchall()
+               AND status='OPEN' AND NOT EXISTS (
+                   SELECT 1 FROM service_event AS e WHERE e.run_id=?
+                     AND e.kind='GAP_BACKFILL_HTTP_400_NO_RETRY'
+                     AND e.detail=printf('%s:%d:%d',open_gap.symbol,open_gap.start_ms,open_gap.end_ms))
+               ORDER BY start_ms LIMIT 3""", (symbol, run_id)).fetchall()
     finally:
         db.close()
     return [recover_gap(path, symbol, int(start), int(end), run_id=run_id) for start, end in gaps]

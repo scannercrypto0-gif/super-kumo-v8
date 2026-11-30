@@ -312,3 +312,47 @@ def test_rest_lineage_rejects_receipt_timestamp_at_or_before_final_close(tmp_pat
                 expected_rest_producer_code_sha256=REST_PRODUCER_CODE_SHA256)
     finally:
         store.db.close()
+
+
+def test_http_400_keeps_one_minute_gap_open_and_blocks_same_run_retry(tmp_path, monkeypatch):
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from threading import Thread
+    from tools.realtime_market_feed import backfill
+
+    calls = []
+    class Provider(BaseHTTPRequestHandler):
+        def do_GET(self):
+            calls.append(self.path)
+            if self.path == "/api/v3/time":
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b'{"serverTime":300000}')
+            else:
+                self.send_response(400)
+                self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    store = _store_with_two_minute_gap(tmp_path)
+    with ThreadingHTTPServer(("127.0.0.1", 0), Provider) as provider:
+        thread = Thread(target=provider.serve_forever, daemon=True)
+        thread.start()
+        monkeypatch.setattr(backfill, "BASE", f"http://127.0.0.1:{provider.server_port}")
+        try:
+            run_id = store.begin_run(["btcusdt"], 600)
+            with store.db:
+                store.db.execute("UPDATE open_gap SET end_ms=120000")
+            result = recover_gap(store.path, "BTCUSDT", 60000, 120000, run_id=run_id)
+            assert result == {"status": "OPEN_HTTP_400_NO_RETRY", "bars": 0}
+            assert backfill.recover_open_gaps(store.path, "BTCUSDT", run_id=run_id) == []
+            assert recover_gap(store.path, "BTCUSDT", 60000, 120000, run_id=run_id) == result
+            assert len(calls) == 2
+            assert set(parse_qs(urlparse(calls[-1]).query)) == {
+                "symbol", "interval", "startTime", "endTime", "limit"}
+            assert store.db.execute("SELECT status FROM open_gap").fetchone() == ("OPEN",)
+            assert store.db.execute("SELECT count(*) FROM final_bar").fetchone() == (2,)
+        finally:
+            store.db.close()
+            provider.shutdown()
+            thread.join()
