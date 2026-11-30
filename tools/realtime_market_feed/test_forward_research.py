@@ -279,7 +279,7 @@ def test_original_forward_scope_rejects_untrusted_or_expired_grants(tmp_path, mo
 
     scope = dict(schema="aql.forward.native-run-authority.v1",
                  source_class="BINANCE_SPOT_PUBLIC_WEBSOCKET", rights_reference="fixture rights",
-                 custody_reference="fixture custody", feed_database=str(feed),
+                 custody_reference="fixture custody", feed_database=str(feed), feed_sha256="c" * 64,
                  output_root=str(output), symbol="BTCUSDT", start_ms=0, end_ms=8000000,
                  valid_until_ms=1, producer_sha256="a" * 64, config_sha256="b" * 64,
                  trading_authority="NONE")
