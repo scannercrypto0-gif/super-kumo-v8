@@ -65,7 +65,8 @@ def dispatch_close(job_path, expected_job_sha256):
     native = result["native_consumers"]
     fr._need(receipt["window"]["projected_bar_sha256"][-1] == latest["sha256"]
              and latest["close_exclusive_ms"] == end and latest["symbol"] == args["symbol"]
-             and native["orders"] == 0 and native["trading_authority"] == "NONE",
+             and native["orders"] == 0 and native["trading_authority"] == "NONE"
+             and native["secretary"]["state"] == "WAIT_AUTHENTICATED_PARENTS_AND_RESEARCH_REVIEW",
              "FORWARD_DISPATCH_RESULT_BINDING")
     body = {"schema": "aql.forward.close-dispatch.v1",
             "job_sha256": expected_job_sha256, "slot": slot,
@@ -76,6 +77,7 @@ def dispatch_close(job_path, expected_job_sha256):
             "latest_projected_bar": latest,
             "factory_package_sha256": native["factory_package_sha256"],
             "secretary_sha256": native["secretary"]["sha256"],
+            "secretary_status": native["secretary"]["state"],
             "orders": 0, "trading_authority": "NONE"}
     write_immutable(result_path, fr._canonical(body))
     return body
