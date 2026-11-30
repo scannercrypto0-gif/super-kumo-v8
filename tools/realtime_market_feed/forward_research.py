@@ -13,6 +13,7 @@ import importlib.util
 import inspect
 import json
 import math
+import math
 from pathlib import Path
 import subprocess
 import sys
@@ -186,7 +187,7 @@ def analyze_forward_window(feed_database, research_database, *, symbol, start_ms
                            expected_config_sha256, expected_ws_producer_code_sha256,
                            expected_rest_producer_code_sha256, baseline_root,
                            dependency_root, warehouse_root,
-                           allow_synthetic_fixture=False):
+                           allow_synthetic_fixture=False, warehouse_context=None):
     """Evaluate only the latest finalized 15m decision in a complete bounded window."""
     # Load the pinned Warehouse package before importing its adapter; the adapter
     # imports the native `aql` package and must resolve from this exact checkout.
@@ -283,7 +284,43 @@ def analyze_forward_window(feed_database, research_database, *, symbol, start_ms
             "open": open_value, "high": high_value, "low": low_value,
             "close": close_value, "volume": volume_value,
         })
-    evaluated = kernel["evaluate"](kernel["definition"], kernel_bars)
+    context_proof = None
+    warmup = []
+    if warehouse_context is not None:
+        from research_wp_r0.aql_archive_custody_bridge_v1 import digest
+
+        context = warehouse_context
+        _need(type(context) is dict
+              and context.get("source_availability") == "RETROSPECTIVE_NON_PIT"
+              and context.get("query_sha256") == digest({
+                  key: value for key, value in context.items() if key != "query_sha256"})
+              and context.get("coverage") == "COMPLETE"
+              and context.get("end_exclusive_ms") == start_ms
+              and type(context.get("decision_cutoff_ms")) is int
+              and context["decision_cutoff_ms"] <= decision_cutoff_ms
+              and type(context.get("bars")) is list and len(context["bars"]) >= 7,
+              "ANALYZER_WAREHOUSE_WARMUP_SCOPE")
+        selected = context["bars"][-7:]
+        for index, row in enumerate(selected):
+            opened = start_ms - (len(selected) - index) * STEP_MS
+            _need(row["bar_open_ms"] == opened and row["bar_close_ms"] == opened + STEP_MS - 1
+                  and opened + STEP_MS <= row["observation_lower_bound_ms"] <= decision_cutoff_ms,
+                  "ANALYZER_WAREHOUSE_WARMUP_CAUSALITY")
+            values = {key: row[key] for key in ("open", "high", "low", "close", "volume")}
+            _need(all(type(value) in (int, float) and math.isfinite(value)
+                      for value in values.values())
+                  and values["low"] <= min(values["open"], values["close"])
+                  <= max(values["open"], values["close"]) <= values["high"]
+                  and values["volume"] >= 0, "ANALYZER_WAREHOUSE_WARMUP_OHLC")
+            warmup.append({"bar_open_ms": opened, "bar_close_ms": row["bar_close_ms"], **values})
+        context_proof = {"query_sha256": context["query_sha256"],
+                         "registry_sha256": context["manifest_integrity_sha256"],
+                         "bar_sha256": [row["bar_checksum"] for row in selected],
+                         "source_class": "RETROSPECTIVE_NON_PIT"}
+    evaluated = kernel["evaluate"](kernel["definition"], warmup + kernel_bars)
+    _need(type(evaluated) is list and len(evaluated) == len(warmup) + bar_count,
+          "ANALYZER_KERNEL_OUTPUT_INVALID")
+    evaluated = evaluated[len(warmup):]
     _need(type(evaluated) is list and len(evaluated) == bar_count
           and evaluated[-1][0] == latest["close_exclusive_ms"] - 1
           and evaluated[-1][1] in {"ENTRY_SIGNAL", "EXIT_SIGNAL", "NO_SIGNAL", "UNKNOWN"},
@@ -359,6 +396,8 @@ def analyze_forward_window(feed_database, research_database, *, symbol, start_ms
         "orders": 0, "trading_authority": "NONE",
         "pit_oos": "NOT_ATTESTED", "alpha_claim": "NONE",
     }
+    if context_proof is not None:
+        evidence_body["evidence"]["warehouse_warmup"] = context_proof
     receipt = {**evidence_body, "receipt_sha256": _sha(evidence_body)}
     factory = verify_factory_forward_receipt(
         receipt, expected_adapter_code_sha256=adapter_code_sha256,
