@@ -7,8 +7,7 @@ import json
 from pathlib import Path
 from time import monotonic_ns, time_ns
 
-from tools.atlas_017_owner_one_shot import write_immutable
-from tools.atlas_018_research_tick import exclusive
+from tools.realtime_market_feed.close_io import exclusive, write_immutable
 from tools.realtime_market_feed import forward_research as fr
 from tools.realtime_market_feed.close_dispatch import _pinned, dispatch_close
 from tools.realtime_market_feed.close_snapshot import publish_close_snapshot
@@ -116,6 +115,7 @@ def run_close_tick(policy_path, expected_policy_sha256):
                     "uncertainty_ms": uncertainty,
                 }},
             })
+        fr._load_kernel(a['baseline_root'], a['dependency_root'])
         dispatched = dispatch_close(known_job, job_pin)
         dispatch_file = output / fr._sha(dispatched["slot"]) / "dispatch.json"
         evidence = {"status": "FORWARD_CLOSE_RESEARCH_COMPLETED",
