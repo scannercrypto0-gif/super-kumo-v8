@@ -380,6 +380,11 @@ def test_forward_warmup_binds_only_contiguous_context_known_by_cutoff(tmp_path):
 
 @pytest.mark.parametrize("rolling", [False, True])
 def test_detached_snapshot_requires_all_minutes_by_cutoff_and_replays(tmp_path, monkeypatch, rolling):
+    run_generated_close(tmp_path, monkeypatch, rolling=rolling)
+
+
+def run_generated_close(tmp_path, monkeypatch, *, rolling=True):
+    """Drive the real WebSocket callback and native close with generated clocks."""
     from tools.realtime_market_feed import service
     from tools.realtime_market_feed.close_snapshot import publish_close_snapshot
 
@@ -393,6 +398,7 @@ def test_detached_snapshot_requires_all_minutes_by_cutoff_and_replays(tmp_path, 
     store = FeedStore(source)
     try:
         store.begin_run(["btcusdt"], 86400)
+        collector = service.LiveService(["BTCUSDT"], store, websocket_only=True)
         for i in range(minute_count + (15 if rolling else 0)):
             opened = start + i * minute
             arrival = opened + minute
@@ -401,7 +407,9 @@ def test_detached_snapshot_requires_all_minutes_by_cutoff_and_replays(tmp_path, 
             payload = {"e": "kline", "s": "BTCUSDT", "k": {
                 "i": "1m", "t": opened, "T": arrival - 1, "x": True,
                 "o": "1", "h": "2", "l": "1", "c": "1", "v": "3", "n": 1}}
-            assert store.ingest(json.dumps(payload), arrival) == "final_bar"
+            collector._on_message(json.dumps({"stream": "btcusdt@kline_1m", "data": payload}))
+        assert store.db.execute("SELECT COUNT(*) FROM final_bar").fetchone() == (
+            minute_count + (15 if rolling else 0),)
     finally:
         store.db.close()
     hashes_before = hashlib.sha256(source.read_bytes()).hexdigest()
@@ -502,7 +510,9 @@ print(json.dumps(close_pilot.run_close_tick(sys.argv[1],sys.argv[2]),sort_keys=T
         assert result["holdout_start_ms"] == start - 86400000
         assert result["context_basis"] == "15_COMMIT_WITNESSED_FORWARD_WAREHOUSE_BARS"
         assert result["warehouse_context_query_sha256"] is None
-        return
+        return dict(close=first, snapshot=before, partition=settings["forward_partition"],
+                    start_ms=start, end_ms=end, holdout_start_ms=settings["job"]["holdout_start_ms"],
+                    context_warehouse=warehouse, policy=settings)
     from tools.realtime_market_feed.close_dispatch import reconcile_close
     daily_key = KEY.replace("2024-01-01", "2024-01-02")
     raw, checksum = fixture(start=start, key=daily_key, count=1440)
