@@ -17,13 +17,13 @@ def encode(value):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", type=Path)
-    parser.add_argument("date", choices=("2026-11-30", "2026-12-01", "2026-12-02"))
+    parser.add_argument("date", choices=("2026-12-01",))
     args = parser.parse_args()
     root = args.root.resolve(strict=True)
-    suffix = args.date.replace("-", "") + ("-0930" if args.date == "2026-11-30" else "")
+    suffix = args.date.replace("-", "") + "-0600"
     if args.root.name != f"ForwardFirstClose-{suffix}":
         parser.error("FIRST_CLOSE_ROOT_SLOT_MISMATCH")
-    time_utc = "T09:30:00" if args.date == "2026-11-30" else "T00:00:00"
+    time_utc = "T06:00:00"
     start = int(datetime.fromisoformat(args.date + time_utc).replace(tzinfo=timezone.utc).timestamp() * 1000)
     if datetime.now(timezone.utc).timestamp() * 1000 >= start + 13_500_000:
         parser.error("FIRST_CLOSE_TARGET_ALREADY_CLOSED")
