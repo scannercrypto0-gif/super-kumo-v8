@@ -228,7 +228,7 @@ def project_feed_window(database, *, symbol, start_ms, end_ms, now_ms,
                         expected_producer_code_sha256=None,
                         expected_rest_producer_code_sha256=None,
                         query_budget_ms=5_000, metrics=None,
-                        include_lineage_evidence=False):
+                        include_lineage_evidence=False, require_commit_witness=False):
     """Read one coherent finalized 1m window and verify its pinned producer receipts.
 
     Legacy rows without a forward-only normalized producer receipt remain blocked.
@@ -248,6 +248,7 @@ def project_feed_window(database, *, symbol, start_ms, end_ms, now_ms,
     _need(type(query_budget_ms) is int and 1 <= query_budget_ms <= 60_000,
           "QUERY_BUDGET_INVALID")
     _need(type(include_lineage_evidence) is bool, "LINEAGE_EVIDENCE_FLAG_INVALID")
+    _need(type(require_commit_witness) is bool, "COMMIT_WITNESS_FLAG_INVALID")
     if allow_synthetic_fixture and expected_producer_code_sha256 is None:
         from tools.realtime_market_feed.service import PRODUCER_CODE_SHA256
         expected_producer_code_sha256 = PRODUCER_CODE_SHA256
@@ -289,6 +290,18 @@ def project_feed_window(database, *, symbol, start_ms, end_ms, now_ms,
                WHERE f.symbol=? AND f.interval='1m' AND f.open_ms>=? AND f.open_ms<?
                ORDER BY f.open_ms""",
             (symbol, start_ms, end_ms)).fetchall()
+        witnesses = {}
+        if require_commit_witness:
+            table = db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='final_bar_commit_witness'"
+            ).fetchone()
+            _need(table is not None, "FEED_COMMIT_WITNESS_MISSING")
+            witnesses = {row["open_ms"]: row for row in db.execute("""
+                SELECT w.open_ms,w.lineage_sha256,w.run_id,w.commit_return_observed_at_ms,
+                       r.producer_code_sha256 AS run_producer_sha256
+                FROM final_bar_commit_witness AS w JOIN service_run AS r ON r.run_id=w.run_id
+                WHERE w.symbol=? AND w.interval='1m' AND w.open_ms>=? AND w.open_ms<?
+            """, (symbol, start_ms, end_ms))}
         _need(_QUERY_CLOCK() <= deadline, "FEED_QUERY_BUDGET_EXCEEDED")
         snapshot_ms = round((_QUERY_CLOCK() - read_started) * 1000, 3)
     except sqlite3.Error as exc:
@@ -324,6 +337,16 @@ def project_feed_window(database, *, symbol, start_ms, end_ms, now_ms,
         body, receipt_sha = _verify_lineage(
             row, expected_producer_code_sha256=expected_producer_code_sha256,
             expected_rest_producer_code_sha256=expected_rest_producer_code_sha256)
+        availability = body["available_at_ms"]
+        if require_commit_witness:
+            witness = witnesses.get(opened)
+            _need(witness is not None, "FEED_COMMIT_WITNESS_MISSING")
+            committed = witness["commit_return_observed_at_ms"]
+            _need(witness["lineage_sha256"] == receipt_sha
+                  and witness["run_producer_sha256"] == expected_producer_code_sha256
+                  and type(committed) is int and availability <= committed <= now_ms
+                  and committed > row["close_ms"], "FEED_COMMIT_WITNESS_INVALID")
+            availability = committed
         values = {key: row[col] for key, col in
                   (("o", "open"), ("h", "high"), ("l", "low"),
                    ("c", "close"), ("v", "volume"))}
@@ -331,7 +354,7 @@ def project_feed_window(database, *, symbol, start_ms, end_ms, now_ms,
         _need(l <= min(o, c) <= max(o, c) <= h, "OHLC_INVALID")
         normalized.append(dict(symbol=symbol, interval="1m", open_ms=opened,
                                final=True, **values, source_sha256=receipt_sha,
-                               available_at_ms=body["available_at_ms"]))
+                               available_at_ms=availability))
         lineage_evidence.append({
             "open_ms": opened,
             "receipt_sha256": receipt_sha,
@@ -343,6 +366,9 @@ def project_feed_window(database, *, symbol, start_ms, end_ms, now_ms,
             "finality": body["finality"],
             "replay_identity_sha256": body["replay_identity_sha256"],
         })
+        if require_commit_witness:
+            lineage_evidence[-1]["commit_return_observed_at_ms"] = availability
+            lineage_evidence[-1]["commit_run_id"] = witness["run_id"]
         decoded_source_bytes += len(row["lineage_json"].encode("utf-8")) + sum(
             len(str(row[key]).encode("utf-8")) for key in
             ("symbol","interval","open_ms","close_ms","open","high","low","close",
