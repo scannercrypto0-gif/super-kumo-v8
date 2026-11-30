@@ -8,12 +8,14 @@ on:
       - tools/atlas_research_evolution.py
       - tools/atlas_017_discoverer_review.py
       - tools/atlas_017_owner_one_shot.py
+      - tools/atlas_017_core_source_export.py
       - tools/atlas_017_canonical_export.py
       - tools/RUN-017-ONE-SHOT.ps1
       - tools/atlas_h_generic_secretary_bridge.py
       - tools/scanner_strategy_f/research_strategy_plugin.py
       - tests/test_atlas_017_research.py
       - tests/test_atlas_017_owner_one_shot.py
+      - tests/test_atlas_017_core_source_export.py
 permissions:
   contents: read
 jobs:
@@ -36,7 +38,7 @@ jobs:
           python-version: '3.12'
       - run: python -m pip install pytest==9.0.2
       - run: git fetch --no-tags origin 9b60eb00aa890ecbd7e617925896e02963c1b5e3
-      - run: python -B -m pytest -q tests/test_atlas_017_research.py tests/test_atlas_017_owner_one_shot.py
+      - run: python -B -m pytest -q tests/test_atlas_017_research.py tests/test_atlas_017_owner_one_shot.py tests/test_atlas_017_core_source_export.py
       - run: python -B tests/check_generic_h_real_research_authority.py
       - name: Parse owner one-shot PowerShell (Windows only)
         if: runner.os == 'Windows'
