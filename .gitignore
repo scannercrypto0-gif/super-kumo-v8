@@ -29,3 +29,11 @@ integration-junit.xml
 *.pfx
 credentials.json
 secrets.json
+
+# Allow only reviewed synthetic fixture files in this dedicated directory.
+!tests/fixtures/synthetic-credentials/**/*.pem
+!tests/fixtures/synthetic-credentials/**/*.key
+!tests/fixtures/synthetic-credentials/**/*.p12
+!tests/fixtures/synthetic-credentials/**/*.pfx
+!tests/fixtures/synthetic-credentials/**/credentials.json
+!tests/fixtures/synthetic-credentials/**/secrets.json
