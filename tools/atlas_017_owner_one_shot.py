@@ -17,6 +17,7 @@ import stat
 import sys
 import tempfile
 
+from tools.atlas_holdout import HOLDOUT_START_MS
 from research_wp_r0.strategy_definition import StrategyDefinition
 from research_wp_r0.aql_warehouse_research_export_v1 import query_export, need
 from research_wp_r0 import aql_factory_h_generic_signal_adapter_v1 as factory
@@ -222,6 +223,7 @@ def execute(args, *, _fixture_shadow_definition=None):
          and now_ms < args.valid_until_ms <= now_ms + 72*3600*1000,
          "017_MISSING_RIGHTS_OR_EXTERNAL_CUSTODY_EVIDENCE")
     need(type(args.holdout_start_ms) is int
+         and args.holdout_start_ms == HOLDOUT_START_MS
          and args.allowed_start_ms < args.allowed_end_ms <= args.holdout_start_ms,
          "017_HOLDOUT_OR_NON_HOLDOUT_BOUND_REQUIRED")
     need((args.export is None) != (args.detached_root is None),

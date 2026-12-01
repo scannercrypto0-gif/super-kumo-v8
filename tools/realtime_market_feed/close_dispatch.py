@@ -5,6 +5,8 @@ import argparse
 import json
 from pathlib import Path
 
+from tools.atlas_holdout import HOLDOUT_START_MS
+
 from tools.realtime_market_feed.close_io import read, write_immutable
 from tools.realtime_market_feed import forward_research as fr
 from tools.realtime_market_feed.atlas_integration import reconcile_daily_bar
@@ -31,7 +33,8 @@ def valid_forward_partition(partition, start, historical_holdout_start):
             and partition["dataset_id"].startswith("ATLAS-FORWARD-")
             and 14 < len(partition["dataset_id"]) <= 128
             and type(partition["earliest_open_ms"]) is int
-            and 0 < historical_holdout_start <= partition["earliest_open_ms"] <= start
+            and type(historical_holdout_start) is int
+            and historical_holdout_start == HOLDOUT_START_MS <= partition["earliest_open_ms"] <= start
             and partition["earliest_open_ms"] % fr.STEP_MS == 0)
 
 
@@ -44,6 +47,8 @@ def dispatch_close(job_path, expected_job_sha256):
     }
     fr._need(type(job) is dict and (set(job) == fields or set(job) == fields | {"forward_partition"})
              and job["schema"] == "aql.forward.close-job.v1", "FORWARD_JOB_SCHEMA")
+    fr._need(type(job["holdout_start_ms"]) is int and job["holdout_start_ms"] == HOLDOUT_START_MS,
+             "FORWARD_JOB_HOLDOUT_SCOPE")
     scope = _pinned(job["authorization_file"], job["authorization_sha256"])
     args = job["analysis"]
     fr._need(type(args) is dict and set(args) == {
@@ -114,7 +119,9 @@ def reconcile_close(result_path, expected_result_sha256, daily_path, daily_sha25
     saved = _pinned(result_path, expected_result_sha256)
     fr._need(saved.get("schema") == "aql.forward.close-dispatch.v1", "FORWARD_DISPATCH_SCHEMA")
     row = saved["latest_projected_bar"]
-    fr._need(type(holdout_start_ms) is int and holdout_start_ms == saved["holdout_start_ms"]
+    fr._need(type(holdout_start_ms) is int
+             and type(saved["holdout_start_ms"]) is int
+             and holdout_start_ms == saved["holdout_start_ms"] == HOLDOUT_START_MS
              and row["symbol"] == saved["slot"]["symbol"]
              and row["close_exclusive_ms"] == saved["slot"]["close_exclusive_ms"]
              and row["close_exclusive_ms"] <= holdout_start_ms,

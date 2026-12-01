@@ -8,6 +8,7 @@ import shutil
 import sqlite3
 from time import monotonic, time_ns
 
+from tools.atlas_holdout import HOLDOUT_START_MS
 from aql.research_bar_store import ResearchBarStore
 from aql.research_timeframes import project_finalized_1m
 from aql.warehouse.engine import HistoricalWarehouse, DAY, MINUTE, parse_archive
@@ -119,7 +120,8 @@ def export(warehouse, output, *, registry_sha256, begin, end, holdout_start,
          and check_pin(registry_sha256) and now < valid_until_ms <= now + 72 * 3600000,
          "017_CANONICAL_SCOPED_AUTHORITY_REQUIRED")
     day_start = begin // DAY * DAY
-    need(0 <= begin < end <= day_start + DAY <= holdout_start
+    need(type(holdout_start) is int and holdout_start == HOLDOUT_START_MS
+         and 0 <= begin < end <= day_start + DAY <= holdout_start
          and begin % STEP == end % STEP == 0 and MIN_BARS <= (end - begin) // STEP <= MAX_BARS,
          "017_CANONICAL_SINGLE_PRE_HOLDOUT_DAY_REQUIRED")
     day = datetime.fromtimestamp(day_start / 1000, timezone.utc).strftime("%Y-%m-%d")

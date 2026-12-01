@@ -16,6 +16,7 @@ from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
 
+from tools.atlas_holdout import HOLDOUT_START_MS
 from aql.warehouse.engine import HistoricalWarehouse
 from tools.atlas_017_canonical_export import export as export_day
 from aql.warehouse.storage import canonical, need
@@ -47,7 +48,7 @@ def export_and_prepare(args, *, fixture_source=False):
          and args.allowed_start_ms >= 0
          and args.allowed_start_ms % STEP == args.allowed_end_ms % STEP == 0
          and MIN_BARS <= (args.allowed_end_ms - args.allowed_start_ms) // STEP <= MAX_BARS
-         and args.allowed_end_ms <= args.holdout_start_ms,
+         and args.allowed_end_ms <= args.holdout_start_ms == HOLDOUT_START_MS,
          "CORE017_WINDOW_OR_HOLDOUT_AUTHORITY")
     root = safe(args.source_root)
     live = safe(LIVE, required=False)

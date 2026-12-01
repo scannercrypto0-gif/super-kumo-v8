@@ -306,7 +306,7 @@ def test_retained_daily_tick_waits_and_replays_without_duplicate_source(tmp_path
         schema="aql.continuous-retained-daily.v1", trading_authority="NONE",
         rights_reference="GENERATED", custody_reference="GENERATED", source_day_ms=START,
         valid_until_ms=START + 2 * DAY, archive=str(archive),
-        holdout_start_ms=START + DAY, forward_partition=None,
+        holdout_start_ms=1795392000000, forward_partition=None,
         zip_sha256=sha256(raw).hexdigest(), checksum_sha256=sha256(checksum).hexdigest(),
         warehouse_root=str(wh.root), report_root=str(roots["report"]),
         protected_roots=[str(roots["protected"])],
@@ -330,12 +330,20 @@ def test_retained_daily_tick_waits_and_replays_without_duplicate_source(tmp_path
     with pytest.raises(ValueError, match="CONTINUOUS_DAILY_HOLDOUT_SCOPE"):
         tick(policy_path, sha256(blocked).hexdigest(), now_ms=START + DAY)
 
+    forward_day = 1795392000000
+    forward_archive = roots["archive"] / "BTCUSDT-1m-2026-11-23.zip"
+    key = "data/spot/daily/klines/BTCUSDT/1m/" + forward_archive.name
+    raw, checksum = fixture(start=forward_day, key=key, unit=1000)
+    forward_archive.write_bytes(raw)
+    forward_archive.with_suffix(".zip.CHECKSUM").write_bytes(checksum)
     forward = json.dumps({
-        **policy, "holdout_start_ms": START - DAY, "warehouse_root": None,
-        "forward_partition": {"dataset_id": "ATLAS-FORWARD-GENERATED", "earliest_open_ms": START},
+        **policy, "source_day_ms": forward_day, "valid_until_ms": forward_day + 2 * DAY,
+        "warehouse_root": None, "archive": str(forward_archive),
+        "zip_sha256": sha256(raw).hexdigest(), "checksum_sha256": sha256(checksum).hexdigest(),
+        "forward_partition": {"dataset_id": "ATLAS-FORWARD-GENERATED", "earliest_open_ms": forward_day},
     }).encode()
     policy_path.write_bytes(forward)
-    notice = tick(policy_path, sha256(forward).hexdigest(), now_ms=START + DAY)
+    notice = tick(policy_path, sha256(forward).hexdigest(), now_ms=forward_day + DAY)
     assert notice["status"] == "FORWARD_DAILY_RETAINED_VERIFIED"
     assert notice["warehouse_status"] == "UNCHANGED"
     assert notice["source_class"] == "RETROSPECTIVE_NON_PIT"

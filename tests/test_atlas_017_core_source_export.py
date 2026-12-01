@@ -22,7 +22,7 @@ def authorized(tmp_path, *, with_source=True):
         rights_reference="TEST_ONLY_RESEARCH_RIGHTS",
         allowed_start_ms=START,
         allowed_end_ms=START + 480 * 60000,
-        holdout_start_ms=START + DAY,
+        holdout_start_ms=1795392000000,
         valid_until_ms=int(datetime.now(timezone.utc).timestamp()*1000) + 3600000,
         escrow_root=tmp_path / "escrow",
         output_root=tmp_path / "output",
@@ -62,11 +62,13 @@ def test_core_does_not_traverse_a_source_containing_holdout(tmp_path):
     raw, checksum = fixture(count=1440)
     with wh.writer():
         wh.import_archive(raw, checksum, KEY, observed_ms=START + DAY)
-    native = wh.query("15m", START, START+480*60000,
-                      cutoff_ms=START+DAY, include_registry=True)
+    holdout = 1795392000000
+    key = KEY.replace("2024-01-01", "2026-11-23")
+    raw, checksum = fixture(start=holdout, key=key, unit=1000)
+    with wh.writer():
+        wh.import_archive(raw, checksum, key, observed_ms=holdout + DAY)
     args = authorized(tmp_path, with_source=False)
-    args.registry_sha256 = native["registry"]["snapshot_sha256"]
-    args.holdout_start_ms = args.allowed_end_ms
+    args.registry_sha256 = wh.report()["registry"]["snapshot_sha256"]
     with pytest.raises(ValueError, match="CORE017_SOURCE_CONTAINS_SEALED_HOLDOUT_STOP"):
         export_and_prepare(args, fixture_source=True)
     assert not args.escrow_root.exists()
