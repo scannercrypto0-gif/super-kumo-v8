@@ -925,6 +925,8 @@ def test_automatic_clock_receipt_requires_fresh_bound_low_uncertainty(monkeypatc
     clock.verify(receipt, **scope)
     with pytest.raises(ValueError, match="UNBOUND"):
         clock.verify(None, **scope)
+    with pytest.raises(ValueError, match="UNBOUND"):
+        clock.verify({**receipt, "nonce": "malformed"}, **scope)
     for change in ({"grant_pin": "other"}, {"source_pin": "other"}, {"close_ms": close + 900000}):
         with pytest.raises(ValueError, match="UNBOUND"):
             clock.verify(receipt, **{**scope, **change})
