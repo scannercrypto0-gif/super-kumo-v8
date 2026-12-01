@@ -18,7 +18,7 @@ PEM = ("-----BEGIN PUBLIC KEY-----\n"
 @pytest.fixture
 def provisioned(tmp_path, monkeypatch):
     key = tmp_path / "owner.pem"
-    key.write_text(PEM, encoding="ascii")
+    key.write_bytes(PEM.encode("ascii"))
     record = tmp_path / "holdout.json"
     body = {"role": "owner", "payload": {"schema": atlas_holdout.SCHEMA,
             "holdout_start_ms": atlas_holdout.HOLDOUT_START_MS, "release_sha": RELEASE},
