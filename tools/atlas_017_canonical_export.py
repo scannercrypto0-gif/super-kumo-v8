@@ -153,7 +153,7 @@ def export(warehouse, output, *, registry_sha256, begin, end, holdout_start,
     need(len(raw) <= LIMIT, "017_CANONICAL_EXPORT_SIZE")
     write_immutable(target, raw)
     pin = seal(raw)
-    query = query_export(target, expected_sha256=pin)
+    query = query_export(target, expected_sha256=pin, max_end_ms=HOLDOUT_START_MS)
     return dict(status="017_CANONICAL_EXPORT_VERIFIED_NO_RESEARCH_RUN",
                 export_sha256=pin, registry_sha256=registry_sha256,
                 query_sha256=query["query_sha256"], bars=len(bars),

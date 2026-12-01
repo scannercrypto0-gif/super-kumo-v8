@@ -201,7 +201,7 @@ def detached_export(args, output):
     path = folder/"native-query.json"
     write_immutable(path,raw)
     pin = sha256(raw).hexdigest()
-    query = query_export(path,expected_sha256=pin)
+    query = query_export(path,expected_sha256=pin, max_end_ms=HOLDOUT_START_MS)
     need(query["manifest_integrity_sha256"] == args.registry_sha256,
          "017_EXPORT_REGISTRY_DRIFT")
     receipt = dict(schema="aql.017.detached-export-custody.v1", export_sha256=pin,
@@ -251,7 +251,7 @@ def execute(args, *, _fixture_shadow_definition=None):
         need(not output.is_relative_to(path.parent) and
              not path.parent.is_relative_to(output), "017_OUTPUT_SOURCE_OVERLAP")
         pin = args.export_sha256
-        query = query_export(path,expected_sha256=pin)
+        query = query_export(path,expected_sha256=pin, max_end_ms=HOLDOUT_START_MS)
         need(query["manifest_integrity_sha256"] == args.registry_sha256 and
              MIN_BARS <= query["required_bar_count"] <= MAX_BARS and
              args.allowed_start_ms <= query["start_ms"] <

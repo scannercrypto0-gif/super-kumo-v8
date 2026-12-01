@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from aql.warehouse.engine import DAY
+from tools.atlas_holdout import HOLDOUT_START_MS
 from research_wp_r0.aql_warehouse_research_export_v1 import query_export
 from tests.test_warehouse import fixture, warehouse, START, KEY
 from tools.atlas_017_research import factory, run, seal
@@ -51,7 +52,7 @@ def test_native_export_research_replay(tmp_path):
     db = args[-1] / result["secretary"]["experiment_id"] / "results.sqlite"
     with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as connection:
         package = json.loads(connection.execute(f"SELECT document FROM {TABLE}").fetchone()[0])
-    query = query_export(export, expected_sha256=pin)
+    query = query_export(export, expected_sha256=pin, max_end_ms=HOLDOUT_START_MS)
     inputs = (query, result["query_sha256"], package,
               result["secretary"]["factory_package_sha256"], tmp_path / "memory.json")
     scope = dict(fixture_reference="GENERATED_FIXTURE_ONLY")
@@ -95,11 +96,11 @@ def test_native_export_research_replay(tmp_path):
     with pytest.raises(ValueError, match="EVOLUTION_PARENT_PIN"):
         retain_generated_context(query, "0" * 64, *inputs[2:], **scope)
     with pytest.raises(ValueError, match="EXPORT_BYTE_PIN"):
-        query_export(export, expected_sha256="0" * 64)
+        query_export(export, expected_sha256="0" * 64, max_end_ms=HOLDOUT_START_MS)
     native["bars"][0]["available_at_ms"] = native["cutoff_ms"] + 1
     export.write_text(json.dumps(native), encoding="utf-8")
     with pytest.raises(ValueError, match="EXPORT_PROJECTION_BINDING"):
-        query_export(export, expected_sha256=sha256(export.read_bytes()).hexdigest())
+        query_export(export, expected_sha256=sha256(export.read_bytes()).hexdigest(), max_end_ms=HOLDOUT_START_MS)
 
 
 def test_context_availability_and_staleness():
@@ -211,3 +212,16 @@ def test_legacy_research_and_discoverer_reject_holdout_before_projecting_rows(tm
     with pytest.raises(ValueError, match="EXPORT_WINDOW_LIMIT"):
         review(export, pin, receipt, sha256(receipt.read_bytes()).hexdigest(), output)
     assert not output.exists()
+
+
+def test_export_requires_valid_limit_before_opening_file(tmp_path, monkeypatch):
+    def unexpected_open(*args, **kwargs):
+        pytest.fail("an absent or invalid window limit reached filesystem I/O")
+
+    monkeypatch.setattr(Path, "open", unexpected_open)
+    path = tmp_path / "unused.json"
+    with pytest.raises(TypeError, match="max_end_ms"):
+        query_export(path, expected_sha256="0" * 64)
+    for value in (None, True, 0, float(HOLDOUT_START_MS)):
+        with pytest.raises(ValueError, match="EXPORT_WINDOW_LIMIT_REQUIRED"):
+            query_export(path, expected_sha256="0" * 64, max_end_ms=value)

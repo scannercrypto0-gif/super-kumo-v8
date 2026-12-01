@@ -16,8 +16,15 @@ def need(ok, code):
         raise ValueError(code)
 
 
-def query_export(path, *, expected_sha256, include_native_rows=False, max_end_ms=None):
-    """Read a native query(include_registry=True) JSON object from detached custody."""
+def query_export(path, *, expected_sha256, max_end_ms, include_native_rows=False):
+    """Verify a bounded detached export before projecting its historical bars.
+
+    The requested window is inside the same JSON as the bars. Its only
+    authentication is the SHA-256 of the entire file, so a trusted window
+    cannot be checked before reading and hashing those bytes. Check it before
+    using registry or row data. The caller's limit is required before any I/O.
+    """
+    need(type(max_end_ms) is int and max_end_ms > 0, "EXPORT_WINDOW_LIMIT_REQUIRED")
     path = Path(path).absolute()
     for component in (path, *path.parents):
         info = component.lstat()
@@ -35,8 +42,7 @@ def query_export(path, *, expected_sha256, include_native_rows=False, max_end_ms
     need(all(type(x) is int for x in (begin, end, cutoff))
          and 0 <= begin < end <= cutoff and begin % STEP == end % STEP == 0
          and (end - begin) // STEP <= 4096, "EXPORT_WINDOW")
-    if max_end_ms is not None:
-        need(type(max_end_ms) is int and end <= max_end_ms, "EXPORT_WINDOW_LIMIT")
+    need(end <= max_end_ms, "EXPORT_WINDOW_LIMIT")
     registry = source["registry"]
     registry_pin = registry.get("snapshot_sha256")
     need(registry.get("schema") == "aql.warehouse.registry-snapshot.v1"

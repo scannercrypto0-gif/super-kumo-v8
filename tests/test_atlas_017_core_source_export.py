@@ -9,6 +9,7 @@ import pytest
 from tests.test_atlas_017_owner_one_shot import prepare, options
 from tests.test_warehouse import warehouse, fixture, START, DAY, KEY
 from tools.atlas_017_core_source_export import export_and_prepare
+from tools.atlas_holdout import HOLDOUT_START_MS
 from research_wp_r0.aql_warehouse_research_export_v1 import query_export
 
 
@@ -38,7 +39,7 @@ def test_core_locked_native_export_reuses_existing_intake(tmp_path):
     assert out["orders"] == 0
     native_file = args.escrow_root / "native-query.json"
     assert sha256(native_file.read_bytes()).hexdigest() == out["export_sha256"]
-    readback = query_export(native_file, expected_sha256=out["export_sha256"])
+    readback = query_export(native_file, expected_sha256=out["export_sha256"], max_end_ms=HOLDOUT_START_MS)
     assert readback["required_bar_count"] == 32
     assert (args.escrow_root / "custody.json").is_file()
     assert (args.output_root / "private-owner-intake.json").is_file()

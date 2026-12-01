@@ -102,7 +102,7 @@ def export_and_prepare(args, *, fixture_source=False):
         target = escrow / "native-query.json"
         write_immutable(target, staged.read_bytes())
     pin = source["export_sha256"]
-    query = query_export(target, expected_sha256=pin)
+    query = query_export(target, expected_sha256=pin, max_end_ms=HOLDOUT_START_MS)
     need(query["manifest_integrity_sha256"] == args.registry_sha256,
          "CORE017_EXPORT_REGISTRY_PIN")
     receipt = {

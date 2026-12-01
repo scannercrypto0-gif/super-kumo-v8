@@ -21,10 +21,11 @@ def _pinned(path, pin):
     return read(path, pin)
 
 
-def query_export(*args, **kwargs):
+def query_export(path, *, expected_sha256, include_native_rows=False):
     from research_wp_r0.aql_warehouse_research_export_v1 import query_export as read_export
 
-    return read_export(*args, **kwargs)
+    return read_export(path, expected_sha256=expected_sha256, max_end_ms=HOLDOUT_START_MS,
+                       include_native_rows=include_native_rows)
 
 
 def valid_forward_partition(partition, start, historical_holdout_start):
