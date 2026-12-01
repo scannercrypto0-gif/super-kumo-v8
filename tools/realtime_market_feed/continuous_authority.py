@@ -2,6 +2,9 @@
 from contextlib import closing
 from pathlib import Path
 import sqlite3
+from time import time_ns
+
+from tools.realtime_market_feed import clock_receipt
 
 from tools.realtime_market_feed.close_io import exclusive, read, write_immutable
 from tools.realtime_market_feed.forward_research import STEP_MS, _canonical, _is_under, _need, _sha, _sha_bytes
@@ -16,8 +19,8 @@ FIELDS = {
 }
 
 
-MAX_OFFSET_US = 10_000
-MAX_CLOCK_AGE_MS = 60_000
+MAX_OFFSET_US = clock_receipt.MAX_OFFSET_US
+MAX_CLOCK_AGE_MS = clock_receipt.MAX_CLOCK_AGE_MS
 MINUTE_MS = 60_000
 
 
@@ -41,7 +44,7 @@ def check_clock(grant, now_ms, *, require_fresh):
     return value
 
 
-def authorize(path, pin, *, now_ms, previous=None, preflight=True, require_fresh=False):
+def authorize(path, pin, *, now_ms, previous=None, preflight=True, require_fresh=False, close_ms=None):
     """Return one immutable, renewable owner grant and its exact close policy.
 
     References identify the decisions retained by the project owner. Possessing
@@ -49,7 +52,8 @@ def authorize(path, pin, *, now_ms, previous=None, preflight=True, require_fresh
     """
     grant = read(path, pin)
     _need(type(grant) is dict and set(grant) == FIELDS
-          and grant["schema"] == "aql.continuous-ws-owner-grant.v1"
+          and grant["schema"] in {"aql.continuous-ws-owner-grant.v1",
+                                  "aql.continuous-ws-owner-grant.v2"}
           and grant["symbols"] == ["BTCUSDT"]
           and grant["trading_authority"] == "NONE"
           and grant["producer_sha256"] == _sha_bytes(Path(service.__file__).read_bytes())
@@ -72,7 +76,9 @@ def authorize(path, pin, *, now_ms, previous=None, preflight=True, require_fresh
               and all(grant[k] == old[k] for k in FIELDS - {
                   "issued_ms", "expires_ms", "previous_sha256", "close_policy_sha256", "close_policy",
                   "clock_measurement", "clock_measurement_sha256"})
-              and grant["clock_measurement_sha256"] != old["clock_measurement_sha256"],
+              and (grant["clock_measurement_sha256"] == old["clock_measurement_sha256"]
+                   if grant["schema"] == "aql.continuous-ws-owner-grant.v2"
+                   else grant["clock_measurement_sha256"] != old["clock_measurement_sha256"]),
               "CONTINUOUS_RENEWAL_SCOPE")
     policy = read(grant["close_policy"], grant["close_policy_sha256"])
     source = _safe_generated_path(grant["source_root"], generated=False).resolve()
@@ -92,13 +98,35 @@ def authorize(path, pin, *, now_ms, previous=None, preflight=True, require_fresh
         _need({k: v for k, v in policy.items() if k != "valid_until_ms"}
               == {k: v for k, v in old_policy.items() if k != "valid_until_ms"},
               "CONTINUOUS_RENEWAL_POLICY_DRIFT")
-    clock = check_clock(grant, now_ms, require_fresh=preflight or require_fresh)
+    automatic = grant["schema"] == "aql.continuous-ws-owner-grant.v2"
     root = _safe_generated_path(grant["continuity_root"], generated=False)
     protected = (source, Path(policy["staging_root"]), Path(policy["job"]["output_root"]),
                  Path(policy["job"]["research_database"]).parent,
                  Path(path).parent, Path(grant["clock_measurement"]).parent)
     _need(root.is_dir() and all(not _is_under(root, parent) and not _is_under(parent, root)
                                   for parent in protected), "CONTINUOUS_EVIDENCE_ROOT_SCOPE")
+    if automatic:
+        config = read(grant["clock_measurement"], grant["clock_measurement_sha256"])
+        clock_receipt.validate_source(config)
+        if preflight or require_fresh:
+            _need(close_ms is None if preflight else type(close_ms) is int and close_ms % STEP_MS == 0,
+                  "CONTINUOUS_CLOCK_CLOSE_SCOPE")
+            sample = clock_receipt.acquire(config, pin, grant["clock_measurement_sha256"], close_ms)
+            verified_at = time_ns() // 1_000_000
+            _need(verified_at < grant["expires_ms"] and not stop.exists(),
+                  "CONTINUOUS_OWNER_SCOPE_OR_STOPPED")
+            binding = dict(grant_pin=pin, source_pin=grant["clock_measurement_sha256"],
+                           close_ms=close_ms, issued_ms=grant["issued_ms"], now_ms=verified_at)
+            clock_receipt.verify(sample, **binding)
+            receipt_path = root / f"clock-receipt-{_sha(sample)}.json"
+            write_immutable(receipt_path, _canonical(sample))
+            persisted = read(receipt_path, _sha(sample))
+            binding["now_ms"] = time_ns() // 1_000_000
+            _need(binding["now_ms"] < grant["expires_ms"] and not stop.exists(),
+                  "CONTINUOUS_OWNER_SCOPE_OR_STOPPED")
+            clock_receipt.verify(persisted, **binding)
+        return grant
+    clock = check_clock(grant, now_ms, require_fresh=preflight or require_fresh)
     if preflight:
         evidence = dict(
             schema="aql.continuous-clock-preflight.v1", grant_sha256=pin,
@@ -154,7 +182,9 @@ def authorized_close_tick(grant_path, grant_pin, *, now_ms, previous=None, prefl
     from tools.realtime_market_feed.close_pilot import run_close_tick
 
     grant = authorize(grant_path, grant_pin, now_ms=now_ms, previous=previous,
-                      preflight=preflight, require_fresh=True)
+                      preflight=preflight)
+    if grant["schema"] == "aql.continuous-ws-owner-grant.v1" and not preflight:
+        check_clock(grant, now_ms, require_fresh=True)
     return run_close_tick(grant["close_policy"], grant["close_policy_sha256"],
                           owner_grant=(grant_path, grant_pin, previous))
 

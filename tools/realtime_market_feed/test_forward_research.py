@@ -874,3 +874,90 @@ def test_continuous_clock_age_boundary(monkeypatch, age_ms, reason):
     else:
         with pytest.raises(ValueError, match=reason):
             continuous_authority.check_clock(grant, now, require_fresh=True)
+
+
+def test_automatic_clock_receipt_requires_fresh_bound_low_uncertainty(monkeypatch):
+    from tools.realtime_market_feed import clock_receipt as clock
+
+    close = 1800000
+    wall = close * 1000000
+    wall_times = iter((wall, wall + 4_000_000))
+    mono_times = iter((0, 4_000_001))
+    monkeypatch.setattr(clock, "time_ns", lambda: next(wall_times))
+    monkeypatch.setattr(clock, "monotonic_ns", lambda: next(mono_times))
+    monkeypatch.setattr(clock, "fetch", lambda url, nonce: {
+        "nonce": nonce, "unix_time_us": close * 1000 + 2100,
+    })
+    source = {"method": clock.METHOD, "url": "https://time.example.test/utc"}
+    receipt = clock.acquire(source, "grant", "source", close)
+    scope = dict(grant_pin="grant", source_pin="source", close_ms=close, issued_ms=0,
+                 now_ms=close + 60004)
+    clock.verify(receipt, **scope)
+    with pytest.raises(ValueError, match="UNBOUND"):
+        clock.verify(None, **scope)
+    for change in ({"grant_pin": "other"}, {"source_pin": "other"}, {"close_ms": close + 900000}):
+        with pytest.raises(ValueError, match="UNBOUND"):
+            clock.verify(receipt, **{**scope, **change})
+    with pytest.raises(ValueError, match="STALE"):
+        clock.verify(receipt, **{**scope, "now_ms": close + 60005})
+    with pytest.raises(ValueError, match="OFFSET_TOO_HIGH"):
+        clock.verify({**receipt, "offset_us": 9999}, **scope)
+
+
+def test_v2_authorization_acquires_two_distinct_durable_close_receipts(tmp_path, monkeypatch):
+    from tools.realtime_market_feed import clock_receipt, continuous_authority as authority
+    from tools.realtime_market_feed.forward_research import _canonical, _sha
+    from tools.realtime_market_feed.close_io import write_immutable
+
+    source, controls, evidence = (tmp_path / name for name in ("source", "controls", "evidence"))
+    for path in (source, controls, evidence):
+        path.mkdir()
+    end = 1800000
+    policy = {
+        "schema": "aql.forward.close-pilot-policy.v1", "trading_authority": "NONE",
+        "valid_until_ms": 5 * 900000, "source_database": str(source / "market-feed.sqlite"),
+        "staging_root": str(tmp_path / "staging"), "forward_partition": {},
+        "job": {"output_root": str(tmp_path / "output"),
+                "research_database": str(tmp_path / "research" / "scratch.sqlite")},
+        "analysis": {"symbol": "BTCUSDT", "bar_count": 15,
+                     "expected_ws_producer_code_sha256": PRODUCER_CODE_SHA256,
+                     "expected_rest_producer_code_sha256": None},
+    }
+    config = {"method": clock_receipt.METHOD, "url": "https://time.example.test/utc"}
+    grant = {
+        "schema": "aql.continuous-ws-owner-grant.v2", "symbols": ["BTCUSDT"],
+        "producer_sha256": PRODUCER_CODE_SHA256, "source_root": str(source),
+        "continuity_root": str(evidence), "stop_file": str(controls / "stop"),
+        "close_policy": str(controls / "policy.json"), "close_policy_sha256": _sha(policy),
+        "clock_measurement": str(controls / "source.json"), "clock_measurement_sha256": _sha(config),
+        "issued_ms": 0, "expires_ms": policy["valid_until_ms"], "previous_sha256": None,
+        "owner_reference": "GENERATED", "stop_authority_reference": "GENERATED",
+        "trading_authority": "NONE",
+    }
+    grant_path = controls / "grant.json"
+    for path, document in ((grant_path, grant), (Path(grant["close_policy"]), policy),
+                           (Path(grant["clock_measurement"]), config)):
+        write_immutable(path, _canonical(document))
+
+    def authorize_close(close):
+        walls = iter((close * 1000000, close * 1000000 + 4000000))
+        monotonic = iter((0, 4000001))
+        monkeypatch.setattr(clock_receipt, "time_ns", lambda: next(walls))
+        monkeypatch.setattr(clock_receipt, "monotonic_ns", lambda: next(monotonic))
+        monkeypatch.setattr(authority, "time_ns", lambda: (close + 5) * 1000000)
+        monkeypatch.setattr(clock_receipt, "fetch", lambda url, nonce: {
+            "nonce": nonce, "unix_time_us": close * 1000 + 2000,
+        })
+        return authority.authorize(grant_path, _sha(grant), now_ms=close, preflight=False,
+                                   require_fresh=True, close_ms=close)
+
+    assert authorize_close(end) == grant
+    assert authorize_close(end + 900000) == grant
+    receipts = [json.loads(path.read_bytes()) for path in evidence.glob("clock-receipt-*.json")]
+    assert {row["close_ms"] for row in receipts} == {end, end + 900000}
+    assert all(row["grant_sha256"] == _sha(grant) for row in receipts)
+    assert len({row["nonce"] for row in receipts}) == 2
+
+    monkeypatch.setattr(authority, "write_immutable", lambda *args: None)
+    with pytest.raises(OSError):
+        authorize_close(end + 1800000)
