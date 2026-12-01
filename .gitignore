@@ -21,3 +21,11 @@ data/
 .integration/
 integration-acceptance.json
 integration-junit.xml
+
+# Local credential containers and conventional secret files
+*.pem
+*.key
+*.p12
+*.pfx
+credentials.json
+secrets.json
