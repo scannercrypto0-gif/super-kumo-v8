@@ -173,40 +173,6 @@ def tick(manifest, expected, root, *, execute_detached=False,
     return dict(status="INSPECT_ONLY", configured=len(jobs), orders=0)
 
 
-def _execute_admitted(manifest, expected, root, jobs, admit):
-    root = research.safe(os.path.abspath(root), required=False)
-    for path in [Path(manifest), *(Path(job["export"]) for job in jobs)]:
-        source = Path(os.path.abspath(path)).parent
-        research.need(not root.is_relative_to(source) and not source.is_relative_to(root),
-                      "018_INPUT_OUTPUT_OVERLAP")
-    research.need(root.parent.is_dir() and shutil.disk_usage(root.parent).free >= 256 * 1024 * 1024,
-                  "018_OUTPUT_BUDGET")
-    root.mkdir(exist_ok=True)
-    binding = root / "research-manifest.json"
-    with exclusive(root):
-        if not binding.exists():
-            research.need(not any(p.name != "research.lock" for p in root.iterdir()),
-                          "018_DEDICATED_OUTPUT_REQUIRED")
-            research.write_immutable(binding, encode({"manifest_sha256": expected}))
-        stored_binding, _ = read(binding)
-        research.need(stored_binding == {"manifest_sha256": expected}, "018_OUTPUT_MANIFEST_DRIFT")
-        for job in jobs:
-            job_id = sha256(encode(job)).hexdigest()
-            child = research.safe(root / job_id, required=False)
-            completed = root / (job_id + ".json")
-            if verified_result(root, job, job_id) is not None:
-                continue
-            admit(job, job_id)
-            # 017 owns source admission and native result replay. A crash before
-            # this wrapper's receipt leaves the exact same 017 output root.
-            result = research.execute(argparse.Namespace(**job, detached_root=None,
-                                                         output=child, preflight_only=False))
-            published = receipt(child, job_id, job, result)
-            research.write_immutable(completed, encode(published))
-            return dict(status="RESEARCH_JOB_COMPLETED", **published)
-    return dict(status="WAIT_NO_NEW_ELIGIBLE_JOB", configured=len(jobs), orders=0, trading_authority="NONE")
-
-
 def tick_from_core(manifest, expected, root, core_plan, core_plan_sha256):
     """Run at most one job after independently pinned Core admission."""
     from tools.atlas_core_intake import read_core_input
@@ -232,18 +198,45 @@ def tick_from_core(manifest, expected, root, core_plan, core_plan_sha256):
     research.need(all(not root.is_relative_to(source) and not source.is_relative_to(root)
                       for source in protected), "018_CORE_REQUEST_OUTPUT_OVERLAP")
 
-    def admit(job, identity):
-        path, pin = requests[identity]
-        result = read_core_input(path, pin)
-        research.need(result["status"] == "READY" and result["consumer"] == "FACTORY"
-                      and result["lane"] == "WAREHOUSE"
-                      and result["source_sha256"] == job["export_sha256"]
-                      and result["payload"]["manifest_integrity_sha256"] == job["registry_sha256"]
-                      and result["start_ms"] == job["allowed_start_ms"]
-                      and result["end_ms"] == job["allowed_end_ms"],
-                      "018_CORE_CUSTODY_JOB_MISMATCH")
-
-    return _execute_admitted(manifest, expected, root, jobs, admit)
+    root = research.safe(os.path.abspath(root), required=False)
+    for path in [Path(manifest), *(Path(job["export"]) for job in jobs)]:
+        source = Path(os.path.abspath(path)).parent
+        research.need(not root.is_relative_to(source) and not source.is_relative_to(root),
+                      "018_INPUT_OUTPUT_OVERLAP")
+    research.need(root.parent.is_dir() and shutil.disk_usage(root.parent).free >= 256 * 1024 * 1024,
+                  "018_OUTPUT_BUDGET")
+    root.mkdir(exist_ok=True)
+    binding = root / "research-manifest.json"
+    with exclusive(root):
+        if not binding.exists():
+            research.need(not any(p.name != "research.lock" for p in root.iterdir()),
+                          "018_DEDICATED_OUTPUT_REQUIRED")
+            research.write_immutable(binding, encode({"manifest_sha256": expected}))
+        stored_binding, _ = read(binding)
+        research.need(stored_binding == {"manifest_sha256": expected}, "018_OUTPUT_MANIFEST_DRIFT")
+        for job in jobs:
+            job_id = sha256(encode(job)).hexdigest()
+            child = research.safe(root / job_id, required=False)
+            completed = root / (job_id + ".json")
+            if verified_result(root, job, job_id) is not None:
+                continue
+            path, pin = requests[job_id]
+            result = read_core_input(path, pin)
+            research.need(result["status"] == "READY" and result["consumer"] == "FACTORY"
+                          and result["lane"] == "WAREHOUSE"
+                          and result["source_sha256"] == job["export_sha256"]
+                          and result["payload"]["manifest_integrity_sha256"] == job["registry_sha256"]
+                          and result["start_ms"] == job["allowed_start_ms"]
+                          and result["end_ms"] == job["allowed_end_ms"],
+                          "018_CORE_CUSTODY_JOB_MISMATCH")
+            # 017 owns source admission and native result replay. A crash before
+            # this wrapper's receipt leaves the exact same 017 output root.
+            result = research.execute(argparse.Namespace(**job, detached_root=None,
+                                                         output=child, preflight_only=False))
+            published = receipt(child, job_id, job, result)
+            research.write_immutable(completed, encode(published))
+            return dict(status="RESEARCH_JOB_COMPLETED", **published)
+    return dict(status="WAIT_NO_NEW_ELIGIBLE_JOB", configured=len(jobs), orders=0, trading_authority="NONE")
 
 
 def main():

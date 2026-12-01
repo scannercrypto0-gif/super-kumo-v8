@@ -263,3 +263,18 @@ def test_repeated_tick_refuses_manifest_rebinding(tmp_path, monkeypatch):
     monkeypatch.setattr(runner.research, "execute", lambda _: pytest.fail("new manifest reached Factory"))
     with pytest.raises(ValueError, match="018_OUTPUT_MANIFEST_DRIFT"):
         execute(*second)
+
+
+def test_factory_execution_has_no_job_or_admission_callback_bypass(tmp_path, monkeypatch):
+    manifest, pin, output = freeze(tmp_path, plan(tmp_path))
+    monkeypatch.setattr(runner.research, "execute", lambda _: pytest.fail("unadmitted Factory execution"))
+    assert not hasattr(runner, "_execute_admitted")
+    with pytest.raises(TypeError, match="unexpected keyword argument"):
+        runner.tick_from_core(manifest, pin, output, None, None, admit=lambda *_: None)
+    path = manifest.with_name("wrong-plan.json")
+    raw = runner.encode({"schema": "atlas.018.core-requests.v1",
+                         "manifest_sha256": pin, "requests": {"unlisted-job": {}}})
+    path.write_bytes(raw)
+    with pytest.raises(ValueError, match="018_CORE_PLAN_BINDING"):
+        runner.tick_from_core(manifest, pin, output, path, sha256(raw).hexdigest())
+    assert not output.exists()
