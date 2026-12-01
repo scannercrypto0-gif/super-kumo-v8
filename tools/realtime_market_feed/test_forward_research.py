@@ -1011,7 +1011,7 @@ def test_clock_https_transport_boundaries(tmp_path, monkeypatch):
     key, cert = tmp_path / "key.pem", tmp_path / "cert.pem"
     subprocess.run([openssl_path(), "req", "-x509", "-newkey", "rsa:2048", "-nodes",
                     "-keyout", str(key), "-out", str(cert), "-days", "1",
-                    "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost"],
+                    "-subj", "/CN=localhost", "-addext", "subjectAltName=IP:127.0.0.1"],
                    check=True, capture_output=True)
 
     class Handler(BaseHTTPRequestHandler):
@@ -1040,7 +1040,7 @@ def test_clock_https_transport_boundaries(tmp_path, monkeypatch):
         server.socket = context.wrap_socket(server.socket, server_side=True)
         thread = Thread(target=server.serve_forever, daemon=True)
         thread.start()
-        base = f"https://localhost:{server.server_port}"
+        base = f"https://127.0.0.1:{server.server_port}"
         try:
             with pytest.raises(URLError) as rejected:
                 clock.fetch(base + "/valid", "nonce")
