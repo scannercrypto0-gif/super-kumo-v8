@@ -7,7 +7,7 @@ R05 Supabase growth/outage: measure costs, local spool, recovery (HIGH).
 R06 event licensing/coverage: source provenance, rights checks (HIGH).
 R07 optimistic paper fills: conservative explicit model, ambiguity (CRITICAL).
 R08 correlated observations: grouping and effective sample size (HIGH).
-R09 legacy credential exposure (CRITICAL/UNRESOLVED). **OPEN — UNREMEDIATED — CRITICAL/UNRESOLVED. **OWNER-REPORTED LEGACY DISPOSITION - OWNER-ACCEPTED, NOT REMEDIATED**.** **OWNER-REPORTED LEGACY DISPOSITION - OWNER-ACCEPTED, NOT REMEDIATED.** Aziz believes it belongs to an old version and suggested ignoring it. Security-risk acceptance and credential safety are unconfirmed. The credential identity remains uncertain. Issuer-side revocation, rotation and technical remediation are unverified. See the [decision log](03_DECISIONS.md).
+R09 legacy credential exposure (CRITICAL/UNRESOLVED). **OPEN — UNREMEDIATED — CRITICAL/UNRESOLVED**. **OWNER-REPORTED LEGACY DISPOSITION - OWNER-ACCEPTED, NOT REMEDIATED**. Aziz believes it belongs to an old version and suggested ignoring it. Security-risk acceptance and credential safety are unconfirmed. The credential identity remains uncertain. Issuer-side revocation, rotation and technical remediation are unverified. See the [decision log](03_DECISIONS.md).
 R10 PC power/network failure: durable queue and idempotency (HIGH).
 
 ## Provisional paper-decision risk follow-up
