@@ -12,12 +12,12 @@ HOLDOUT_START_MS = 1795392000000
 SCHEMA = "atlas.owner-holdout-cutoff.v1"
 
 
-def _protected_path(value, root):
+def _protected_path(value, root, *, single_link=True):
     path = Path(value)
     if not path.is_absolute() or path.is_symlink():
         raise ValueError("HOLDOUT_EXTERNAL_PATH_REQUIRED")
     path = path.resolve(strict=True)
-    if path.is_relative_to(root) or not path.is_file() or path.stat().st_nlink != 1:
+    if path.is_relative_to(root) or not path.is_file() or (single_link and path.stat().st_nlink != 1):
         raise ValueError("HOLDOUT_EXTERNAL_PATH_REQUIRED")
     if os.name == "posix":
         for component in (path, *path.parents):
@@ -38,7 +38,7 @@ def _read_external(value, root, limit):
 
 
 def _pinned_executable(name, root):
-    path = _protected_path(os.environ[f"ATLAS_HOLDOUT_{name}_EXE"], root)
+    path = _protected_path(os.environ[f"ATLAS_HOLDOUT_{name}_EXE"], root, single_link=False)
     with path.open("rb") as stream:
         digest = file_digest(stream, "sha256").hexdigest()
     if digest != os.environ[f"ATLAS_HOLDOUT_{name}_SHA256"]:
@@ -64,6 +64,8 @@ def _release_sha(root, git_executable):
     if any(line[:3] not in {"?? ", "!! "} or line[3:] not in generated
            for line in changes.splitlines()):
         raise ValueError("HOLDOUT_RELEASE_DIRTY")
+    if any(not line.startswith("H ") for line in git("ls-files", "-v").splitlines()):
+        raise ValueError("HOLDOUT_RELEASE_INDEX_FLAGS")
     return release
 
 

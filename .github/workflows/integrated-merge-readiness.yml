@@ -25,6 +25,9 @@ on:
       - '.github/workflows/integrated-merge-readiness.yml'
 permissions:
   contents: read
+env:
+  PYTHONDONTWRITEBYTECODE: "1"
+
 jobs:
   combined:
     name: Combined (${{ matrix.os }}, Python ${{ matrix.python }})
@@ -42,7 +45,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
-      - run: python -m pip install -e ".[dev]" websocket-client==1.9.2 pytest==9.2.0 pytest-timeout==2.4.0
+      - run: python -m pip install websocket-client==1.9.2 pytest==9.2.0 pytest-timeout==2.4.0
       - name: Prepare exact code-only dependencies
         run: python tools/merge_readiness/run_acceptance.py --prepare --fetch-code --group audit-realtime --output integration-acceptance.json
       - name: Parse affected native Windows scripts
