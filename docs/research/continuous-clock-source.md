@@ -7,3 +7,9 @@
 The supervisor takes a fresh sample automatically for each attempted close. The receipt binds the grant SHA, source-config SHA, close time and nonce, and is written and read back before research proceeds. HTTPS uses standard certificate and hostname verification, forbids redirects and bypasses proxy environment variables. The calculation charges half the entire request elapsed time plus 1 ms of source error against the existing strictly less than 10 ms offset budget. Receipt age remains at most 60 seconds. A clock endpoint with slow handshakes or WAN latency can therefore fail closed. No market-data API is involved.
 
 The v1 operator-pinned evidence path and fixed-close path retain their existing rules. The receipt is local evidence of the runtime's TLS exchange. Its trust depends on the approved endpoint, host CA store, and the host's protection of the continuity folder.
+
+## Round-trip and cutoff limits
+
+The endpoint must be operationally independent of the trading host. The provisioner must document its UTC reference, calibration or monitoring, holdover behavior, and a total UTC error below 1 ms, including timestamp generation. The code checks the configured hostname through TLS and binds the nonce to the response. These checks cannot establish clock independence, calibration, or the 1 ms source error. The 1 ms source-error allowance is an operator assumption.
+
+The socket uses a one-second operation timeout. The body is capped at 512 bytes and checked against a monotonic one-second observation budget before and after reads. DNS and individual system calls can outlast that budget. A late reply cannot qualify, and the application does not promise a one-second wall-time return. The cutoff is bracketed by monotonic readings and compared with the persisted observation. The budget also reserves 1 ms for the permitted handoff variation.

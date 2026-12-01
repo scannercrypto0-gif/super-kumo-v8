@@ -44,7 +44,7 @@ def check_clock(grant, now_ms, *, require_fresh):
     return value
 
 
-def authorize(path, pin, *, now_ms, previous=None, preflight=True, require_fresh=False, close_ms=None):
+def authorize(path, pin, *, now_ms, previous=None, preflight=True, require_fresh=False, close_ms=None, clock_evidence=None):
     """Return one immutable, renewable owner grant and its exact close policy.
 
     References identify the decisions retained by the project owner. Possessing
@@ -125,6 +125,8 @@ def authorize(path, pin, *, now_ms, previous=None, preflight=True, require_fresh
             _need(binding["now_ms"] < grant["expires_ms"] and not stop.exists(),
                   "CONTINUOUS_OWNER_SCOPE_OR_STOPPED")
             clock_receipt.verify(persisted, **binding)
+            if clock_evidence is not None:
+                clock_evidence.append(persisted)
         return grant
     clock = check_clock(grant, now_ms, require_fresh=preflight or require_fresh)
     if preflight:
