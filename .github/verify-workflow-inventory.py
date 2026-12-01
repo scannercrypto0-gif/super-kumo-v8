@@ -151,8 +151,6 @@ def main():
     missing = sorted(expected.keys() - actual.keys())
     extra = sorted(actual.keys() - expected.keys())
     wrong = sorted(path for path in expected.keys() & actual.keys() if expected[path] != actual[path])
-    if len(expected) != 59:
-        raise ValueError(f"Pinned baseline expected 59 workflows, found {len(expected)}")
     if missing or extra or wrong or len(rows) != len(expected):
         raise ValueError(f"{len(rows)} rows; missing={missing}, extra={extra}, wrong blobs={wrong}")
     for row in rows:

@@ -52,9 +52,9 @@ and [bounded quality](https://github.com/scannercrypto0-gif/super-kumo-v8/action
 Those runs apply to `5c65fe8e` and are not used as evidence for baseline rows.
 
 
-## Exact PR head CI
+## Historical PR head CI
 
-Head `fd601512237289fc05d8446eadfcdd7871d19662` has
+Historical head `fd601512237289fc05d8446eadfcdd7871d19662` has
 `exact_head_ci_status = VERIFIED` for the seven jobs below. The TSV describes
 `8418969e`, so its baseline CI fields retain their original scope.
 
@@ -67,3 +67,9 @@ Head `fd601512237289fc05d8446eadfcdd7871d19662` has
 | G1 Tests (ubuntu-latest) | Success | [Job 142750376260](https://github.com/scannercrypto0-gif/super-kumo-v8/actions/runs/46677788330/job/142750376260) |
 | G1 Tests (windows-latest) | Success | [Job 142750375535](https://github.com/scannercrypto0-gif/super-kumo-v8/actions/runs/46677788330/job/142750375535) |
 | Disposable PostgreSQL sandbox contract | Success | [Job 142750375073](https://github.com/scannercrypto0-gif/super-kumo-v8/actions/runs/46677788330/job/142750375073) |
+
+Bounded-quality CI does not run the inventory verifier. Exact-head run and
+job links and the separate full-checkout verifier evidence are in the
+[PR #369 audit report](https://github.com/scannercrypto0-gif/super-kumo-v8/pull/369).
+Run `python .github/test-workflow-inventory.py` to repeat the JSON round-trip
+and eight rejection checks against the inventory.
