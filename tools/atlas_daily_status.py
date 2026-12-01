@@ -116,7 +116,11 @@ def observe_new_import(*, warehouse_root, archive, source_day_ms, zip_sha256, ch
         clock=lambda: time.time_ns() // 1_000_000):
     # This function is never reached by the default report-only entry point.
     from aql.warehouse import daily
-    from aql.warehouse.engine import HistoricalWarehouse
+    from aql.warehouse.engine import DAY, HistoricalWarehouse
+    from atlas_holdout import HOLDOUT_START_MS
+
+    early.require(type(source_day_ms) is int and source_day_ms + DAY <= HOLDOUT_START_MS,
+                  'DAILY_STATUS_HOLDOUT_SCOPE')
     root = early.checked_root(output_root, 'DAILY_STATUS_OUTPUT_ROOT')
     protected = early.checked_root(warehouse_root, 'DAILY_STATUS_EXISTING_WAREHOUSE')
     early.require((protected / 'catalog' / 'warehouse-policy.json').is_file(),

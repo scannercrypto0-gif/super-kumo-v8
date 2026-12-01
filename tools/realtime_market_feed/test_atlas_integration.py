@@ -640,3 +640,14 @@ def test_daily_warehouse_query_enforces_availability_cutoff(tmp_path):
     result=wh.query("1m",START,START+60_000,cutoff_ms=START+DAY)
     assert len(result) == 1
     assert result[0]["available_at_ms"] <= START+DAY
+
+
+def test_legacy_daily_context_refuses_holdout_before_native_read(tmp_path):
+    from tools.realtime_market_feed.atlas_integration import _native_daily_context
+
+    start = 1795392000000
+    context = {"bars": [], "requested_window": [start, start + 60000],
+               "cutoff_ms": start + 60000}
+    with pytest.raises(ValueError, match="DAILY_NATIVE_HOLDOUT_SCOPE"):
+        _native_daily_context(context, {"interval": "1m"}, tmp_path / "unopened")
+    assert not list(tmp_path.iterdir())

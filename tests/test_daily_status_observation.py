@@ -298,3 +298,13 @@ def test_negative_registry_event_time_is_not_a_valid_historical_observation(evid
     pins={**e['completion']['producer_pins'],'config_sha256':doc['config_sha256']}
     with pytest.raises(ValueError,match='SOURCE_CLOCK'):
         adapter.daily_source(doc,reg,pins,e['clock'][0])
+
+
+def test_legacy_daily_import_refuses_holdout_before_opening_roots(tmp_path):
+    with pytest.raises(ValueError, match="DAILY_STATUS_HOLDOUT_SCOPE"):
+        status.observe_new_import(
+            warehouse_root=tmp_path / "unopened", archive=tmp_path / "unopened.zip",
+            source_day_ms=1795392000000, zip_sha256="0" * 64, checksum_sha256="1" * 64,
+            source_code_sha256="2" * 64, source_config_sha256="3" * 64,
+            output_root=tmp_path / "output", protected_roots=[], sequence=0)
+    assert not list(tmp_path.iterdir())
