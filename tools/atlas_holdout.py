@@ -1,5 +1,6 @@
 """Owner-signed historical cutoff for the running Atlas checkout."""
 
+import base64
 from functools import lru_cache
 from hashlib import file_digest
 import json
@@ -7,6 +8,7 @@ import os
 from pathlib import Path
 import stat
 import subprocess
+from tempfile import TemporaryDirectory
 
 HOLDOUT_START_MS = 1795392000000
 SCHEMA = "atlas.owner-holdout-cutoff.v1"
@@ -71,8 +73,6 @@ def _release_sha(root, git_executable):
 
 
 def verify_owner_cutoff(record, public_key, release_sha, openssl_executable):
-    from tools.pit_oos_readiness.proof import public_key_identity, verify_signature
-
     expected = {"schema": SCHEMA, "holdout_start_ms": HOLDOUT_START_MS, "release_sha": release_sha}
     if (type(release_sha) is not str or len(release_sha) != 40
             or any(c not in "0123456789abcdef" for c in release_sha)
@@ -80,8 +80,29 @@ def verify_owner_cutoff(record, public_key, release_sha, openssl_executable):
             or type(record["payload"].get("holdout_start_ms")) is not int
             or record["payload"] != expected):
         raise ValueError("HOLDOUT_OWNER_RECORD_SCOPE")
-    public_key_identity(public_key)
-    verify_signature("owner", record, public_key, executable=openssl_executable)
+    if set(record) != {"role", "payload", "signature"} or record["role"] != "owner":
+        raise ValueError("HOLDOUT_OWNER_RECORD_SCOPE")
+    lines = public_key.strip().splitlines()
+    if len(lines) != 3 or lines[0] != "-----BEGIN PUBLIC KEY-----" or lines[2] != "-----END PUBLIC KEY-----":
+        raise ValueError("HOLDOUT_PUBLIC_KEY_FORMAT")
+    key_der = base64.b64decode(lines[1], validate=True)
+    signature = base64.b64decode(record["signature"], validate=True)
+    if (len(key_der) != 44 or not key_der.startswith(bytes.fromhex("302a300506032b6570032100"))
+            or len(signature) != 64):
+        raise ValueError("HOLDOUT_ED25519_REQUIRED")
+    message = json.dumps({"role": "owner", "payload": expected}, sort_keys=True,
+                         separators=(",", ":")).encode("utf-8")
+    with TemporaryDirectory(prefix="atlas-holdout-verification-") as directory:
+        folder = Path(directory)
+        key, payload, sig = (folder / name for name in ("key.pem", "message", "signature"))
+        key.write_bytes(public_key.encode("ascii"))
+        payload.write_bytes(message)
+        sig.write_bytes(signature)
+        result = subprocess.run([openssl_executable, "pkeyutl", "-verify", "-pubin", "-rawin",
+                                 "-inkey", str(key), "-in", str(payload), "-sigfile", str(sig)],
+                                capture_output=True, timeout=10, check=False)
+    if result.returncode != 0:
+        raise ValueError("SIGNATURE_INVALID_OWNER")
     return HOLDOUT_START_MS
 
 

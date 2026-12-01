@@ -48,7 +48,7 @@ def public_key_identity(pem):
     return der
 
 
-def verify_signature(role, receipt, key, *, executable=None):
+def verify_signature(role, receipt, key):
     need(set(receipt) == {"role", "payload", "signature"} and receipt["role"] == role, "RECEIPT_ROLE")
     signature = base64.b64decode(receipt["signature"], validate=True)
     need(len(signature) == 64, "ED25519_SIGNATURE_SIZE")
@@ -57,7 +57,7 @@ def verify_signature(role, receipt, key, *, executable=None):
         (root / "key.pem").write_text(key, encoding="ascii")
         (root / "message").write_bytes(canonical({"role": role, "payload": receipt["payload"]}))
         (root / "signature").write_bytes(signature)
-        result = subprocess.run([executable or openssl_path(), "pkeyutl", "-verify", "-pubin", "-rawin",
+        result = subprocess.run([openssl_path(), "pkeyutl", "-verify", "-pubin", "-rawin",
                                  "-inkey", str(root / "key.pem"), "-in", str(root / "message"),
                                  "-sigfile", str(root / "signature")],
                                 capture_output=True, timeout=10, check=False)
