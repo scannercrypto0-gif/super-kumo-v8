@@ -12,6 +12,8 @@ from time import time_ns
 
 from aql.warehouse.daily import MAX_ZIP, import_one_retained
 from aql.warehouse.engine import DAY, HistoricalWarehouse, parse_archive
+from tools.atlas_holdout import HOLDOUT_START_MS
+
 from tools.realtime_market_feed.close_dispatch import valid_forward_partition
 from tools.realtime_market_feed.close_io import exclusive, read, write_immutable
 from tools.realtime_market_feed.forward_research import _canonical, _is_under, _need
@@ -49,7 +51,7 @@ def tick(policy_path, policy_pin, *, now_ms=None):
     _need(type(day) is int and day > 0 and day % DAY == 0, "DAILY_SOURCE_DAY_INVALID")
     holdout = policy["holdout_start_ms"]
     partition = policy["forward_partition"]
-    _need(type(holdout) is int and holdout > 0
+    _need(type(holdout) is int and holdout == HOLDOUT_START_MS
           and ((partition is None and day + DAY <= holdout)
                or (policy["warehouse_root"] is None and valid_forward_partition(partition, day, holdout))),
           "CONTINUOUS_DAILY_HOLDOUT_SCOPE")
@@ -123,7 +125,7 @@ def generate_next_policy(previous_path, previous_pin, archive, output, *, expire
     _need(type(expires_ms) is int and day + DAY <= now < expires_ms,
           "CONTINUOUS_DAILY_NEXT_DAY_CLOCK")
     holdout, partition = previous["holdout_start_ms"], previous["forward_partition"]
-    _need(type(holdout) is int and holdout > 0
+    _need(type(holdout) is int and holdout == HOLDOUT_START_MS
           and ((partition is None and day + DAY <= holdout)
                or (previous["warehouse_root"] is None and valid_forward_partition(partition, day, holdout))),
           "CONTINUOUS_DAILY_HOLDOUT_SCOPE")

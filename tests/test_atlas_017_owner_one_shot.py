@@ -17,7 +17,7 @@ def options(tmp_path, registry_sha):
                      rights_reference="GENERATED_FIXTURE_RESEARCH_ONLY",
                      allowed_start_ms=START, allowed_end_ms=START+480*60000,
                      valid_until_ms=int(datetime.now(timezone.utc).timestamp()*1000)+3600000,
-                     holdout_start_ms=START+DAY,
+                     holdout_start_ms=1795392000000,
                      output=tmp_path/"output", preflight_only=True)
 
 
@@ -83,7 +83,7 @@ def test_sealed_holdout_and_expired_rights_denied(tmp_path):
     args.holdout_start_ms = START+15*60000
     with pytest.raises(ValueError, match="017_HOLDOUT_OR_NON_HOLDOUT_BOUND_REQUIRED"):
         execute(args)
-    args.holdout_start_ms = START+DAY
+    args.holdout_start_ms = 1795392000000
     args.valid_until_ms = 4102444800000
     with pytest.raises(ValueError, match="017_MISSING_RIGHTS_OR_EXTERNAL_CUSTODY_EVIDENCE"):
         execute(args)
@@ -94,10 +94,12 @@ def test_detached_snapshot_containing_sealed_holdout_never_traversed(tmp_path):
     raw, checksum = fixture(count=1440)
     with wh.writer():
         wh.import_archive(raw, checksum, KEY, observed_ms=START+DAY)
-    native = wh.query("15m",START,START+480*60000,
-                      cutoff_ms=START+DAY,include_registry=True)
-    args = options(tmp_path,native["registry"]["snapshot_sha256"])
-    args.holdout_start_ms = START+480*60000
+    holdout = 1795392000000
+    key = KEY.replace("2024-01-01", "2026-11-23")
+    raw, checksum = fixture(start=holdout, key=key, unit=1000)
+    with wh.writer():
+        wh.import_archive(raw, checksum, key, observed_ms=holdout + DAY)
+    args = options(tmp_path, wh.report()["registry"]["snapshot_sha256"])
     with pytest.raises(ValueError, match="017_DETACHED_ROOT_CONTAINS_SEALED_HOLDOUT_USE_EXPORT"):
         execute(args)
 
@@ -195,7 +197,7 @@ def test_canonical_single_day_export_matches_native_query_and_refuses_unsafe_inp
     before = {p.relative_to(wh.root): sha256(p.read_bytes()).hexdigest()
               for p in wh.root.rglob("*") if p.is_file()}
     params = dict(registry_sha256=native["registry"]["snapshot_sha256"],
-                  begin=START, end=START + 32 * STEP, holdout_start=START + DAY,
+                  begin=START, end=START + 32 * STEP, holdout_start=1795392000000,
                   rights_ref="generated", custody_ref="generated",
                   live_access_ref="generated", valid_until_ms=time_ns() // 1_000_000 + 60000)
     proof = export(wh, output, **params)
@@ -238,3 +240,12 @@ def test_canonical_single_day_export_matches_native_query_and_refuses_unsafe_inp
     with pytest.raises(ValueError, match="017_CANONICAL_SIDECAR"):
         export(wh, alternate, **params)
     assert not alternate.exists()
+
+def test_direct_detached_snapshot_export_rejects_alternate_holdout(tmp_path):
+    from tools.atlas_017_owner_one_shot import detached_export
+
+    args = options(tmp_path, "0" * 64)
+    args.holdout_start_ms = 1795392000001
+    with pytest.raises(ValueError, match="017_HOLDOUT_OR_NON_HOLDOUT_BOUND_REQUIRED"):
+        detached_export(args, args.output)
+    assert not args.output.exists()

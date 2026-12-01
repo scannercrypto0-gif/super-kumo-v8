@@ -311,7 +311,11 @@ def test_close_dispatch_binds_context_and_keeps_daily_output_separate(tmp_path, 
     job = dict(schema="aql.forward.close-job.v1", feed_database="feed", research_database="scratch",
                output_root=str(out), authorization_file=str(authority), authorization_sha256=authority_pin,
                analysis=args, context_file="archive", context_sha256="d" * 64,
-               context_registry_sha256="e" * 64, context_end_ms=900000, holdout_start_ms=9000000)
+               context_registry_sha256="e" * 64, context_end_ms=900000, holdout_start_ms=1795392000000)
+    wrong, wrong_pin = write_input("wrong-holdout.json", {**job, "holdout_start_ms": 1795392000001})
+    with pytest.raises(ValueError, match="FORWARD_JOB_HOLDOUT_SCOPE"):
+        dispatch.dispatch_close(wrong, wrong_pin)
+    assert not out.exists()
     path, pin = write_input("job.json", job)
     plan, plan_pin = write_input("plan.json", dict(schema="aql.forward.close-tick.v1",
                                                   job=str(path), job_sha256=pin))
@@ -390,7 +394,7 @@ def run_generated_close(tmp_path, monkeypatch, *, rolling=True, continuous=False
 
     root = tmp_path / "upstream"
     source = root / "market-feed.sqlite"
-    start = 1704153600000
+    start = 1795392000000 if rolling else 1704153600000
     minute = 60000
     count = 15 if rolling else 8
     minute_count = count * 15
@@ -428,7 +432,13 @@ def run_generated_close(tmp_path, monkeypatch, *, rolling=True, continuous=False
     from aql.warehouse.engine import HistoricalWarehouse
     from tests.test_warehouse import fixture, KEY
     warehouse = HistoricalWarehouse(tmp_path / "warehouse-context", reserve=0, test_root=True)
-    raw, checksum = fixture(count=1440)
+    if rolling:
+        from datetime import datetime, timezone
+        previous_day = datetime.fromtimestamp((start - 86400000) / 1000, timezone.utc).date()
+        KEY = f"data/spot/daily/klines/BTCUSDT/1m/BTCUSDT-1m-{previous_day}.zip"
+        raw, checksum = fixture(start=start - 86400000, key=KEY, count=1440, unit=1000)
+    else:
+        raw, checksum = fixture(count=1440)
     with warehouse.writer():
         warehouse.import_archive(raw, checksum, KEY, observed_ms=start)
     native = warehouse.query("15m", start - 7 * 900000, start,
@@ -458,7 +468,7 @@ def run_generated_close(tmp_path, monkeypatch, *, rolling=True, continuous=False
         "job": {"research_database": str(scratch_dir / "scratch.sqlite"), "output_root": str(outputs),
                 "context_file": str(context), "context_sha256": context_pin,
                 "context_registry_sha256": native["registry"]["snapshot_sha256"],
-                "context_end_ms": start, "holdout_start_ms": start + 86400000},
+                "context_end_ms": start, "holdout_start_ms": 1795392000000},
     }
     if rolling:
         settings["forward_partition"] = {"dataset_id": "ATLAS-FORWARD-FIXTURE",
@@ -500,6 +510,14 @@ from tools.realtime_market_feed import close_pilot
 close_pilot.time_ns=lambda: int(sys.argv[3])*1000000
 print(json.dumps(close_pilot.run_close_tick(sys.argv[1],sys.argv[2]),sort_keys=True))
 """
+    wrong_pin = sealed(policy, {**settings, "job": {**settings["job"], "holdout_start_ms": 1795392000001}})
+    refused = subprocess.run([sys.executable, "-B", "-c", drive, str(policy),
+                              wrong_pin, str(end + 3000)], cwd=ROOT,
+                             text=True, capture_output=True, timeout=90)
+    assert refused.returncode != 0 and "CLOSE_PILOT_CONTEXT_SCOPE" in refused.stderr
+    assert not outputs.exists()
+    assert sealed(policy, settings) == policy_pin
+
     def tick(at=end+3000):
         entry = drive
         config_path, config_pin = policy, policy_pin
@@ -610,7 +628,7 @@ print(json.dumps(authorized_close_tick(sys.argv[1],sys.argv[2], now_ms=now, pref
     original_dispatch = dispatch_file.read_bytes()
     report = reconcile_close(dispatch_file, first["dispatch_sha256"], daily_path,
                              daily_pin, dispatch_file.with_name("daily-reconciliation.json"),
-                             holdout_start_ms=next_day)
+                             holdout_start_ms=1795392000000)
     assert report["match"]["status"] == "MATCH_IDEMPOTENT"
     assert dispatch_file.read_bytes() == original_dispatch
     with sqlite3.connect(source) as db:
@@ -661,9 +679,9 @@ def test_synthetic_close_and_daily_tick_share_partition(tmp_path, monkeypatch):
     state = run_generated_close(tmp_path, monkeypatch, continuous=True)
     directory = tmp_path / "publisher"
     directory.mkdir()
-    archive = directory / "BTCUSDT-1m-2024-01-02.zip"
+    archive = directory / "BTCUSDT-1m-2026-11-23.zip"
     raw, checksum = fixture(
-        start=state["start_ms"], key="data/spot/daily/klines/BTCUSDT/1m/" + archive.name)
+        start=state["start_ms"], key="data/spot/daily/klines/BTCUSDT/1m/" + archive.name, unit=1000)
     archive.write_bytes(raw)
     archive.with_suffix(".zip.CHECKSUM").write_bytes(checksum)
     result = run_generated_daily_tick(tmp_path, state, archive, observed_ms=state["start_ms"] + 86400000)

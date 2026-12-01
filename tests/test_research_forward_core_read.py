@@ -66,14 +66,14 @@ def test_core_rejects_future_or_unpinned_consumer_input(tmp_path):
         schema="aql.forward.close-dispatch.v1", slot={"symbol": "BTCUSDT", "close_exclusive_ms": close},
         secretary_status="WAIT_AUTHENTICATED_PARENTS_AND_RESEARCH_REVIEW",
         orders=0, trading_authority="NONE", forward_partition_sha256=_sha(partition),
-        holdout_start_ms=start - 900000, latest_projected_bar=bar,
+        holdout_start_ms=1795392000000, latest_projected_bar=bar,
     ))
     request = tmp_path / "request.json"
     fields = dict(
         schema="aql.core.detached-read-request.v1", consumer="SCANNER", lane="REALTIME",
         source=str(dispatch), source_sha256=pin, parent=str(dispatch), parent_sha256=pin,
         start_ms=start, end_ms=close, as_of_ms=close, valid_until_ms=close + 1000,
-        max_age_ms=100, holdout_start_ms=start - 900000, forward_partition=partition,
+        max_age_ms=100, holdout_start_ms=1795392000000, forward_partition=partition,
         trading_authority="NONE",
     )
     with pytest.raises(ValueError, match="CORE_INPUT_FORWARD_PROJECTION"):
@@ -118,6 +118,7 @@ def test_core_factory_request_uses_pinned_native_custody(tmp_path):
     from tools.realtime_market_feed.forward_research import _canonical
 
     args = authorized(tmp_path)
+    args.holdout_start_ms = 1795392000000
     export = export_and_prepare(args, fixture_source=True)
     custody = args.escrow_root / "custody.json"
     now = args.valid_until_ms - 1
@@ -140,6 +141,16 @@ def test_core_factory_request_uses_pinned_native_custody(tmp_path):
     assert receipt["payload"]["required_bar_count"] == 32
 
     raw = _canonical({**request, "holdout_start_ms": args.allowed_start_ms})
+    path.write_bytes(raw)
+    with pytest.raises(ValueError, match="CORE_INPUT_HOLDOUT_SCOPE"):
+        read_core_input(path, sha256(raw).hexdigest(), now_ms=now)
+
+    from json import loads
+
+    parent = loads(custody.read_bytes())
+    raw_parent = _canonical({**parent, "holdout_start_ms": float(args.holdout_start_ms)})
+    custody.write_bytes(raw_parent)
+    raw = _canonical({**request, "parent_sha256": sha256(raw_parent).hexdigest()})
     path.write_bytes(raw)
     with pytest.raises(ValueError, match="CORE_INPUT_WAREHOUSE_CUSTODY"):
         read_core_input(path, sha256(raw).hexdigest(), now_ms=now)
