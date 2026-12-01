@@ -83,6 +83,41 @@ and no unexplained message rejections. The separate offline injected-outage
 test must pass as well. Do not enable a persistent background service until
 provider-rights and owner-host gates are cleared.
 
+## Controlled stop and read-only evidence
+
+For an already authorized foreground Collector, press **Ctrl+C once** during
+`RECONNECT_WAIT` if a stop is requested during reconnect. Keep the terminal open
+and watch the log until the process returns to the prompt. If Ctrl+C during an
+active socket is followed by another connection, the process is still running.
+Use the controlled stop at the next reconnect wait. Force-closing PowerShell can
+interrupt cleanup and leave stop evidence incomplete.
+
+After the process returns, preserve the terminal log and an approved post-stop
+copy of the source directory, including any WAL/SHM sidecars present. Leave the
+original files in place. From the exact approved release checkout, the existing
+read-only status command takes the directory containing `market-feed.sqlite`:
+
+```powershell
+python -B -m tools.realtime_market_feed.service --root $ApprovedPostStopSourceDirectory --report
+```
+
+Check the intended run ID, `observation.stopped_ms`, the recent `SERVICE_STOP`
+event and the returned `open_gaps`. The event tail is bounded and may contain
+events from another run. Use the exact run ID in a read-only SQLite inspection
+of `service_event` when attributing the stop. On the preserved copy, run
+`PRAGMA quick_check;` and record the result. Count finalized rows by symbol,
+interval and the explicit reported time range using `final_bar.open_ms`.
+Review `open_gap` over the same range and record whether `market-feed.sqlite-wal`
+and `market-feed.sqlite-shm` are present. Retain the original receipts, hashes
+where available, and the observed sidecar inventory. The report command does
+not itself run `quick_check`, provide the full bar count or inspect sidecars.
+
+Clean shutdown, SQLite integrity, reported session gaps and complete historical
+market coverage are separate checks. A stop event, an `ok` result, zero open
+gaps or a bar count does not prove the independently witnessed first-close
+window or historical coverage. The December 1 record remains owner-reported
+pending inspection of original receipts.
+
 ## Consumer handoff
 
 Downstream Python code can call `read_snapshot(database, symbols, now_ms=...)`
