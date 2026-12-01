@@ -63,13 +63,13 @@ def execute(manifest, pin, output):
             "end_exclusive_ms": job["allowed_end_ms"], "holdout_start_ms": job["holdout_start_ms"],
         })
         request = manifest.parent / f"{identity}-request.json"
-        now = time.time_ns() // 1_000_000
+        as_of = query["decision_cutoff_ms"]
         request_pin = seal(request, {
             "schema": "aql.core.detached-read-request.v1", "consumer": "FACTORY",
             "lane": "WAREHOUSE", "source": job["export"], "source_sha256": job["export_sha256"],
             "parent": str(parent), "parent_sha256": parent_pin, "start_ms": job["allowed_start_ms"],
-            "end_ms": job["allowed_end_ms"], "as_of_ms": now, "valid_until_ms": now + 60000,
-            "max_age_ms": now, "holdout_start_ms": job["holdout_start_ms"],
+            "end_ms": job["allowed_end_ms"], "as_of_ms": as_of, "valid_until_ms": 4102444800000,
+            "max_age_ms": 4102444800000, "holdout_start_ms": job["holdout_start_ms"],
             "forward_partition": None, "trading_authority": "NONE",
         })
         requests[identity] = {"path": str(request), "sha256": request_pin}
@@ -278,3 +278,24 @@ def test_factory_execution_has_no_job_or_admission_callback_bypass(tmp_path, mon
     with pytest.raises(ValueError, match="018_CORE_PLAN_BINDING"):
         runner.tick_from_core(manifest, pin, output, path, sha256(raw).hexdigest())
     assert not output.exists()
+
+
+def test_output_root_refuses_core_plan_rebinding_and_unbound_legacy_results(tmp_path, monkeypatch):
+    manifest, pin, output = freeze(tmp_path, plan(tmp_path)[:1])
+    assert execute(manifest, pin, output)["orders"] == 0
+    core_plan = manifest.parent / "core-plan.json"
+    original = core_plan.read_bytes()
+    core_plan.write_bytes(original + b"\n")
+    alternate_pin = sha256(core_plan.read_bytes()).hexdigest()
+    monkeypatch.setattr(runner.research, "execute", lambda _: pytest.fail("core plan drift reached Factory"))
+    with pytest.raises(ValueError, match="018_OUTPUT_CORE_PLAN_DRIFT"):
+        runner.tick_from_core(manifest, pin, output, core_plan, alternate_pin)
+    binding = output / "research-manifest.json"
+    assert json.loads(binding.read_bytes()) == {
+        "manifest_sha256": pin, "core_plan_sha256": sha256(original).hexdigest(),
+    }
+    binding.write_bytes(runner.encode({"manifest_sha256": pin}))
+    with pytest.raises(ValueError, match="018_OUTPUT_CORE_PLAN_DRIFT"):
+        runner.report(manifest, pin, output)
+    with pytest.raises(ValueError, match="018_OUTPUT_CORE_PLAN_DRIFT"):
+        runner.tick_from_core(manifest, pin, output, core_plan, alternate_pin)

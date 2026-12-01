@@ -151,7 +151,10 @@ def report(manifest, expected, root):
     results = []
     if root.exists():
         binding, _ = read(root / "research-manifest.json")
-        research.need(binding == {"manifest_sha256": expected}, "018_OUTPUT_MANIFEST_DRIFT")
+        research.need(type(binding) is dict and binding.get("manifest_sha256") == expected,
+                      "018_OUTPUT_MANIFEST_DRIFT")
+        research.need(set(binding) == {"manifest_sha256", "core_plan_sha256"}
+                      and research.check_pin(binding["core_plan_sha256"]), "018_OUTPUT_CORE_PLAN_DRIFT")
         for job in jobs:
             result = verified_result(root, job, sha256(encode(job)).hexdigest())
             if result is not None:
@@ -211,9 +214,14 @@ def tick_from_core(manifest, expected, root, core_plan, core_plan_sha256):
         if not binding.exists():
             research.need(not any(p.name != "research.lock" for p in root.iterdir()),
                           "018_DEDICATED_OUTPUT_REQUIRED")
-            research.write_immutable(binding, encode({"manifest_sha256": expected}))
+            research.write_immutable(binding, encode({
+                "manifest_sha256": expected, "core_plan_sha256": core_plan_sha256,
+            }))
         stored_binding, _ = read(binding)
-        research.need(stored_binding == {"manifest_sha256": expected}, "018_OUTPUT_MANIFEST_DRIFT")
+        research.need(type(stored_binding) is dict and stored_binding.get("manifest_sha256") == expected,
+                      "018_OUTPUT_MANIFEST_DRIFT")
+        research.need(stored_binding == {"manifest_sha256": expected, "core_plan_sha256": core_plan_sha256},
+                      "018_OUTPUT_CORE_PLAN_DRIFT")
         for job in jobs:
             job_id = sha256(encode(job)).hexdigest()
             child = research.safe(root / job_id, required=False)
