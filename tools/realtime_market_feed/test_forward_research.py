@@ -544,12 +544,29 @@ print(json.dumps(authorized_close_tick(sys.argv[1],sys.argv[2], now_ms=now, pref
                                   str(end+900000+3000)], cwd=ROOT, text=True,
                                  capture_output=True, timeout=90)
         assert failure.returncode != 0 and "FIRST_CLOSE_TARGET_MISSED" in failure.stderr
-        second = tick(end+900000+3000)
-        assert second == tick(end+900000+3000)
-        assert second["secretary_sha256"] != first["secretary_sha256"]
-        assert second["orders"] == 0
-        result = json.loads(Path(second["dispatch_file"]).read_text())
-        assert result["slot"]["close_exclusive_ms"] == end + 900000
+        if continuous:
+            stale = subprocess.run(
+                [sys.executable, "-B", "-c", """
+import sys
+from tools.realtime_market_feed import close_pilot
+from tools.realtime_market_feed.continuous_authority import authorized_close_tick
+def unexpected(*args, **kwargs):
+    raise AssertionError("stale clock reached close execution")
+close_pilot.run_close_tick = unexpected
+authorized_close_tick(sys.argv[1], sys.argv[2], now_ms=int(sys.argv[3]), preflight=False)
+""", str(grant), grant_pin, str(end + 900000 + 3000)],
+                cwd=ROOT, text=True, capture_output=True, timeout=90)
+            assert stale.returncode != 0
+            assert "CONTINUOUS_CLOCK_MEASUREMENT_STALE" in stale.stderr
+            assert len(list(outputs.glob("*/dispatch.json"))) == 1
+            result = json.loads(Path(first["dispatch_file"]).read_text())
+        else:
+            second = tick(end+900000+3000)
+            assert second == tick(end+900000+3000)
+            assert second["secretary_sha256"] != first["secretary_sha256"]
+            assert second["orders"] == 0
+            result = json.loads(Path(second["dispatch_file"]).read_text())
+            assert result["slot"]["close_exclusive_ms"] == end + 900000
         assert result["holdout_start_ms"] == start
         assert result["context_basis"] == "15_COMMIT_WITNESSED_FORWARD_WAREHOUSE_BARS"
         assert result["warehouse_context_query_sha256"] is None
@@ -771,3 +788,27 @@ def test_continuity_requires_latest_run_and_consecutive_bars(tmp_path, monkeypat
         ]
     else:
         assert not list(evidence.iterdir())
+
+
+def test_continuous_loop_checks_clock_again_before_each_close(monkeypatch):
+    from tools.realtime_market_feed import close_pilot, continuous_authority
+
+    step = 900000
+    close = 16 * step
+    attempts = []
+    policy = {"forward_partition": {}, "valid_until_ms": close + 2 * step,
+              "analysis": {"start_ms": 0}}
+    grant = {"close_policy": "policy", "close_policy_sha256": "pin", "issued_ms": 0}
+    measurement = {"schema": "aql.continuous-clock-measurement.v1",
+                   "method": "W32TM_STRIPCHART", "measured_ms": close, "offset_us": 2}
+    grant.update(clock_measurement="measurement", clock_measurement_sha256="digest")
+    times = iter([close, close + 25000, close + step + 25000, close + 2 * step])
+    monkeypatch.setattr(close_pilot, "time_ns", lambda: next(times) * 1000000)
+    monkeypatch.setattr(close_pilot, "_pinned", lambda *args: policy)
+    monkeypatch.setattr(continuous_authority, "authorize", lambda *args, **kwargs: grant)
+    monkeypatch.setattr(continuous_authority, "read", lambda *args: measurement)
+    monkeypatch.setattr(continuous_authority, "monitor_close_witnesses",
+                        lambda *args: attempts.append(args[-1]))
+    monkeypatch.setattr(close_pilot, "run_close_tick", lambda *args: {})
+    close_pilot.run_continuous("policy", "pin", owner_grant=("grant", "grant-pin", None))
+    assert attempts == [close]

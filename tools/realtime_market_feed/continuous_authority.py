@@ -17,11 +17,11 @@ FIELDS = {
 
 
 MAX_OFFSET_US = 10_000
-MAX_PREFLIGHT_AGE_MS = 60_000
+MAX_CLOCK_AGE_MS = 60_000
 MINUTE_MS = 60_000
 
 
-def check_clock(grant, now_ms, *, preflight):
+def check_clock(grant, now_ms, *, require_fresh):
     """Accept a bounded, pinned measurement injected by the operator."""
     try:
         value = read(grant["clock_measurement"], grant["clock_measurement_sha256"])
@@ -35,8 +35,8 @@ def check_clock(grant, now_ms, *, preflight):
           and grant["issued_ms"] <= value["measured_ms"] <= now_ms,
           "CONTINUOUS_CLOCK_MEASUREMENT_INVALID")
     _need(abs(value["offset_us"]) < MAX_OFFSET_US, "CONTINUOUS_CLOCK_OFFSET_TOO_HIGH")
-    if preflight:
-        _need(now_ms - value["measured_ms"] <= MAX_PREFLIGHT_AGE_MS,
+    if require_fresh:
+        _need(now_ms - value["measured_ms"] <= MAX_CLOCK_AGE_MS,
               "CONTINUOUS_CLOCK_MEASUREMENT_STALE")
     return value
 
@@ -92,7 +92,7 @@ def authorize(path, pin, *, now_ms, previous=None, preflight=True):
         _need({k: v for k, v in policy.items() if k != "valid_until_ms"}
               == {k: v for k, v in old_policy.items() if k != "valid_until_ms"},
               "CONTINUOUS_RENEWAL_POLICY_DRIFT")
-    clock = check_clock(grant, now_ms, preflight=preflight)
+    clock = check_clock(grant, now_ms, require_fresh=preflight)
     root = _safe_generated_path(grant["continuity_root"], generated=False)
     protected = (source, Path(policy["staging_root"]), Path(policy["job"]["output_root"]),
                  Path(policy["job"]["research_database"]).parent,
@@ -155,6 +155,7 @@ def authorized_close_tick(grant_path, grant_pin, *, now_ms, previous=None, prefl
 
     grant = authorize(grant_path, grant_pin, now_ms=now_ms, previous=previous, preflight=preflight)
     policy = read(grant["close_policy"], grant["close_policy_sha256"])
+    check_clock(grant, now_ms, require_fresh=True)
     close = now_ms // STEP_MS * STEP_MS
     if close >= policy["analysis"]["start_ms"] + 15 * STEP_MS:
         monitor_close_witnesses(grant, grant_pin, close)
