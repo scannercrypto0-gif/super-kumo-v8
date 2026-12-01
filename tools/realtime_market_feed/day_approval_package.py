@@ -9,6 +9,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from aql.warehouse.engine import DAY
+from tools.atlas_holdout import HOLDOUT_START_MS
+
 from tools.realtime_market_feed.close_dispatch import valid_forward_partition
 from tools.realtime_market_feed.close_io import read, write_immutable
 from tools.realtime_market_feed.continuous_daily import POLICY_FIELDS
@@ -41,7 +43,7 @@ def prepare_package(candidate_path, receipt_path, receipt_sha256, output):
           "DAY_PACKAGE_CANDIDATE_SCOPE")
 
     holdout, partition = candidate["holdout_start_ms"], candidate["forward_partition"]
-    _need(type(holdout) is int and holdout > 0
+    _need(type(holdout) is int and holdout == HOLDOUT_START_MS
           and ((partition is None and day + DAY <= holdout)
                or (candidate["warehouse_root"] is None and valid_forward_partition(partition, day, holdout))),
           "DAY_PACKAGE_HOLDOUT_SCOPE")

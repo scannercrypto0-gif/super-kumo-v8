@@ -4,6 +4,8 @@ import json
 from pathlib import Path
 from time import time_ns
 
+from tools.atlas_holdout import HOLDOUT_START_MS
+
 from tools.realtime_market_feed.atlas_integration import _verified_projection, _verify_reconciliation
 from tools.realtime_market_feed.close_dispatch import query_export, valid_forward_partition
 from tools.realtime_market_feed.close_io import read
@@ -38,6 +40,8 @@ def read_core_input(request_path, request_pin, *, now_ms=None):
           and 0 <= begin < end <= as_of <= now < expiry and 0 < holdout and 0 < max_age,
           "CORE_INPUT_TIME_SCOPE")
 
+    _need(holdout == HOLDOUT_START_MS, "CORE_INPUT_HOLDOUT_SCOPE")
+
     # A separate, previously verified native receipt binds Warehouse custody.
     parent = read(request["parent"], request["parent_sha256"])
     lane = request["lane"]
@@ -47,6 +51,7 @@ def read_core_input(request_path, request_pin, *, now_ms=None):
               and parent.get("source_class") == "RETROSPECTIVE_NON_PIT"
               and parent.get("export_sha256") == request["source_sha256"]
               and parent.get("trading_authority") == "NONE"
+              and type(parent.get("holdout_start_ms")) is int
               and (parent.get("start_ms"), parent.get("end_exclusive_ms"), parent.get("holdout_start_ms"))
                   == (begin, end, holdout), "CORE_INPUT_WAREHOUSE_CUSTODY")
         query = query_export(request["source"], expected_sha256=request["source_sha256"])
@@ -62,7 +67,8 @@ def read_core_input(request_path, request_pin, *, now_ms=None):
               and parent.get("schema") == "aql.forward.close-dispatch.v1"
               and parent.get("orders") == 0 and parent.get("trading_authority") == "NONE"
               and parent.get("secretary_status") == "WAIT_AUTHENTICATED_PARENTS_AND_RESEARCH_REVIEW"
-              and parent.get("holdout_start_ms") == holdout
+              and type(parent.get("holdout_start_ms")) is int
+              and parent["holdout_start_ms"] == holdout
               and parent.get("forward_partition_sha256") == _sha(partition)
               and parent.get("slot") == {"symbol": "BTCUSDT", "close_exclusive_ms": end}
               and end - begin == STEP_MS, "CORE_INPUT_FORWARD_CUSTODY")

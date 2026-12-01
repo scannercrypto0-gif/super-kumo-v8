@@ -7,6 +7,8 @@ import json
 from pathlib import Path
 from time import monotonic_ns, sleep, time_ns
 
+from tools.atlas_holdout import HOLDOUT_START_MS
+
 from tools.realtime_market_feed.close_io import exclusive, write_immutable
 from tools.realtime_market_feed import forward_research as fr
 from tools.realtime_market_feed.close_dispatch import _pinned, dispatch_close, valid_forward_partition
@@ -46,7 +48,8 @@ def run_close_tick(policy_path, expected_policy_sha256, *, fixed_close=False, ow
     count = a["bar_count"]
     fr._need(a["symbol"] == "BTCUSDT" and type(begin) is int and begin >= 0
              and begin % fr.STEP_MS == 0 and type(count) is int and 8 <= count <= 96
-             and type(job["holdout_start_ms"]) is int, "CLOSE_PILOT_CONTEXT_SCOPE")
+             and type(job["holdout_start_ms"]) is int
+             and job["holdout_start_ms"] == HOLDOUT_START_MS, "CLOSE_PILOT_CONTEXT_SCOPE")
     if partition is None:
         fr._need(job["context_end_ms"] == begin <= job["holdout_start_ms"],
                  "CLOSE_PILOT_CONTEXT_SCOPE")

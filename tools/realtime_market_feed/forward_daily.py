@@ -61,7 +61,8 @@ def reconcile_forward_daily(dispatch_path, dispatch_pin, authority_path, authori
              and row.get("symbol") == "BTCUSDT" and row.get("interval") == "15m"
              and row.get("close_exclusive_ms") == opened + fr.STEP_MS
              and dispatch["slot"] == {"symbol": "BTCUSDT", "close_exclusive_ms": opened + fr.STEP_MS}
-             and holdout == dispatch.get("holdout_start_ms")
+             and type(dispatch.get("holdout_start_ms")) is int
+             and holdout == dispatch["holdout_start_ms"]
              and valid_forward_partition(partition, opened, holdout)
              and dispatch.get("forward_partition_sha256") == fr._sha(partition),
              "FORWARD_DAILY_PARTITION_SCOPE")
