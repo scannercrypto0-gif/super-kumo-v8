@@ -41,7 +41,7 @@ def check_clock(grant, now_ms, *, require_fresh):
     return value
 
 
-def authorize(path, pin, *, now_ms, previous=None, preflight=True):
+def authorize(path, pin, *, now_ms, previous=None, preflight=True, require_fresh=False):
     """Return one immutable, renewable owner grant and its exact close policy.
 
     References identify the decisions retained by the project owner. Possessing
@@ -92,7 +92,7 @@ def authorize(path, pin, *, now_ms, previous=None, preflight=True):
         _need({k: v for k, v in policy.items() if k != "valid_until_ms"}
               == {k: v for k, v in old_policy.items() if k != "valid_until_ms"},
               "CONTINUOUS_RENEWAL_POLICY_DRIFT")
-    clock = check_clock(grant, now_ms, require_fresh=preflight)
+    clock = check_clock(grant, now_ms, require_fresh=preflight or require_fresh)
     root = _safe_generated_path(grant["continuity_root"], generated=False)
     protected = (source, Path(policy["staging_root"]), Path(policy["job"]["output_root"]),
                  Path(policy["job"]["research_database"]).parent,
@@ -153,13 +153,10 @@ def monitor_close_witnesses(grant, grant_pin, close_ms):
 def authorized_close_tick(grant_path, grant_pin, *, now_ms, previous=None, preflight=True):
     from tools.realtime_market_feed.close_pilot import run_close_tick
 
-    grant = authorize(grant_path, grant_pin, now_ms=now_ms, previous=previous, preflight=preflight)
-    policy = read(grant["close_policy"], grant["close_policy_sha256"])
-    check_clock(grant, now_ms, require_fresh=True)
-    close = now_ms // STEP_MS * STEP_MS
-    if close >= policy["analysis"]["start_ms"] + 15 * STEP_MS:
-        monitor_close_witnesses(grant, grant_pin, close)
-    return run_close_tick(grant["close_policy"], grant["close_policy_sha256"])
+    grant = authorize(grant_path, grant_pin, now_ms=now_ms, previous=previous,
+                      preflight=preflight, require_fresh=True)
+    return run_close_tick(grant["close_policy"], grant["close_policy_sha256"],
+                          owner_grant=(grant_path, grant_pin, previous))
 
 
 def main():
