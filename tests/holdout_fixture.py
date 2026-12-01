@@ -1,12 +1,12 @@
 """Provision disposable Ed25519 authorization for generated tests."""
 import base64
-from hashlib import file_digest
 import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
 
+from tools.atlas_holdout import file_sha256
 from tools.pit_oos_readiness.proof import openssl_path
 
 
@@ -38,6 +38,5 @@ def provision_generated_owner_cutoff(root, folder):
             copied.chmod(0o700)
             path = copied
         env[f"ATLAS_HOLDOUT_{name}_EXE"] = str(path)
-        with path.open("rb") as stream:
-            env[f"ATLAS_HOLDOUT_{name}_SHA256"] = file_digest(stream, "sha256").hexdigest()
+        env[f"ATLAS_HOLDOUT_{name}_SHA256"] = file_sha256(path)
     return env

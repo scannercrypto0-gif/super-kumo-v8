@@ -2,7 +2,7 @@
 
 import base64
 from functools import lru_cache
-from hashlib import file_digest
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -40,10 +40,17 @@ def _read_external(value, root, limit):
     return raw
 
 
+def file_sha256(path):
+    digest = sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 def _pinned_executable(name, root):
     path = _protected_path(os.environ[f"ATLAS_HOLDOUT_{name}_EXE"], root, single_link=False)
-    with path.open("rb") as stream:
-        digest = file_digest(stream, "sha256").hexdigest()
+    digest = file_sha256(path)
     if digest != os.environ[f"ATLAS_HOLDOUT_{name}_SHA256"]:
         raise ValueError("HOLDOUT_TOOL_PIN")
     return str(path), digest
