@@ -240,3 +240,12 @@ def test_canonical_single_day_export_matches_native_query_and_refuses_unsafe_inp
     with pytest.raises(ValueError, match="017_CANONICAL_SIDECAR"):
         export(wh, alternate, **params)
     assert not alternate.exists()
+
+def test_direct_detached_snapshot_export_rejects_alternate_holdout(tmp_path):
+    from tools.atlas_017_owner_one_shot import detached_export
+
+    args = options(tmp_path, "0" * 64)
+    args.holdout_start_ms = 1795392000001
+    with pytest.raises(ValueError, match="017_HOLDOUT_OR_NON_HOLDOUT_BOUND_REQUIRED"):
+        detached_export(args, args.output)
+    assert not args.output.exists()

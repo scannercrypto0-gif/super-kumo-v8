@@ -184,3 +184,29 @@ def test_cross_ledger_identical_history_deduplicates(tmp_path):
     first = catalog_generated_context(memories, tmp_path / "catalog.json", attempt_ledgers=[a, b])
     assert len(first["attempts"]) == len(first["attempt_checkpoints"]) == 1
     assert catalog_generated_context(memories, tmp_path / "catalog.json", attempt_ledgers=[b, a]) == first
+
+
+def test_legacy_research_and_discoverer_reject_detached_holdout_export(tmp_path):
+    from tools.atlas_017_discoverer_review import review
+
+    start = 1795392000000
+    key = KEY.replace("2024-01-01", "2026-11-23")
+    wh = warehouse(tmp_path / "warehouse")
+    raw, checksum = fixture(start=start, key=key, count=480, unit=1000)
+    with wh.writer():
+        wh.import_archive(raw, checksum, key, observed_ms=start + DAY)
+    source = tmp_path / "inputs"
+    source.mkdir()
+    export = source / "export.json"
+    native = wh.query("15m", start, start + 480 * 60000,
+                      cutoff_ms=start + DAY, include_registry=True)
+    export.write_text(json.dumps(native), encoding="utf-8")
+    pin = sha256(export.read_bytes()).hexdigest()
+    output = tmp_path / "output"
+    with pytest.raises(ValueError, match="017_DETACHED_EXPORT_HOLDOUT_SCOPE"):
+        run(export, pin, None, None, output, rights_reference="generated", valid_until_ms=4102444800000)
+    receipt = source / "receipt.json"
+    receipt.write_bytes(b"{}")
+    with pytest.raises(ValueError, match="017_DETACHED_EXPORT_HOLDOUT_SCOPE"):
+        review(export, pin, receipt, sha256(receipt.read_bytes()).hexdigest(), output)
+    assert not output.exists()

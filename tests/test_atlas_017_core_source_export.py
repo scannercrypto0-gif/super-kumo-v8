@@ -100,3 +100,10 @@ def test_core_rejects_an_advanced_generation_before_reading_any_shard(tmp_path, 
         export_and_prepare(args, fixture_source=True)
     assert not args.escrow_root.exists()
     assert not args.output_root.exists()
+
+def test_core_source_export_rejects_alternate_holdout_before_source_access(tmp_path):
+    args = authorized(tmp_path, with_source=False)
+    args.holdout_start_ms = 1795392000001
+    with pytest.raises(ValueError, match="CORE017_WINDOW_OR_HOLDOUT_AUTHORITY"):
+        export_and_prepare(args, fixture_source=True)
+    assert not args.escrow_root.exists()

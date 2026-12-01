@@ -136,6 +136,9 @@ def detached_export(args, output):
     from aql.warehouse.engine import HistoricalWarehouse
     from aql.warehouse.registry import snapshot
 
+    need(type(args.holdout_start_ms) is int and args.holdout_start_ms == HOLDOUT_START_MS
+         and args.allowed_start_ms < args.allowed_end_ms <= HOLDOUT_START_MS,
+         "017_HOLDOUT_OR_NON_HOLDOUT_BOUND_REQUIRED")
     root = safe(args.detached_root)
     live = Path("E:/ATLAS/DataWarehouse").absolute()
     need(root.is_dir() and not root.is_relative_to(live) and not live.is_relative_to(root),

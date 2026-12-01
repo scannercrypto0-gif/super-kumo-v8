@@ -529,6 +529,13 @@ print(json.dumps(authorized_close_tick(sys.argv[1],sys.argv[2], now_ms=now, pref
         assert run.returncode == 0, run.stdout + run.stderr
         return json.loads(run.stdout.splitlines()[-1])
 
+    wrong_pin = sealed(policy, {**settings, "job": {**settings["job"], "holdout_start_ms": 1795392000001}})
+    refused = subprocess.run([sys.executable, "-B", "-c", drive, str(policy),
+                              wrong_pin, str(end + 3000)], cwd=ROOT,
+                             text=True, capture_output=True, timeout=90)
+    assert refused.returncode != 0 and "CLOSE_PILOT_CONTEXT_SCOPE" in refused.stderr
+    assert not outputs.exists()
+    assert sealed(policy, settings) == policy_pin
     first = tick()
     assert first == tick()
     assert first["status"] == "FORWARD_CLOSE_RESEARCH_COMPLETED"

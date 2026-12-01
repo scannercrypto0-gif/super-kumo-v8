@@ -71,6 +71,15 @@ def _check_reconciliation(detached_inputs, changed, result, *, start=START):
         pin = _write(grant, {**authority, **(overrides or {})})
         return reconcile_forward_daily(dispatch, dispatch_pin, grant, pin, archive, checksum, output_root=output)
 
+    with pytest.raises(ValueError, match="FORWARD_DAILY_PARTITION_SCOPE"):
+        run({"holdout_start_ms": HOLDOUT + 1})
+    assert not list(output.iterdir())
+    float_pin = _write(dispatch, {**body, "holdout_start_ms": float(HOLDOUT)})
+    float_authority = _write(grant, {**authority, "dispatch_sha256": float_pin})
+    with pytest.raises(ValueError, match="FORWARD_DAILY_PARTITION_SCOPE"):
+        reconcile_forward_daily(dispatch, float_pin, grant, float_authority,
+                                archive, checksum, output_root=output)
+    assert _write(dispatch, body) == dispatch_pin
     if start != START:
         with pytest.raises(ValueError, match="FORWARD_DAILY_PERIOD_SCOPE"):
             run()
@@ -453,6 +462,11 @@ def test_retained_next_day_policy_preserves_scope_and_requires_pin(tmp_path):
     output = dirs["next"] / "candidate.json"
     now = START + 2 * DAY
     kwargs = dict(now_ms=now, expires_ms=now+60000)
+    wrong_pin = _write(previous, {**policy, "holdout_start_ms": HOLDOUT + 1})
+    with pytest.raises(ValueError, match="CONTINUOUS_DAILY_HOLDOUT_SCOPE"):
+        generate_next_policy(previous, wrong_pin, archive, output, **kwargs)
+    assert not output.exists()
+    assert _write(previous, policy) == previous_pin
     with pytest.raises(ValueError, match="CONTINUOUS_DAILY_NEXT_DAY_CLOCK"):
         generate_next_policy(previous, previous_pin, archive, output, **{**kwargs, "now_ms": now-1})
     sidecar.write_bytes(checksum.replace(sha256(raw).hexdigest().encode(), b"0" * 64))

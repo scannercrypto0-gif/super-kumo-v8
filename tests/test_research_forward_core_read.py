@@ -144,3 +144,13 @@ def test_core_factory_request_uses_pinned_native_custody(tmp_path):
     path.write_bytes(raw)
     with pytest.raises(ValueError, match="CORE_INPUT_HOLDOUT_SCOPE"):
         read_core_input(path, sha256(raw).hexdigest(), now_ms=now)
+
+    from json import loads
+
+    parent = loads(custody.read_bytes())
+    raw_parent = _canonical({**parent, "holdout_start_ms": float(args.holdout_start_ms)})
+    custody.write_bytes(raw_parent)
+    raw = _canonical({**request, "parent_sha256": sha256(raw_parent).hexdigest()})
+    path.write_bytes(raw)
+    with pytest.raises(ValueError, match="CORE_INPUT_WAREHOUSE_CUSTODY"):
+        read_core_input(path, sha256(raw).hexdigest(), now_ms=now)
