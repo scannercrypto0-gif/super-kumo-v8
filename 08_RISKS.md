@@ -7,7 +7,7 @@ R05 Supabase growth/outage: measure costs, local spool, recovery (HIGH).
 R06 event licensing/coverage: source provenance, rights checks (HIGH).
 R07 optimistic paper fills: conservative explicit model, ambiguity (CRITICAL).
 R08 correlated observations: grouping and effective sample size (HIGH).
-R09 exposed token in legacy code: rotate, environment secrets (CRITICAL).
+R09 legacy credential exposure (CRITICAL/UNRESOLVED). **OPEN — UNREMEDIATED — OWNER ACCEPTANCE RECORDED.** The owner believes it belongs to an old version and presently accepts ignoring it. The credential identity remains uncertain. Issuer-side revocation, rotation and technical remediation are unverified. See the [decision log](03_DECISIONS.md).
 R10 PC power/network failure: durable queue and idempotency (HIGH).
 
 ## Provisional paper-decision risk follow-up
