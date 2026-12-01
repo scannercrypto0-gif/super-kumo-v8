@@ -162,10 +162,18 @@ def report(manifest, expected, root):
                 orders=0, trading_authority="NONE")
 
 
-def tick(manifest, expected, root, *, execute_detached=False, _admit=None):
+def tick(manifest, expected, root, *, execute_detached=False,
+         core_plan=None, core_plan_sha256=None):
+    """Inspect a manifest or execute via a pinned Core plan."""
+    if execute_detached:
+        research.need(core_plan is not None and core_plan_sha256 is not None,
+                      "018_CORE_PLAN_REQUIRED")
+        return tick_from_core(manifest, expected, root, core_plan, core_plan_sha256)
     jobs = load_jobs(manifest, expected)
-    if not execute_detached:
-        return dict(status="INSPECT_ONLY", configured=len(jobs), orders=0)
+    return dict(status="INSPECT_ONLY", configured=len(jobs), orders=0)
+
+
+def _execute_admitted(manifest, expected, root, jobs, admit):
     root = research.safe(os.path.abspath(root), required=False)
     for path in [Path(manifest), *(Path(job["export"]) for job in jobs)]:
         source = Path(os.path.abspath(path)).parent
@@ -188,8 +196,7 @@ def tick(manifest, expected, root, *, execute_detached=False, _admit=None):
             completed = root / (job_id + ".json")
             if verified_result(root, job, job_id) is not None:
                 continue
-            if _admit is not None:
-                _admit(job, job_id)
+            admit(job, job_id)
             # 017 owns source admission and native result replay. A crash before
             # this wrapper's receipt leaves the exact same 017 output root.
             result = research.execute(argparse.Namespace(**job, detached_root=None,
@@ -236,7 +243,7 @@ def tick_from_core(manifest, expected, root, core_plan, core_plan_sha256):
                       and result["end_ms"] == job["allowed_end_ms"],
                       "018_CORE_CUSTODY_JOB_MISMATCH")
 
-    return tick(manifest, expected, root, execute_detached=True, _admit=admit)
+    return _execute_admitted(manifest, expected, root, jobs, admit)
 
 
 def main():
@@ -254,6 +261,8 @@ def main():
     if (args.core_plan is None) != (args.core_plan_sha256 is None) or (
             args.core_plan is not None and not args.execute_detached):
         parser.error("--core-plan and --core-plan-sha256 require --execute-detached")
+    if args.execute_detached and args.core_plan is None:
+        parser.error("--execute-detached requires --core-plan and --core-plan-sha256")
     if args.prepare_intake:
         if args.manifest_sha256 is not None or args.output is not None:
             parser.error("--prepare-intake writes only the specified --manifest")

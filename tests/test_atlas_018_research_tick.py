@@ -41,14 +41,69 @@ def freeze(tmp_path, jobs):
     return manifest, sha256(raw).hexdigest(), tmp_path / "output"
 
 
+def execute(manifest, pin, output):
+    """Build pinned Core requests for this detached Warehouse fixture."""
+    from tools.realtime_market_feed.close_dispatch import query_export
+
+    def seal(path, value):
+        raw = runner.encode(value)
+        path.write_bytes(raw)
+        return sha256(raw).hexdigest()
+
+    requests = {}
+    for job in runner.load_jobs(manifest, pin):
+        identity = sha256(runner.encode(job)).hexdigest()
+        query = query_export(job["export"], expected_sha256=job["export_sha256"])
+        parent = manifest.parent / f"{identity}-custody.json"
+        parent_pin = seal(parent, {
+            "schema": "aql.core.017.locked-source-export.v1",
+            "source_class": "RETROSPECTIVE_NON_PIT", "trading_authority": "NONE",
+            "export_sha256": job["export_sha256"], "query_sha256": query["query_sha256"],
+            "registry_sha256": job["registry_sha256"], "start_ms": job["allowed_start_ms"],
+            "end_exclusive_ms": job["allowed_end_ms"], "holdout_start_ms": job["holdout_start_ms"],
+        })
+        request = manifest.parent / f"{identity}-request.json"
+        now = time.time_ns() // 1_000_000
+        request_pin = seal(request, {
+            "schema": "aql.core.detached-read-request.v1", "consumer": "FACTORY",
+            "lane": "WAREHOUSE", "source": job["export"], "source_sha256": job["export_sha256"],
+            "parent": str(parent), "parent_sha256": parent_pin, "start_ms": job["allowed_start_ms"],
+            "end_ms": job["allowed_end_ms"], "as_of_ms": now, "valid_until_ms": now + 60000,
+            "max_age_ms": now, "holdout_start_ms": job["holdout_start_ms"],
+            "forward_partition": None, "trading_authority": "NONE",
+        })
+        requests[identity] = {"path": str(request), "sha256": request_pin}
+    core_plan = manifest.parent / "core-plan.json"
+    core_pin = seal(core_plan, {"schema": "atlas.018.core-requests.v1",
+                                "manifest_sha256": pin, "requests": requests})
+    return runner.tick(manifest, pin, output, execute_detached=True,
+                       core_plan=core_plan, core_plan_sha256=core_pin)
+
+
+def test_detached_execution_requires_core_plan(tmp_path, monkeypatch, capsys):
+    manifest, pin, output = freeze(tmp_path, plan(tmp_path)[:1])
+    monkeypatch.setattr(runner.research, "execute", lambda _: pytest.fail("Factory ran without Core"))
+    with pytest.raises(ValueError, match="018_CORE_PLAN_REQUIRED"):
+        runner.tick(manifest, pin, output, execute_detached=True)
+    import sys
+    monkeypatch.setattr(sys, "argv", ["tick", "--manifest", str(manifest),
+                                    "--manifest-sha256", pin, "--output", str(output),
+                                    "--execute-detached"])
+    with pytest.raises(SystemExit) as refused:
+        runner.main()
+    assert refused.value.code == 2
+    assert "--execute-detached requires --core-plan and --core-plan-sha256" in capsys.readouterr().err
+    assert not output.exists()
+
+
 def test_native_ticks_distinct_jobs_wait_and_restart(tmp_path, monkeypatch):
     jobs = plan(tmp_path)
     args = freeze(tmp_path, jobs)
     assert runner.tick(*args)["status"] == "INSPECT_ONLY"
     assert runner.report(*args)["completed"] == 0
     assert not args[-1].exists()
-    first = runner.tick(*args, execute_detached=True)
-    second = runner.tick(*args, execute_detached=True)
+    first = execute(*args)
+    second = execute(*args)
     assert first["experiment_id"] != second["experiment_id"]
     assert runner.report(*args)["completed"] == 2
     for result in (first, second):
@@ -56,7 +111,7 @@ def test_native_ticks_distinct_jobs_wait_and_restart(tmp_path, monkeypatch):
         assert result["orders"] == 0
         assert result["trading_authority"] == "NONE"
     monkeypatch.setattr(runner.research, "execute", lambda _: pytest.fail("duplicate native execution"))
-    assert runner.tick(*args, execute_detached=True)["status"] == "WAIT_NO_NEW_ELIGIBLE_JOB"
+    assert execute(*args)["status"] == "WAIT_NO_NEW_ELIGIBLE_JOB"
 
 
 def test_recovery_after_native_commit_reuses_exact_result(tmp_path, monkeypatch):
@@ -71,34 +126,34 @@ def test_recovery_after_native_commit_reuses_exact_result(tmp_path, monkeypatch)
     with monkeypatch.context() as patch:
         patch.setattr(runner.research, "write_immutable", interrupted)
         with pytest.raises(OSError, match="simulated loss"):
-            runner.tick(*args, execute_detached=True)
+            execute(*args)
     native = next(args[-1].glob("*/sanitized-research-status.json"))
-    fixed = runner.tick(*args, execute_detached=True)
+    fixed = execute(*args)
     assert fixed["experiment_id"] == json.loads(native.read_bytes())["experiment_id"]
-    assert runner.tick(*args, execute_detached=True)["status"] == "WAIT_NO_NEW_ELIGIBLE_JOB"
+    assert execute(*args)["status"] == "WAIT_NO_NEW_ELIGIBLE_JOB"
 
 
 def test_pin_overlap_expiry_and_lock_refused(tmp_path):
     jobs = plan(tmp_path)
     args = freeze(tmp_path, jobs)
     with pytest.raises(ValueError, match="018_MANIFEST_PIN"):
-        runner.tick(args[0], "0" * 64, args[2], execute_detached=True)
+        execute(args[0], "0" * 64, args[2])
     with pytest.raises(ValueError, match="018_INPUT_OUTPUT_OVERLAP"):
-        runner.tick(args[0], args[1], tmp_path / "source" / "unsafe", execute_detached=True)
+        execute(args[0], args[1], tmp_path / "source" / "unsafe")
     args[2].mkdir()
     with runner.exclusive(args[2]):
         with pytest.raises(OSError):
-            runner.tick(*args, execute_detached=True)
+            execute(*args)
     jobs[0]["valid_until_ms"] = 1
     args = freeze(tmp_path, jobs)
     with pytest.raises(ValueError, match="017_MISSING_RIGHTS_OR_EXTERNAL_CUSTODY_EVIDENCE"):
-        runner.tick(*args, execute_detached=True)
+        execute(*args)
     assert not list(args[2].glob("*/private-research-evidence.json"))
 
 
 def test_tampered_result_is_refused_by_readback_and_tick(tmp_path):
     args = freeze(tmp_path, plan(tmp_path)[:1])
-    result = runner.tick(*args, execute_detached=True)
+    result = execute(*args)
     record = args[-1] / (result["job_id"] + ".json")
     modified = json.loads(record.read_bytes())
     modified["orders"] = 1
@@ -106,7 +161,7 @@ def test_tampered_result_is_refused_by_readback_and_tick(tmp_path):
     with pytest.raises(ValueError, match="018_RESULT_REPLAY_DRIFT"):
         runner.report(*args)
     with pytest.raises(ValueError, match="018_RESULT_REPLAY_DRIFT"):
-        runner.tick(*args, execute_detached=True)
+        execute(*args)
 
 
 def test_mcp_stdio_lists_and_reads_only_verified_research(tmp_path):
@@ -116,7 +171,7 @@ def test_mcp_stdio_lists_and_reads_only_verified_research(tmp_path):
 
     jobs = plan(tmp_path)
     args = freeze(tmp_path, jobs)
-    ready = runner.tick(*args, execute_detached=True)
+    ready = execute(*args)
     request = [
         ("initialize", {"protocolVersion": "2025-11-25"}),
         ("resources/list", {}),
@@ -162,14 +217,15 @@ def interrupted(path, raw):
         os._exit(37)
     original(path, raw)
 r.research.write_immutable = interrupted
-r.tick(manifest, pin, root, execute_detached=True)
+from tests.test_atlas_018_research_tick import execute
+execute(manifest, pin, root)
 """
     result = subprocess.run([sys.executable, "-B", "-c", child, *map(str, args)], timeout=30)
     assert result.returncode == 37
     native = next(args[-1].glob("*/sanitized-research-status.json"))
     before = json.loads(native.read_bytes())
     assert runner.report(*args)["completed"] == 0
-    resumed = runner.tick(*args, execute_detached=True)
+    resumed = execute(*args)
     assert resumed["experiment_id"] == before["experiment_id"]
     assert runner.report(*args)["completed"] == 1
 
@@ -201,9 +257,9 @@ def test_manifest_preparation_from_pinned_intakes_never_runs_research(tmp_path):
 def test_repeated_tick_refuses_manifest_rebinding(tmp_path, monkeypatch):
     jobs = plan(tmp_path)
     first = freeze(tmp_path, jobs[:1])
-    initial = runner.tick(*first, execute_detached=True)
+    initial = execute(*first)
     assert initial["orders"] == 0
     second = freeze(tmp_path, jobs[1:])
     monkeypatch.setattr(runner.research, "execute", lambda _: pytest.fail("new manifest reached Factory"))
     with pytest.raises(ValueError, match="018_OUTPUT_MANIFEST_DRIFT"):
-        runner.tick(*second, execute_detached=True)
+        execute(*second)
