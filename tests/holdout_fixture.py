@@ -2,6 +2,7 @@
 import base64
 from hashlib import file_digest
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -30,6 +31,12 @@ def provision_generated_owner_cutoff(root, folder):
         private.unlink(missing_ok=True)
     env = {"ATLAS_HOLDOUT_OWNER_PUBLIC_KEY": str(public), "ATLAS_HOLDOUT_OWNER_RECORD": str(record)}
     for name, path in (("GIT", git), ("OPENSSL", openssl)):
+        if os.name == "posix" and path.stat().st_uid not in {0, os.geteuid()}:
+            # The cloud sandbox may remap packaged tool ownership to nobody.
+            copied = folder / name.lower()
+            shutil.copyfile(path, copied)
+            copied.chmod(0o700)
+            path = copied
         env[f"ATLAS_HOLDOUT_{name}_EXE"] = str(path)
         with path.open("rb") as stream:
             env[f"ATLAS_HOLDOUT_{name}_SHA256"] = file_digest(stream, "sha256").hexdigest()

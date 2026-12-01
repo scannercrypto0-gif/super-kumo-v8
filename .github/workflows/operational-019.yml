@@ -19,6 +19,7 @@ permissions:
   contents: read
 env:
   PYTHONDONTWRITEBYTECODE: "1"
+  PYTHONPATH: src
 
 jobs:
   native-isolation:
