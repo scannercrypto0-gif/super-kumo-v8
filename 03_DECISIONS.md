@@ -1141,7 +1141,7 @@ owner-host execution, task/WS changes, PIT/trading eligibility or G0 promotion.
 
 ## 1 December 2026 — Owner decisions and evidence outstanding
 
-At 16:26, Aziz said: «بالتهيالي ده تبع نسخه قديمه من السيستم مش محتاجينها، ممكن تتجاهلها، مش شايفها مشكله كبيرة». R09 disposition is **OWNER-ACCEPTED, NOT REMEDIATED** and remains **OPEN — UNREMEDIATED — CRITICAL/UNRESOLVED**. Aziz believes the credential belongs to an old version, considers the issue minor, and suggested ignoring it. The label records his position on that proposed action only. Security-risk acceptance and credential safety are unconfirmed. Credential identity remains unverified, and issuer-side revocation, rotation, and technical remediation have no verified evidence. Any revocation, rotation, or technical closure requires Aziz's explicit approval and verifiable evidence.
+At 16:26, Aziz said: «بالتهيالي ده تبع نسخه قديمه من السيستم مش محتاجينها، ممكن تتجاهلها، مش شايفها مشكله كبيرة». R09 disposition is **OWNER-REPORTED LEGACY DISPOSITION - OWNER-ACCEPTED, NOT REMEDIATED** and remains **OPEN — UNREMEDIATED — CRITICAL/UNRESOLVED**. Aziz believes the credential belongs to an old version, considers the issue minor, and suggested ignoring it. The label records his position on that proposed action only. Security-risk acceptance and credential safety are unconfirmed. Credential identity remains unverified, and issuer-side revocation, rotation, and technical remediation have no verified evidence. Any revocation, rotation, or technical closure requires Aziz's explicit approval and verifiable evidence.
 
 | Decision | Evidence and missing requirement | Options and engineering consequence |
 | --- | --- | --- |
