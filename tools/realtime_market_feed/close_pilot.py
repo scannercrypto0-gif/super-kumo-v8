@@ -22,7 +22,7 @@ def _write_json(path, value):
     return sha256(raw).hexdigest()
 
 
-def run_close_tick(policy_path, expected_policy_sha256, *, fixed_close=False):
+def run_close_tick(policy_path, expected_policy_sha256, *, fixed_close=False, owner_grant=None):
     policy = _pinned(policy_path, expected_policy_sha256)
     fields = {
         "schema", "source_database", "staging_root", "analysis", "job",
@@ -60,6 +60,8 @@ def run_close_tick(policy_path, expected_policy_sha256, *, fixed_close=False):
                  "CLOSE_PILOT_PARTITION_SCOPE")
         fr._validated_config(a["config"], a["expected_config_sha256"], a["symbol"], begin,
                              count, fr._sha_bytes(Path(fr.__file__).read_bytes()))
+    rolling = partition is not None and not fixed_close
+    fr._need(rolling == (owner_grant is not None), "CLOSE_PILOT_ROLLING_GRANT_REQUIRED")
     close = begin + count * fr.STEP_MS
     first_clock = monotonic_ns()
     cutoff = time_ns() // 1_000_000
@@ -68,7 +70,15 @@ def run_close_tick(policy_path, expected_policy_sha256, *, fixed_close=False):
              and uncertainty <= 2000, "CLOSE_PILOT_CLOCK_OR_EXPIRY")
     if fixed_close:
         fr._need(cutoff < close + fr.STEP_MS, "FIRST_CLOSE_TARGET_MISSED")
-    if partition is not None and not fixed_close:
+    if rolling:
+        from tools.realtime_market_feed.continuous_authority import authorize, monitor_close_witnesses
+
+        grant_path, grant_pin, previous = owner_grant
+        authority = authorize(grant_path, grant_pin, now_ms=cutoff, previous=previous,
+                              require_fresh=True, preflight=False)
+        fr._need(authority["close_policy"] == str(policy_path)
+                 and authority["close_policy_sha256"] == expected_policy_sha256,
+                 "CONTINUOUS_OWNER_POLICY_PIN")
         latest = cutoff // fr.STEP_MS * fr.STEP_MS
         if latest >= close:
             close = latest
@@ -78,6 +88,8 @@ def run_close_tick(policy_path, expected_policy_sha256, *, fixed_close=False):
             a["expected_config_sha256"] = fr._sha(a["config"])
     if cutoff < close:
         return {"status": "WAIT_CLOSE_NOT_FINAL", "close_exclusive_ms": close, "orders": 0}
+    if rolling:
+        monitor_close_witnesses(authority, grant_pin, close)
     stage = _safe_generated_path(policy["staging_root"], generated=False)
     source = _safe_generated_path(policy["source_database"], generated=False)
     output = _safe_generated_path(job["output_root"], generated=False)
@@ -172,7 +184,7 @@ def run_continuous(policy_path, expected_policy_sha256, *, owner_grant):
     fr._need(type(policy) is dict and "forward_partition" in policy
              and type(policy.get("valid_until_ms")) is int, "CLOSE_CONTINUOUS_POLICY")
     last_tick = None
-    from tools.realtime_market_feed.continuous_authority import authorize, monitor_close_witnesses
+    from tools.realtime_market_feed.continuous_authority import authorize
     grant_path, grant_pin, previous = owner_grant
     authority = authorize(grant_path, grant_pin, now_ms=time_ns() // 1_000_000, previous=previous)
     fr._need(authority["close_policy"] == str(policy_path)
@@ -199,14 +211,13 @@ def run_continuous(policy_path, expected_policy_sha256, *, owner_grant):
             continue
         last_tick = close
         try:
-            if close >= policy["analysis"]["start_ms"] + 15 * fr.STEP_MS:
-                monitor_close_witnesses(authority, grant_pin, close)
-            result = run_close_tick(policy_path, expected_policy_sha256)
+            result = run_close_tick(policy_path, expected_policy_sha256, owner_grant=owner_grant)
         except ValueError as exc:
             if str(exc) not in {"CLOSE_SNAPSHOT_WAIT_MISSING_OR_LATE_MINUTE",
                                 "CLOSE_SNAPSHOT_OPEN_GAP", "CLOSE_PILOT_STALE_CLOSE",
                                 "CONTINUOUS_FINAL_BAR_WITNESS_MISSING",
-                                "CONTINUOUS_FINAL_BAR_ROWS_INCOMPLETE"}:
+                                "CONTINUOUS_FINAL_BAR_ROWS_INCOMPLETE",
+                                "CONTINUOUS_CLOCK_MEASUREMENT_STALE"}:
                 raise
             result = {"status": "WAIT_CLOSE_INELIGIBLE", "reason": str(exc),
                       "close_exclusive_ms": close, "orders": 0}

@@ -476,14 +476,14 @@ def run_generated_close(tmp_path, monkeypatch, *, rolling=True, continuous=False
         for name in ("context_file", "context_sha256", "context_registry_sha256", "context_end_ms"):
             settings["job"][name] = None
         settings["job"]["holdout_start_ms"] = start
-    if continuous:
+    if rolling:
         settings["valid_until_ms"] = end + 4 * 900000
     policy_pin = sealed(policy, settings)
     controls = tmp_path / "owner-controls"
     controls.mkdir()
     grant = controls / "continuous-owner-grant.json"
     stop = controls / "owner-stop"
-    if continuous:
+    if rolling:
         evidence_root = tmp_path / "continuity-evidence"
         evidence_root.mkdir()
         measurement = controls / "clock-measurement.json"
@@ -521,7 +521,11 @@ print(json.dumps(close_pilot.run_close_tick(sys.argv[1],sys.argv[2]),sort_keys=T
     def tick(at=end+3000):
         entry = drive
         config_path, config_pin = policy, policy_pin
-        if continuous:
+        if rolling:
+            active_pin = grant_pin
+            if not continuous and at > end + 3000:
+                fresh = measure(measurement, at - 1000, 2500)
+                active_pin = sealed(grant, {**body, "clock_measurement_sha256": fresh})
             entry = """
 import json,sys
 from tools.realtime_market_feed import close_pilot
@@ -532,12 +536,22 @@ close_pilot.time_ns=lambda: now*1000000
 time.time_ns=lambda: now*1000000
 print(json.dumps(authorized_close_tick(sys.argv[1],sys.argv[2], now_ms=now, preflight=sys.argv[4]=="1"),sort_keys=True))
 """
-            config_path, config_pin = grant, grant_pin
+            config_path, config_pin = grant, active_pin
         run = subprocess.run([sys.executable, "-B", "-c", entry, str(config_path), config_pin, str(at), str(int(at <= end+3000))],
                              cwd=ROOT, text=True, capture_output=True, timeout=90)
         assert run.returncode == 0, run.stdout + run.stderr
         return json.loads(run.stdout.splitlines()[-1])
 
+    if rolling:
+        refused = subprocess.run([sys.executable, "-B", "-c", drive, str(policy),
+                                  policy_pin, str(end + 3000)], cwd=ROOT,
+                                 text=True, capture_output=True, timeout=90)
+        assert refused.returncode != 0 and "CLOSE_PILOT_ROLLING_GRANT_REQUIRED" in refused.stderr
+        cli = subprocess.run(
+            [sys.executable, "-B", "-m", "tools.realtime_market_feed.close_pilot",
+             str(policy), policy_pin], cwd=ROOT, text=True, capture_output=True, timeout=90)
+        assert cli.returncode == 2 and "CLOSE_PILOT_ROLLING_GRANT_REQUIRED" in cli.stderr
+        assert not outputs.exists()
     first = tick()
     assert first == tick()
     assert first["status"] == "FORWARD_CLOSE_RESEARCH_COMPLETED"
@@ -562,12 +576,36 @@ print(json.dumps(authorized_close_tick(sys.argv[1],sys.argv[2], now_ms=now, pref
                                   str(end+900000+3000)], cwd=ROOT, text=True,
                                  capture_output=True, timeout=90)
         assert failure.returncode != 0 and "FIRST_CLOSE_TARGET_MISSED" in failure.stderr
-        second = tick(end+900000+3000)
-        assert second == tick(end+900000+3000)
-        assert second["secretary_sha256"] != first["secretary_sha256"]
-        assert second["orders"] == 0
-        result = json.loads(Path(second["dispatch_file"]).read_text())
-        assert result["slot"]["close_exclusive_ms"] == end + 900000
+        if continuous:
+            stale = subprocess.run(
+                [sys.executable, "-B", "-c", """
+import sys
+from tools.realtime_market_feed import close_pilot
+from tools.realtime_market_feed.continuous_authority import authorized_close_tick
+def unexpected(*args, **kwargs):
+    raise AssertionError("stale clock reached close execution")
+close_pilot.run_close_tick = unexpected
+authorized_close_tick(sys.argv[1], sys.argv[2], now_ms=int(sys.argv[3]), preflight=False)
+""", str(grant), grant_pin, str(end + 900000 + 3000)],
+                cwd=ROOT, text=True, capture_output=True, timeout=90)
+            assert stale.returncode != 0
+            assert "CONTINUOUS_CLOCK_MEASUREMENT_STALE" in stale.stderr
+            direct = drive.replace("sys.argv[2])",
+                                   "sys.argv[2], owner_grant=(sys.argv[4],sys.argv[5],None))")
+            refused = subprocess.run(
+                [sys.executable, "-B", "-c", direct, str(policy), policy_pin,
+                 str(end + 900000 + 3000), str(grant), grant_pin],
+                cwd=ROOT, text=True, capture_output=True, timeout=90)
+            assert refused.returncode != 0 and "CONTINUOUS_CLOCK_MEASUREMENT_STALE" in refused.stderr
+            assert len(list(outputs.glob("*/dispatch.json"))) == 1
+            result = json.loads(Path(first["dispatch_file"]).read_text())
+        else:
+            second = tick(end+900000+3000)
+            assert second == tick(end+900000+3000)
+            assert second["secretary_sha256"] != first["secretary_sha256"]
+            assert second["orders"] == 0
+            result = json.loads(Path(second["dispatch_file"]).read_text())
+            assert result["slot"]["close_exclusive_ms"] == end + 900000
         assert result["holdout_start_ms"] == start
         assert result["context_basis"] == "15_COMMIT_WITNESSED_FORWARD_WAREHOUSE_BARS"
         assert result["warehouse_context_query_sha256"] is None
@@ -789,3 +827,50 @@ def test_continuity_requires_latest_run_and_consecutive_bars(tmp_path, monkeypat
         ]
     else:
         assert not list(evidence.iterdir())
+
+
+def test_continuous_loop_checks_clock_again_before_each_close(monkeypatch):
+    from tools.realtime_market_feed import close_pilot, continuous_authority
+
+    step = 900000
+    close = 16 * step
+    attempts = []
+    policy = {"forward_partition": {}, "valid_until_ms": close + 2 * step,
+              "analysis": {"start_ms": 0}}
+    grant = {"close_policy": "policy", "close_policy_sha256": "pin", "issued_ms": 0}
+    measurement = {"schema": "aql.continuous-clock-measurement.v1",
+                   "method": "W32TM_STRIPCHART", "measured_ms": close, "offset_us": 2}
+    grant.update(clock_measurement="measurement", clock_measurement_sha256="digest")
+    times = iter([close, close + 25000, close + step + 25000, close + 2 * step])
+    monkeypatch.setattr(close_pilot, "time_ns", lambda: next(times) * 1000000)
+    monkeypatch.setattr(close_pilot, "_pinned", lambda *args: policy)
+    monkeypatch.setattr(continuous_authority, "authorize", lambda *args, **kwargs: grant)
+    monkeypatch.setattr(continuous_authority, "read", lambda *args: measurement)
+    def execute(*args, owner_grant):
+        now = times_for_execution.pop(0)
+        continuous_authority.check_clock(grant, now, require_fresh=True)
+        attempts.append(now - 25000)
+
+    times_for_execution = [close + 25000, close + step + 25000]
+    monkeypatch.setattr(close_pilot, "run_close_tick", execute)
+    close_pilot.run_continuous("policy", "pin", owner_grant=("grant", "grant-pin", None))
+    assert attempts == [close]
+
+
+@pytest.mark.parametrize(("age_ms", "reason"), [
+    (-1, "CONTINUOUS_CLOCK_MEASUREMENT_INVALID"), (60000, None),
+    (60001, "CONTINUOUS_CLOCK_MEASUREMENT_STALE"),
+])
+def test_continuous_clock_age_boundary(monkeypatch, age_ms, reason):
+    from tools.realtime_market_feed import continuous_authority
+
+    now = 100000
+    sample = {"schema": "aql.continuous-clock-measurement.v1",
+              "method": "W32TM_STRIPCHART", "measured_ms": now - age_ms, "offset_us": 2}
+    monkeypatch.setattr(continuous_authority, "read", lambda *args: sample)
+    grant = {"issued_ms": 0, "clock_measurement": "clock.json", "clock_measurement_sha256": "pin"}
+    if reason is None:
+        assert continuous_authority.check_clock(grant, now, require_fresh=True) == sample
+    else:
+        with pytest.raises(ValueError, match=reason):
+            continuous_authority.check_clock(grant, now, require_fresh=True)
