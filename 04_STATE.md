@@ -8,11 +8,15 @@ This snapshot supersedes earlier status headings below. The historical entries r
 | Signed cutoff and bound clock receipts | [#365](https://github.com/scannercrypto0-gif/super-kumo-v8/pull/365), [#366](https://github.com/scannercrypto0-gif/super-kumo-v8/pull/366) | Open drafts at this snapshot. Exact-head acceptance and Aziz approval remain separate. |
 | December 1 Collector run | [#367](https://github.com/scannercrypto0-gif/super-kumo-v8/pull/367) | Owner reported 319 bars and clean shutdown. Original receipts remain unverified. The bars include time outside the slot. |
 | Historical 635-second clock observation | October addendum below | Historical measurement. Current clock qualification remains unverified. |
-| R09 legacy credential | [Risk register](08_RISKS.md) and [decision log](03_DECISIONS.md) | OPEN — UNREMEDIATED — OWNER ACCEPTANCE RECORDED. |
+| R09 legacy credential | [Risk register](08_RISKS.md) and [decision log](03_DECISIONS.md) | OPEN — UNREMEDIATED — CRITICAL/UNRESOLVED. Owner’s proposed disposition recorded. |
 | Continuous operation and scientific approval | [Qualification specification](docs/research/strategy-qualification.md) | Continuous Operation BLOCKED. Real PIT/OOS and qualified Paper remain unproven. |
 | Current execution authority | Owner's December 1 handoff and consolidated audit order | Draft remediation only. Historical G0 approval below applies to its recorded scope. Round 10 G0 approval remains open. |
 
-This reconciliation uses the consolidated order and supplied AUDIT responses for Rounds 6 and 9. The three original external reports and the Round 8 source are unavailable. Current exact-baseline CI evidence is unverified here.
+This reconciliation uses the consolidated order and supplied AUDIT responses for Rounds 6 and 9. The three original external reports and the Round 8 source are unavailable. The supplied AUDIT evidence records green CI on the exact baseline above: G1 on Ubuntu and Windows, four realtime offline matrix jobs, and the disposable PostgreSQL sandbox job.
+
+- **Passed:** Those CI jobs succeeded within their configured test scope.
+- **Skipped:** Platform-inapplicable cases can skip within a green job. The optional live Binance REST case is disabled unless explicitly enabled. Exact per-job skip counts are unavailable in the supplied evidence.
+- **Not executed by this evidence:** Live collection, Supabase cloud validation, original slot receipt inspection, and prospective PIT/OOS qualification.
 
 ## Current execution addendum - 2026-10-24 (Draft PR, not merged)
 
