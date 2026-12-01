@@ -504,7 +504,9 @@ def run_generated_close(tmp_path, monkeypatch, *, rolling=True, continuous=False
             "clock_measurement": str(measurement), "clock_measurement_sha256": measurement_pin,
         }
         grant_pin = sealed(grant, body)
-    drive = """
+    from tests.holdout_fixture import CHILD_SETUP
+
+    drive = CHILD_SETUP + """
 import json,sys
 from tools.realtime_market_feed import close_pilot
 close_pilot.time_ns=lambda: int(sys.argv[3])*1000000
@@ -526,7 +528,7 @@ print(json.dumps(close_pilot.run_close_tick(sys.argv[1],sys.argv[2]),sort_keys=T
             if not continuous and at > end + 3000:
                 fresh = measure(measurement, at - 1000, 2500)
                 active_pin = sealed(grant, {**body, "clock_measurement_sha256": fresh})
-            entry = """
+            entry = CHILD_SETUP + """
 import json,sys
 from tools.realtime_market_feed import close_pilot
 import time
@@ -548,7 +550,8 @@ print(json.dumps(authorized_close_tick(sys.argv[1],sys.argv[2], now_ms=now, pref
                                  text=True, capture_output=True, timeout=90)
         assert refused.returncode != 0 and "CLOSE_PILOT_ROLLING_GRANT_REQUIRED" in refused.stderr
         cli = subprocess.run(
-            [sys.executable, "-B", "-m", "tools.realtime_market_feed.close_pilot",
+            [sys.executable, "-B", "-c", CHILD_SETUP +
+             'from tools.realtime_market_feed.close_pilot import main; main()',
              str(policy), policy_pin], cwd=ROOT, text=True, capture_output=True, timeout=90)
         assert cli.returncode == 2 and "CLOSE_PILOT_ROLLING_GRANT_REQUIRED" in cli.stderr
         assert not outputs.exists()

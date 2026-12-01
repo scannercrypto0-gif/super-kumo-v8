@@ -25,6 +25,9 @@ def query_export(path, *, expected_sha256, max_end_ms, include_native_rows=False
     using registry or row data. The caller's limit is required before any I/O.
     """
     need(type(max_end_ms) is int and max_end_ms > 0, "EXPORT_WINDOW_LIMIT_REQUIRED")
+    from tools.atlas_holdout import required_holdout
+
+    need(max_end_ms <= required_holdout(), "EXPORT_WINDOW_LIMIT_SCOPE")
     path = Path(path).absolute()
     for component in (path, *path.parents):
         info = component.lstat()

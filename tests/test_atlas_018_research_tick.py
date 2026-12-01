@@ -191,7 +191,10 @@ def test_mcp_stdio_lists_and_reads_only_verified_research(tmp_path):
     ]
     wire = "".join(json.dumps(dict(jsonrpc="2.0", id=i, method=method, params=params)) + "\n"
                    for i, (method, params) in enumerate(request))
-    result = subprocess.run([sys.executable, "-B", "-m", "tools.atlas_018_mcp_readonly",
+    from tests.holdout_fixture import CHILD_SETUP
+
+    result = subprocess.run([sys.executable, "-B", "-c", CHILD_SETUP +
+                             'from tools.atlas_018_mcp_readonly import main; main()',
                              "--manifest", str(args[0]), "--manifest-sha256", args[1],
                              "--output", str(args[2])], input=wire, text=True, capture_output=True,
                             check=True, timeout=20)
@@ -216,7 +219,9 @@ def test_process_death_after_native_commit_reuses_identity(tmp_path):
     import sys
 
     args = freeze(tmp_path, plan(tmp_path)[:1])
-    child = """
+    from tests.holdout_fixture import CHILD_SETUP
+
+    child = CHILD_SETUP + """
 import os, sys
 from pathlib import Path
 from tools import atlas_018_research_tick as r

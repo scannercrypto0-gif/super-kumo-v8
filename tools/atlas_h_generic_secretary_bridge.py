@@ -33,12 +33,12 @@ def deliver_generic_research_wait(*, secretary_root, packet, factory_package,
                                   source_scope, warehouse_root, warehouse_export)
     _check(source_scope is None and warehouse_root is None, "RESEARCH_LANE_REQUIRED")
     from research_wp_r0.aql_warehouse_research_export_v1 import PREFIX, query_export
-    from tools.atlas_holdout import HOLDOUT_START_MS
+    from tools.atlas_holdout import required_holdout
     query = packet["core_query"]
     if query["dataset_id"].startswith(PREFIX):
         _check(warehouse_export is not None, "RESEARCH_EXPORT_REQUIRED")
         export_path, export_pin = warehouse_export
-        _check(query_export(export_path, expected_sha256=export_pin, max_end_ms=HOLDOUT_START_MS) == query,
+        _check(query_export(export_path, expected_sha256=export_pin, max_end_ms=required_holdout()) == query,
                "RESEARCH_SOURCE_READBACK_DRIFT")
     else:
         _check(warehouse_export is None, "RESEARCH_EXPORT_SCOPE")
@@ -101,7 +101,7 @@ def _classify_research(lane, packet, factory_package, factory_result,
         and time_ns() // 1_000_000 < source_scope["valid_until_ms"],
         "SOURCE_SCOPE_MISMATCH_OR_EXPIRED")
     from research_wp_r0.aql_warehouse_research_export_v1 import PREFIX, query_export
-    from tools.atlas_holdout import HOLDOUT_START_MS
+    from tools.atlas_holdout import required_holdout
     detached = query["dataset_id"].startswith(PREFIX)
     _check((warehouse_export is not None and warehouse_root is None) if detached
            else (warehouse_root is not None and warehouse_export is None),
@@ -118,7 +118,7 @@ def _classify_research(lane, packet, factory_package, factory_result,
     if detached:
         export_path, export_pin = warehouse_export
         _check(export_pin == source_scope["source_bytes_sha256"], "RESEARCH_EXPORT_SCOPE")
-        actual = query_export(export_path, expected_sha256=export_pin, max_end_ms=HOLDOUT_START_MS)
+        actual = query_export(export_path, expected_sha256=export_pin, max_end_ms=required_holdout())
     else:
         actual = query_local(
             warehouse_root, query["dataset_id"], query["version"],

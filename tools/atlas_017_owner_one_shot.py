@@ -17,7 +17,7 @@ import stat
 import sys
 import tempfile
 
-from tools.atlas_holdout import HOLDOUT_START_MS
+from tools.atlas_holdout import required_holdout
 from research_wp_r0.strategy_definition import StrategyDefinition
 from research_wp_r0.aql_warehouse_research_export_v1 import query_export, need
 from research_wp_r0 import aql_factory_h_generic_signal_adapter_v1 as factory
@@ -136,8 +136,8 @@ def detached_export(args, output):
     from aql.warehouse.engine import HistoricalWarehouse
     from aql.warehouse.registry import snapshot
 
-    need(type(args.holdout_start_ms) is int and args.holdout_start_ms == HOLDOUT_START_MS
-         and args.allowed_start_ms < args.allowed_end_ms <= HOLDOUT_START_MS,
+    need(type(args.holdout_start_ms) is int and args.holdout_start_ms == required_holdout()
+         and args.allowed_start_ms < args.allowed_end_ms <= required_holdout(),
          "017_HOLDOUT_OR_NON_HOLDOUT_BOUND_REQUIRED")
     root = safe(args.detached_root)
     live = Path("E:/ATLAS/DataWarehouse").absolute()
@@ -201,7 +201,7 @@ def detached_export(args, output):
     path = folder/"native-query.json"
     write_immutable(path,raw)
     pin = sha256(raw).hexdigest()
-    query = query_export(path,expected_sha256=pin, max_end_ms=HOLDOUT_START_MS)
+    query = query_export(path,expected_sha256=pin, max_end_ms=required_holdout())
     need(query["manifest_integrity_sha256"] == args.registry_sha256,
          "017_EXPORT_REGISTRY_DRIFT")
     receipt = dict(schema="aql.017.detached-export-custody.v1", export_sha256=pin,
@@ -226,7 +226,7 @@ def execute(args, *, _fixture_shadow_definition=None):
          and now_ms < args.valid_until_ms <= now_ms + 72*3600*1000,
          "017_MISSING_RIGHTS_OR_EXTERNAL_CUSTODY_EVIDENCE")
     need(type(args.holdout_start_ms) is int
-         and args.holdout_start_ms == HOLDOUT_START_MS
+         and args.holdout_start_ms == required_holdout()
          and args.allowed_start_ms < args.allowed_end_ms <= args.holdout_start_ms,
          "017_HOLDOUT_OR_NON_HOLDOUT_BOUND_REQUIRED")
     need((args.export is None) != (args.detached_root is None),
@@ -251,7 +251,7 @@ def execute(args, *, _fixture_shadow_definition=None):
         need(not output.is_relative_to(path.parent) and
              not path.parent.is_relative_to(output), "017_OUTPUT_SOURCE_OVERLAP")
         pin = args.export_sha256
-        query = query_export(path,expected_sha256=pin, max_end_ms=HOLDOUT_START_MS)
+        query = query_export(path,expected_sha256=pin, max_end_ms=required_holdout())
         need(query["manifest_integrity_sha256"] == args.registry_sha256 and
              MIN_BARS <= query["required_bar_count"] <= MAX_BARS and
              args.allowed_start_ms <= query["start_ms"] <
