@@ -1,33 +1,39 @@
-import base64
+"""Verify the deployed protocol with ephemeral keys and real Git commits."""
+import importlib.util
 import json
 from pathlib import Path
+import shutil
+import subprocess
 
 import pytest
 
+from tests.holdout_fixture import provision_generated_owner_cutoff
 from tools import atlas_holdout
-from tools.pit_oos_readiness import proof
-
-
-RELEASE = "1" * 40
-RFC8032_PUBLIC_KEY = bytes.fromhex("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a")
-PEM = ("-----BEGIN PUBLIC KEY-----\n"
-       + base64.b64encode(bytes.fromhex("302a300506032b6570032100") + RFC8032_PUBLIC_KEY).decode()
-       + "\n-----END PUBLIC KEY-----\n")
 
 
 @pytest.fixture
-def provisioned(tmp_path, monkeypatch):
-    key = tmp_path / "owner.pem"
-    key.write_bytes(PEM.encode("ascii"))
-    record = tmp_path / "holdout.json"
-    body = {"role": "owner", "payload": {"schema": atlas_holdout.SCHEMA,
-            "holdout_start_ms": atlas_holdout.HOLDOUT_START_MS, "release_sha": RELEASE},
-            "signature": base64.b64encode(bytes(64)).decode()}
-    record.write_text(json.dumps(body), encoding="ascii")
-    monkeypatch.setenv("ATLAS_HOLDOUT_OWNER_PUBLIC_KEY", str(key))
-    monkeypatch.setenv("ATLAS_HOLDOUT_OWNER_RECORD", str(record))
-    monkeypatch.setattr(atlas_holdout, "_release_sha", lambda root: RELEASE)
-    return record, body
+def authority(tmp_path, monkeypatch):
+    root = tmp_path / "release"
+    tools = root / "tools"
+    tools.mkdir(parents=True)
+    module = tools / "atlas_holdout.py"
+    shutil.copyfile(atlas_holdout.__file__, module)
+    (root / ".gitignore").write_text("ignored.py\n")
+
+    def git(*args):
+        return subprocess.check_output(["git", "-C", str(root), *args], text=True).strip()
+
+    git("init", "-q")
+    git("config", "user.name", "Generated test")
+    git("config", "user.email", "generated@example.invalid")
+    git("add", ".")
+    git("commit", "-qm", "release")
+    for key, value in provision_generated_owner_cutoff(root, tmp_path / "owner").items():
+        monkeypatch.setenv(key, value)
+    spec = importlib.util.spec_from_file_location("generated_release_holdout", module)
+    runtime = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(runtime)
+    return root, git, runtime
 
 
 def test_runtime_owner_record_required(monkeypatch):
@@ -41,31 +47,55 @@ def test_runtime_owner_record_required(monkeypatch):
                      max_end_ms=atlas_holdout.HOLDOUT_START_MS)
 
 
-def test_owner_record_checks_release_cutoff_and_delegates_signature(provisioned, monkeypatch):
-    record, body = provisioned
-    calls = []
-    monkeypatch.setattr(proof, "verify_signature", lambda *args: calls.append(args))
-    assert atlas_holdout.required_holdout() == 1795392000000
-    assert calls == [("owner", body, PEM)]
-    for mismatch in ({"holdout_start_ms": 1795392000001},
-                     {"holdout_start_ms": 1795392000000.0}, {"release_sha": "2" * 40}):
-        record.write_text(json.dumps({**body, "payload": {**body["payload"], **mismatch}}), encoding="ascii")
-        with pytest.raises(ValueError, match="HOLDOUT_OWNER_AUTHORITY_UNVERIFIED"):
-            atlas_holdout.required_holdout()
-    assert len(calls) == 1
-
-
-def test_invalid_signature_rejected_by_openssl(provisioned):
-    try:
-        proof.openssl_path()
-    except ValueError:
-        pytest.skip("OpenSSL unavailable")
+def test_real_signature_and_tree_checks_on_each_call(authority):
+    root, git, runtime = authority
+    assert runtime.required_holdout() == 1795392000000
+    assert runtime.required_holdout() == 1795392000000
+    assert runtime._verified_signature.cache_info().hits == 1
+    for name in ("untracked.py", "ignored.py"):
+        path = root / name
+        path.write_text("pass\n")
+        with pytest.raises(ValueError, match="HOLDOUT_OWNER_AUTHORITY_UNVERIFIED") as rejected:
+            runtime.required_holdout()
+        assert str(rejected.value.__cause__) == "HOLDOUT_RELEASE_DIRTY"
+        path.unlink()
+    tracked = root / ".gitignore"
+    original = tracked.read_bytes()
+    tracked.write_bytes(original + b"extra.py\n")
     with pytest.raises(ValueError, match="HOLDOUT_OWNER_AUTHORITY_UNVERIFIED") as rejected:
-        atlas_holdout.required_holdout()
+        runtime.required_holdout()
+    assert str(rejected.value.__cause__) == "HOLDOUT_RELEASE_DIRTY"
+    tracked.write_bytes(original)
+    git("commit", "--allow-empty", "-qm", "changed release")
+    with pytest.raises(ValueError, match="HOLDOUT_OWNER_AUTHORITY_UNVERIFIED") as rejected:
+        runtime.required_holdout()
+    assert str(rejected.value.__cause__) == "HOLDOUT_OWNER_RECORD_SCOPE"
+
+
+def test_invalid_signature_and_alternate_cutoff_are_refused(authority, monkeypatch):
+    import os
+
+    _, _, runtime = authority
+    record = Path(os.environ["ATLAS_HOLDOUT_OWNER_RECORD"])
+    original = json.loads(record.read_bytes())
+    record.write_text(json.dumps({**original, "signature": "A" * 86 + "=="}))
+    with pytest.raises(ValueError, match="HOLDOUT_OWNER_AUTHORITY_UNVERIFIED") as rejected:
+        runtime.required_holdout()
     assert str(rejected.value.__cause__) == "SIGNATURE_INVALID_OWNER"
+    record.write_text(json.dumps({**original, "payload": {
+        **original["payload"], "holdout_start_ms": 1795392000001,
+    }}))
+    with pytest.raises(ValueError, match="HOLDOUT_OWNER_AUTHORITY_UNVERIFIED") as rejected:
+        runtime.required_holdout()
+    assert str(rejected.value.__cause__) == "HOLDOUT_OWNER_RECORD_SCOPE"
+    monkeypatch.setenv("ATLAS_HOLDOUT_OPENSSL_SHA256", "0" * 64)
+    with pytest.raises(ValueError, match="HOLDOUT_OWNER_AUTHORITY_UNVERIFIED") as rejected:
+        runtime.required_holdout()
+    assert str(rejected.value.__cause__) == "HOLDOUT_TOOL_PIN"
 
 
-def test_checkout_file_cannot_be_its_own_trust_root(provisioned, monkeypatch):
-    monkeypatch.setenv("ATLAS_HOLDOUT_OWNER_PUBLIC_KEY", str(Path(atlas_holdout.__file__).resolve()))
+def test_checkout_file_cannot_be_its_own_trust_root(authority, monkeypatch):
+    root, _, runtime = authority
+    monkeypatch.setenv("ATLAS_HOLDOUT_OWNER_PUBLIC_KEY", str(root / ".gitignore"))
     with pytest.raises(ValueError, match="HOLDOUT_OWNER_AUTHORITY_UNVERIFIED"):
-        atlas_holdout.required_holdout()
+        runtime.required_holdout()
