@@ -8,6 +8,8 @@ from pathlib import Path
 import shutil
 import stat
 
+from tools.atlas_holdout import HOLDOUT_START_MS
+
 from tools import atlas_017_owner_one_shot as research
 
 MAX_DOCUMENT = 64 * 1024
@@ -67,6 +69,7 @@ def validate_jobs(jobs):
         research.need(isinstance(job, dict) and set(job) == JOB_FIELDS, "018_JOB_SCHEMA")
         start, end = job["allowed_start_ms"], job["allowed_end_ms"]
         holdout = job["holdout_start_ms"]
+        research.need(type(holdout) is int and holdout == HOLDOUT_START_MS, "018_HOLDOUT_SCOPE")
         research.need(all(type(v) is int for v in (start, end, holdout, job["valid_until_ms"]))
                       and 0 <= start < end <= holdout
                       and (previous_end is None or previous_end <= start), "018_WINDOW_SCOPE_OR_OVERLAP")

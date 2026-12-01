@@ -11,13 +11,26 @@ import argparse
 import json
 import os
 import re
+import sys
 from pathlib import Path
 import time
 
-import atlas_early_observation as early
-import atlas_ops_watchdog as wd
-from atlas_mcp_refresh import atomic_new
-from atlas_producer_report_adapter import _daily_source_link, daily_status, status_config
+if __package__:
+    from tools import atlas_early_observation as early
+    from tools import atlas_ops_watchdog as wd
+    from tools.atlas_mcp_refresh import atomic_new
+    from tools.atlas_producer_report_adapter import _daily_source_link, daily_status, status_config
+else:
+    # Direct script execution puts tools/ on sys.path, without the repository root.
+    repo_root = str(Path(__file__).resolve().parents[1])
+    if repo_root not in sys.path:
+        sys.path.insert(0, repo_root)
+    import atlas_early_observation as early
+    import atlas_ops_watchdog as wd
+    from atlas_mcp_refresh import atomic_new
+    from atlas_producer_report_adapter import _daily_source_link, daily_status, status_config
+
+from tools.atlas_holdout import HOLDOUT_START_MS
 
 SCHEMA = 'aql.daily.metadata-observation.v2'
 MAX_PROOF = 1024 * 1024
@@ -116,7 +129,10 @@ def observe_new_import(*, warehouse_root, archive, source_day_ms, zip_sha256, ch
         clock=lambda: time.time_ns() // 1_000_000):
     # This function is never reached by the default report-only entry point.
     from aql.warehouse import daily
-    from aql.warehouse.engine import HistoricalWarehouse
+    from aql.warehouse.engine import DAY, HistoricalWarehouse
+
+    early.require(type(source_day_ms) is int and source_day_ms + DAY <= HOLDOUT_START_MS,
+                  'DAILY_STATUS_HOLDOUT_SCOPE')
     root = early.checked_root(output_root, 'DAILY_STATUS_OUTPUT_ROOT')
     protected = early.checked_root(warehouse_root, 'DAILY_STATUS_EXISTING_WAREHOUSE')
     early.require((protected / 'catalog' / 'warehouse-policy.json').is_file(),

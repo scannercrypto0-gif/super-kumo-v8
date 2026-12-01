@@ -9,6 +9,7 @@ import pytest
 from tests.test_atlas_017_owner_one_shot import prepare, options
 from tests.test_warehouse import warehouse, fixture, START, DAY, KEY
 from tools.atlas_017_core_source_export import export_and_prepare
+from tools.atlas_holdout import HOLDOUT_START_MS
 from research_wp_r0.aql_warehouse_research_export_v1 import query_export
 
 
@@ -22,7 +23,7 @@ def authorized(tmp_path, *, with_source=True):
         rights_reference="TEST_ONLY_RESEARCH_RIGHTS",
         allowed_start_ms=START,
         allowed_end_ms=START + 480 * 60000,
-        holdout_start_ms=START + DAY,
+        holdout_start_ms=1795392000000,
         valid_until_ms=int(datetime.now(timezone.utc).timestamp()*1000) + 3600000,
         escrow_root=tmp_path / "escrow",
         output_root=tmp_path / "output",
@@ -38,7 +39,7 @@ def test_core_locked_native_export_reuses_existing_intake(tmp_path):
     assert out["orders"] == 0
     native_file = args.escrow_root / "native-query.json"
     assert sha256(native_file.read_bytes()).hexdigest() == out["export_sha256"]
-    readback = query_export(native_file, expected_sha256=out["export_sha256"])
+    readback = query_export(native_file, expected_sha256=out["export_sha256"], max_end_ms=HOLDOUT_START_MS)
     assert readback["required_bar_count"] == 32
     assert (args.escrow_root / "custody.json").is_file()
     assert (args.output_root / "private-owner-intake.json").is_file()
@@ -62,11 +63,13 @@ def test_core_does_not_traverse_a_source_containing_holdout(tmp_path):
     raw, checksum = fixture(count=1440)
     with wh.writer():
         wh.import_archive(raw, checksum, KEY, observed_ms=START + DAY)
-    native = wh.query("15m", START, START+480*60000,
-                      cutoff_ms=START+DAY, include_registry=True)
+    holdout = 1795392000000
+    key = KEY.replace("2024-01-01", "2026-11-23")
+    raw, checksum = fixture(start=holdout, key=key, unit=1000)
+    with wh.writer():
+        wh.import_archive(raw, checksum, key, observed_ms=holdout + DAY)
     args = authorized(tmp_path, with_source=False)
-    args.registry_sha256 = native["registry"]["snapshot_sha256"]
-    args.holdout_start_ms = args.allowed_end_ms
+    args.registry_sha256 = wh.report()["registry"]["snapshot_sha256"]
     with pytest.raises(ValueError, match="CORE017_SOURCE_CONTAINS_SEALED_HOLDOUT_STOP"):
         export_and_prepare(args, fixture_source=True)
     assert not args.escrow_root.exists()
@@ -98,3 +101,10 @@ def test_core_rejects_an_advanced_generation_before_reading_any_shard(tmp_path, 
         export_and_prepare(args, fixture_source=True)
     assert not args.escrow_root.exists()
     assert not args.output_root.exists()
+
+def test_core_source_export_rejects_alternate_holdout_before_source_access(tmp_path):
+    args = authorized(tmp_path, with_source=False)
+    args.holdout_start_ms = 1795392000001
+    with pytest.raises(ValueError, match="CORE017_WINDOW_OR_HOLDOUT_AUTHORITY"):
+        export_and_prepare(args, fixture_source=True)
+    assert not args.escrow_root.exists()

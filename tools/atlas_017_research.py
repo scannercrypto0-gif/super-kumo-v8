@@ -11,6 +11,7 @@ from research_wp_r0 import aql_factory_h_generic_signal_adapter_v1 as factory
 from research_wp_r0.aql_factory_e_research_results_store_v1 import digest, migrate_store_v2
 from research_wp_r0.aql_factory_h_research_package_v1 import TABLE
 from research_wp_r0.aql_warehouse_research_export_v1 import need, query_export
+from tools.atlas_holdout import HOLDOUT_START_MS
 from tools.atlas_h_generic_secretary_bridge import deliver_generic_research_wait
 from tools.scanner_strategy_f import research_strategy_plugin as scanner
 
@@ -20,7 +21,7 @@ def seal(body):
 
 
 def run(export, export_sha, definition, costs, output, *, rights_reference, valid_until_ms):
-    query = query_export(export, expected_sha256=export_sha)
+    query = query_export(export, expected_sha256=export_sha, max_end_ms=HOLDOUT_START_MS)
     need(query["required_bar_count"] <= 96, "SLICE_BAR_BUDGET")
     output = Path(output).absolute()
     source_parent = Path(export).absolute().parent
