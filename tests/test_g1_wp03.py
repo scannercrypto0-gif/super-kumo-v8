@@ -55,7 +55,6 @@ def _make_bar(
     is_final: bool = True,
 ) -> MarketBar:
     bar_close = bar_open + _INTERVAL_MS - 1
-    now = int(time.time() * 1000)
     bar = MarketBar(
         symbol=symbol,
         interval=interval,
@@ -68,7 +67,7 @@ def _make_bar(
         volume=float(bar_open % 500 + 1),
         is_final=is_final,
         source="synthetic_wp03",
-        ingested_at=now,
+        ingested_at=bar_close + 1,
         state=BarState.RECEIVED,
     )
     return bar.with_checksum()
@@ -92,6 +91,10 @@ def _fresh_clock(bar_open_ms: int, offset_s: float = 30.0) -> int:
     """Return a clock value `offset_s` after bar_close."""
     bar_close_ms = bar_open_ms + _INTERVAL_MS
     return bar_close_ms + int(offset_s * 1_000)
+
+
+def _fresh_clock_for_fixture() -> int:
+    return _fresh_clock(_BASE_OPEN_MS)
 
 
 # ============================================================================
@@ -231,7 +234,7 @@ class TestT_WP03_03_Unhealthy:
             snap = take_snapshot(
                 j, s, _SYMBOL, _INTERVAL,
                 recovery_report=mock_report,
-                now_ms_fn=lambda: int(time.time() * 1000),
+                now_ms_fn=_fresh_clock_for_fixture,
             )
         d = snap.to_dict()
         assert d["status"] == "UNHEALTHY"
@@ -388,7 +391,7 @@ class TestT_WP03_07_ExceptionSafety:
             ):
                 snap = take_snapshot(
                     j, s, _SYMBOL, _INTERVAL,
-                    now_ms_fn=lambda: int(time.time() * 1000),
+                    now_ms_fn=_fresh_clock_for_fixture,
                 )
 
         assert len(snap.storage_errors) > 0
@@ -405,7 +408,7 @@ class TestT_WP03_07_ExceptionSafety:
             ):
                 snap = take_snapshot(
                     j, s, _SYMBOL, _INTERVAL,
-                    now_ms_fn=lambda: int(time.time() * 1000),
+                    now_ms_fn=_fresh_clock_for_fixture,
                 )
 
         assert any("journal corrupt" in e for e in snap.storage_errors)
@@ -794,7 +797,7 @@ class TestT_WP03_R03_NoBarsYetUnhealthy:
     def test_empty_store_is_unhealthy(self, tmp_path):
         j, s = _fresh_pair(str(tmp_path))
 
-        now_ms = int(time.time() * 1000)
+        now_ms = _fresh_clock(_BASE_OPEN_MS)
         snap = take_snapshot(
             j, s, _SYMBOL, _INTERVAL,
             now_ms_fn=lambda: now_ms,
@@ -910,11 +913,11 @@ class TestZZ_WP03_SuiteSummary:
         with tempfile.TemporaryDirectory() as tmp:
             j, s = _fresh_pair(tmp)
             N = 100
-            t0 = time.time()
+            t0 = time.perf_counter()
             for i in range(N):
                 bar = _make_bar(_BASE_OPEN_MS + i * _INTERVAL_MS)
                 _ingest(j, s, bar)
-            elapsed = time.time() - t0
+            elapsed = time.perf_counter() - t0
 
             last_open = _BASE_OPEN_MS + (N - 1) * _INTERVAL_MS
             now_ms_healthy = _fresh_clock(last_open, offset_s=30.0)
@@ -948,7 +951,7 @@ class TestZZ_WP03_SuiteSummary:
             snap_un = take_snapshot(
                 j3, s3, _SYMBOL, _INTERVAL,
                 recovery_reports=[mock_rep],
-                now_ms_fn=lambda: int(time.time() * 1000),
+                now_ms_fn=_fresh_clock_for_fixture,
             )
         unhealthy_json = json.dumps(snap_un.to_dict(), indent=2)
 
@@ -958,7 +961,7 @@ class TestZZ_WP03_SuiteSummary:
         print("=" * 70)
         print("  AQL G1 COMBINED SUITE — WP01 + WP02 + WP03 SUMMARY")
         print("=" * 70)
-        print(f"  Run timestamp : {datetime.datetime.utcnow().isoformat()}Z")
+        print(f"  Run timestamp : {datetime.datetime.now(datetime.timezone.utc).isoformat()}")
         print(f"  WP03 ingest   : {N} bars in {elapsed:.3f}s ({throughput:.0f} bars/s)")
         print()
         print("  ── EXAMPLE JSON SNAPSHOTS ──────────────────────────────────")
