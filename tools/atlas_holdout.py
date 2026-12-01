@@ -23,7 +23,8 @@ def _protected_path(value, root, *, single_link=True):
         for component in (path, *path.parents):
             info = component.stat()
             sticky_directory = component.is_dir() and info.st_mode & stat.S_ISVTX
-            if info.st_uid not in {0, os.geteuid()} or (info.st_mode & 0o022 and not sticky_directory):
+            owned = component not in {path, path.parent} or info.st_uid in {0, os.geteuid()}
+            if not owned or (info.st_mode & 0o022 and not sticky_directory):
                 raise ValueError("HOLDOUT_EXTERNAL_PATH_PERMISSIONS")
     return path
 
