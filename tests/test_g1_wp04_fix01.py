@@ -609,7 +609,7 @@ class TestT_WP04_FIX01_02_SubprocessSigkill:
 
         # -I: isolated mode — ignores PYTHONPATH but respects sys.path.insert in script
         proc = subprocess.Popen(
-            [sys.executable, "-I", script_path],
+            [sys.executable, "-I", "-B", script_path],
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
         )
@@ -1081,7 +1081,7 @@ class TestT_WP04_FIX02_04_FullPipelineSIGKILL:
 
         # -I: isolated mode so child uses sys.path.insert(0, src_path) from script
         proc = subprocess.Popen(
-            [sys.executable, "-I", script_path],
+            [sys.executable, "-I", "-B", script_path],
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
         )
