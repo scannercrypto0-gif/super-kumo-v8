@@ -429,7 +429,9 @@ def test_retained_next_day_policy_preserves_scope_and_requires_pin(tmp_path):
 
     from tools.realtime_market_feed.continuous_daily import generate_next_policy, tick
 
-    dirs = {name: tmp_path / name for name in ("current", "archives", "next", "report", "protected")}
+    from tools.realtime_market_feed.day_approval_package import prepare_package
+
+    dirs = {name: tmp_path / name for name in ("current", "archives", "next", "report", "protected", "review")}
     for root in dirs.values():
         root.mkdir()
     partition = {"dataset_id": "ATLAS-FORWARD-DAILY-RENEWAL", "earliest_open_ms": START}
@@ -468,6 +470,30 @@ def test_retained_next_day_policy_preserves_scope_and_requires_pin(tmp_path):
     }} == {k: v for k, v in candidate.items() if k not in {
         "archive", "source_day_ms", "valid_until_ms", "zip_sha256", "checksum_sha256",
     }}
+    receipt = dirs["next"] / "generator.json"
+    receipt_pin = _write(receipt, result)
+    package_path = dirs["review"] / "review.json"
+    before = output.read_bytes()
+    with pytest.raises(ValueError, match="DAY_PACKAGE_OUTPUT_SCOPE"):
+        prepare_package(output, receipt, receipt_pin, dirs["protected"] / "review.json")
+    with pytest.raises(ValueError, match="FORWARD_FILE_PIN"):
+        prepare_package(output, receipt, "0" * 64, package_path)
+    output.write_bytes(before + b" ")
+    with pytest.raises(ValueError, match="FORWARD_FILE_PIN"):
+        prepare_package(output, receipt, receipt_pin, package_path)
+    assert not package_path.exists()
+    output.write_bytes(before)
+    package = prepare_package(output, receipt, receipt_pin, package_path)
+    assert prepare_package(output, receipt, receipt_pin, package_path) == package
+    assert json.loads(package_path.read_bytes()) == package
+    assert package["status"] == "REVIEW_ONLY_OWNER_DECISION_REQUIRED"
+    assert package["execution_authority"] == package["trading_authority"] == "NONE"
+    assert package["orders"] == 0 and package["candidate_sha256"] == result["candidate_sha256"]
+    assert package["forward_partition"] == partition and package["source_date_utc"] == "2026-12-02"
+    assert output.read_bytes() == before
+    assert not list(dirs["report"].iterdir())
+    with pytest.raises(ValueError, match="CONTINUOUS_DAILY_POLICY"):
+        tick(package_path, sha256(package_path.read_bytes()).hexdigest(), now_ms=now)
     with pytest.raises(ValueError, match="FORWARD_FILE_PIN"):
         tick(output, previous_pin, now_ms=now)
     assert tick(output, result["candidate_sha256"], now_ms=now)["status"] == "FORWARD_DAILY_RETAINED_VERIFIED"
