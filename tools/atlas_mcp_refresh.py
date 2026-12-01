@@ -12,8 +12,12 @@ from pathlib import Path
 import tempfile
 import time
 
-import atlas_early_observation as early
-import atlas_ops_watchdog as watchdog
+if __package__:
+    from tools import atlas_early_observation as early
+    from tools import atlas_ops_watchdog as watchdog
+else:
+    import atlas_early_observation as early
+    import atlas_ops_watchdog as watchdog
 
 
 def atomic_new(path, value):

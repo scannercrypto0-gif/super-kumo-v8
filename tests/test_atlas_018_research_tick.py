@@ -32,6 +32,16 @@ def plan(tmp_path):
     return jobs
 
 
+@pytest.mark.parametrize("boundary", [1795391999999, 1795392000001, 1795392000000.0])
+def test_pinned_manifest_cannot_override_project_holdout(tmp_path, boundary):
+    jobs = plan(tmp_path)[:1]
+    jobs[0]["holdout_start_ms"] = boundary
+    args = freeze(tmp_path, jobs)
+    with pytest.raises(ValueError, match="018_HOLDOUT_SCOPE"):
+        runner.tick(*args)
+    assert not args[-1].exists()
+
+
 def freeze(tmp_path, jobs):
     config = tmp_path / "config"
     config.mkdir(exist_ok=True)
@@ -207,12 +217,3 @@ def test_repeated_tick_refuses_manifest_rebinding(tmp_path, monkeypatch):
     monkeypatch.setattr(runner.research, "execute", lambda _: pytest.fail("new manifest reached Factory"))
     with pytest.raises(ValueError, match="018_OUTPUT_MANIFEST_DRIFT"):
         runner.tick(*second, execute_detached=True)
-
-@pytest.mark.parametrize("boundary", [1795391999999, 1795392000001, 1795392000000.0])
-def test_pinned_manifest_cannot_override_project_holdout(tmp_path, boundary):
-    jobs = plan(tmp_path)[:1]
-    jobs[0]["holdout_start_ms"] = boundary
-    args = freeze(tmp_path, jobs)
-    with pytest.raises(ValueError, match="018_HOLDOUT_SCOPE"):
-        runner.tick(*args)
-    assert not args[-1].exists()

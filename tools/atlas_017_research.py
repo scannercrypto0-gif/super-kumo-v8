@@ -21,8 +21,7 @@ def seal(body):
 
 
 def run(export, export_sha, definition, costs, output, *, rights_reference, valid_until_ms):
-    query = query_export(export, expected_sha256=export_sha)
-    need(query["end_exclusive_ms"] <= HOLDOUT_START_MS, "017_DETACHED_EXPORT_HOLDOUT_SCOPE")
+    query = query_export(export, expected_sha256=export_sha, max_end_ms=HOLDOUT_START_MS)
     need(query["required_bar_count"] <= 96, "SLICE_BAR_BUDGET")
     output = Path(output).absolute()
     source_parent = Path(export).absolute().parent

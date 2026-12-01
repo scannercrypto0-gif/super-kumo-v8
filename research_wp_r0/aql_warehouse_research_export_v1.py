@@ -16,7 +16,7 @@ def need(ok, code):
         raise ValueError(code)
 
 
-def query_export(path, *, expected_sha256, include_native_rows=False):
+def query_export(path, *, expected_sha256, include_native_rows=False, max_end_ms=None):
     """Read a native query(include_registry=True) JSON object from detached custody."""
     path = Path(path).absolute()
     for component in (path, *path.parents):
@@ -35,6 +35,8 @@ def query_export(path, *, expected_sha256, include_native_rows=False):
     need(all(type(x) is int for x in (begin, end, cutoff))
          and 0 <= begin < end <= cutoff and begin % STEP == end % STEP == 0
          and (end - begin) // STEP <= 4096, "EXPORT_WINDOW")
+    if max_end_ms is not None:
+        need(type(max_end_ms) is int and end <= max_end_ms, "EXPORT_WINDOW_LIMIT")
     registry = source["registry"]
     registry_pin = registry.get("snapshot_sha256")
     need(registry.get("schema") == "aql.warehouse.registry-snapshot.v1"

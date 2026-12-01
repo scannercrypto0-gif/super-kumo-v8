@@ -6,7 +6,10 @@ sealed Registry; self-reported verification flags never grant admission.
 from datetime import datetime, timezone
 import re
 
-import atlas_ops_watchdog as watchdog
+if __package__:
+    from tools import atlas_ops_watchdog as watchdog
+else:
+    import atlas_ops_watchdog as watchdog
 
 DAY = 86_400_000
 HEX = re.compile(r'[0-9a-f]{64}\Z')

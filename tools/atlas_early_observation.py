@@ -16,7 +16,10 @@ from pathlib import Path
 import stat
 import time
 
-import atlas_ops_watchdog as watchdog
+if __package__:
+    from tools import atlas_ops_watchdog as watchdog
+else:
+    import atlas_ops_watchdog as watchdog
 
 PROFILE = "EARLY_OBSERVATION"
 SCHEMA = "atlas.operator.early-observation.v1"
@@ -167,7 +170,10 @@ def _history(item, registry_item, previous, now, clock_ok, expected=None, *, ran
         return _unknown("history", item["reason"], item)
     try:
         if doc.get("lane") == "HISTORY":
-            from atlas_producer_report_adapter import base
+            if __package__:
+                from tools.atlas_producer_report_adapter import base
+            else:
+                from atlas_producer_report_adapter import base
             base(doc, expected, now, schema="aql.warehouse.full-history-checkpoint.v1",
                  lane="HISTORY", allow_stale=True)
             require(doc.get("full_history_verified") is False, "HISTORY_PRODUCER_SCOPE")
@@ -436,7 +442,10 @@ def _daily(item, registry_item, now, *, source_item=None, expected=None, previou
     if source_item is None or not source_item.get("attempted"):
         return result
     try:
-        from atlas_producer_report_adapter import daily_source
+        if __package__:
+            from tools.atlas_producer_report_adapter import daily_source
+        else:
+            from atlas_producer_report_adapter import daily_source
         require(source_item["bytes"] <= MAX_PRODUCER_REPORT_BYTES, "DAILY_PRODUCER_REPORT_BOUND")
         proof = daily_source(source_item["doc"], registry_item["doc"], expected, now)
         proof["report_file_sha256"] = source_item["pin"]
@@ -489,7 +498,10 @@ def _daily(item, registry_item, now, *, source_item=None, expected=None, previou
 def _live_producer(item, previous, now, clock_ok, expected):
     doc = item["doc"]
     try:
-        from atlas_producer_report_adapter import realtime
+        if __package__:
+            from tools.atlas_producer_report_adapter import realtime
+        else:
+            from atlas_producer_report_adapter import realtime
         require(item["bytes"] <= MAX_PRODUCER_REPORT_BYTES, "REALTIME_PRODUCER_REPORT_BOUND")
         view = realtime(doc, expected, now)
         old = _prior(previous, "live")

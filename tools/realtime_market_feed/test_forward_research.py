@@ -475,6 +475,7 @@ def run_generated_close(tmp_path, monkeypatch, *, rolling=True, continuous=False
                                          "earliest_open_ms": start}
         for name in ("context_file", "context_sha256", "context_registry_sha256", "context_end_ms"):
             settings["job"][name] = None
+        settings["job"]["holdout_start_ms"] = start
     if continuous:
         settings["valid_until_ms"] = end + 4 * 900000
     policy_pin = sealed(policy, settings)
@@ -509,6 +510,14 @@ from tools.realtime_market_feed import close_pilot
 close_pilot.time_ns=lambda: int(sys.argv[3])*1000000
 print(json.dumps(close_pilot.run_close_tick(sys.argv[1],sys.argv[2]),sort_keys=True))
 """
+    wrong_pin = sealed(policy, {**settings, "job": {**settings["job"], "holdout_start_ms": 1795392000001}})
+    refused = subprocess.run([sys.executable, "-B", "-c", drive, str(policy),
+                              wrong_pin, str(end + 3000)], cwd=ROOT,
+                             text=True, capture_output=True, timeout=90)
+    assert refused.returncode != 0 and "CLOSE_PILOT_CONTEXT_SCOPE" in refused.stderr
+    assert not outputs.exists()
+    assert sealed(policy, settings) == policy_pin
+
     def tick(at=end+3000):
         entry = drive
         config_path, config_pin = policy, policy_pin
@@ -529,13 +538,6 @@ print(json.dumps(authorized_close_tick(sys.argv[1],sys.argv[2], now_ms=now, pref
         assert run.returncode == 0, run.stdout + run.stderr
         return json.loads(run.stdout.splitlines()[-1])
 
-    wrong_pin = sealed(policy, {**settings, "job": {**settings["job"], "holdout_start_ms": 1795392000001}})
-    refused = subprocess.run([sys.executable, "-B", "-c", drive, str(policy),
-                              wrong_pin, str(end + 3000)], cwd=ROOT,
-                             text=True, capture_output=True, timeout=90)
-    assert refused.returncode != 0 and "CLOSE_PILOT_CONTEXT_SCOPE" in refused.stderr
-    assert not outputs.exists()
-    assert sealed(policy, settings) == policy_pin
     first = tick()
     assert first == tick()
     assert first["status"] == "FORWARD_CLOSE_RESEARCH_COMPLETED"
@@ -566,7 +568,7 @@ print(json.dumps(authorized_close_tick(sys.argv[1],sys.argv[2], now_ms=now, pref
         assert second["orders"] == 0
         result = json.loads(Path(second["dispatch_file"]).read_text())
         assert result["slot"]["close_exclusive_ms"] == end + 900000
-        assert result["holdout_start_ms"] == 1795392000000
+        assert result["holdout_start_ms"] == start
         assert result["context_basis"] == "15_COMMIT_WITNESSED_FORWARD_WAREHOUSE_BARS"
         assert result["warehouse_context_query_sha256"] is None
         if continuous:

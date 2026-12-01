@@ -31,8 +31,7 @@ def review(export_path, export_sha, receipt_path, receipt_sha, destination):
     need(0 < len(raw) <= 131072 and sha256(raw).hexdigest() == receipt_sha,
          "017_DISCOVERER_BASELINE_PIN")
     receipt = json.loads(raw)
-    query = query_export(export_path, expected_sha256=export_sha)
-    need(query["end_exclusive_ms"] <= HOLDOUT_START_MS, "017_DETACHED_EXPORT_HOLDOUT_SCOPE")
+    query = query_export(export_path, expected_sha256=export_sha, max_end_ms=HOLDOUT_START_MS)
     need(receipt.get("schema") == "aql.017.sanitized-research-status.v1"
          and receipt.get("status") == "017_BOUNDED_RETROSPECTIVE_RESEARCH_COMPLETED"
          and receipt.get("secretary_status") == "WAIT_RESEARCH_REVIEW"
