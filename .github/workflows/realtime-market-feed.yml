@@ -73,7 +73,11 @@ jobs:
             if ($errors.Count) { $errors | Out-String | Write-Error; exit 1 }
           }
       - name: Build machine-readable isolated evidence
-        run: python -B -m tools.realtime_market_feed.integration_acceptance --output integration-evidence.json
+        run: >-
+          python -B -c "from tests.holdout_fixture import install_generated_owner_cutoff;
+          install_generated_owner_cutoff();
+          from tools.realtime_market_feed.integration_acceptance import main; main()"
+          --output integration-evidence.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
