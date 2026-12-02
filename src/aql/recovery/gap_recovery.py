@@ -33,7 +33,8 @@ import json
 import urllib.error
 from .rest_budget import SHARED_REST_BUDGET
 
-from ..models.bar import BarState, MarketBar
+from ..g1_integrity import ContentConflictError, content, fingerprint
+from ..models.bar import MarketBar, binance_grid_origin_ms, binance_interval_ms
 
 logger = logging.getLogger(__name__)
 
@@ -70,30 +71,15 @@ class RecoveryReport:
     http_error: Optional[str]  # set when REST fetch failed entirely (traceable unresolved evidence)
 
 
-def _binance_interval_ms(interval: str) -> int:
-    """Convert Binance interval string to milliseconds."""
-    unit_map = {"m": 60_000, "h": 3_600_000, "d": 86_400_000, "w": 604_800_000}
-    try:
-        n = int(interval[:-1])
-        unit = interval[-1]
-        if n <= 0:
-            raise ValueError("Positive interval required")
-        return n * unit_map[unit]
-    except (KeyError, ValueError, IndexError):
-        raise ValueError(f"Unsupported interval: {interval}")
+# Kept as an alias for existing archive, collector and journal callers.
+_binance_interval_ms = binance_interval_ms
 
 
-def _align_to_grid(ts_ms: int, interval_ms: int, direction: str = "ceil") -> int:
-    """
-    Align a timestamp to the nearest Binance bar boundary.
-
-    direction="ceil"  → next boundary >= ts_ms (used for gap start)
-    direction="floor" → last boundary <= ts_ms (used for gap end)
-    """
+def _align_to_grid(ts_ms: int, interval_ms: int, direction: str, origin: int) -> int:
+    offset = ts_ms - origin
     if direction == "ceil":
-        return ((ts_ms + interval_ms - 1) // interval_ms) * interval_ms
-    else:  # floor
-        return (ts_ms // interval_ms) * interval_ms
+        offset += interval_ms - 1
+    return origin + (offset // interval_ms) * interval_ms
 
 
 def _fetch_klines(
@@ -146,6 +132,20 @@ def _fetch_klines(
     return data, window_weight
 
 
+def _keep_recovered_bar(recovered: dict[int, MarketBar], bar: MarketBar) -> None:
+    prior = recovered.get(bar.bar_open)
+    if prior is None:
+        recovered[bar.bar_open] = bar
+        return
+    original, incoming = content(prior), content(bar)
+    if original != incoming:
+        raise ContentConflictError({
+            "stable_key": bar.stable_key(),
+            "original_content_digest": fingerprint(original),
+            "incoming_content_digest": fingerprint(incoming),
+        }, message=f"Conflicting REST bar content: {bar.stable_key()}")
+
+
 def recover_gap(
     symbol: str,
     interval: str,
@@ -171,17 +171,18 @@ def recover_gap(
     separately for observability only.
     """
     interval_ms = _binance_interval_ms(interval)
+    origin = binance_grid_origin_ms(interval)
     gap_end_ms = min(gap_end_ms, int(time.time() * 1000))
 
     # Align gap boundaries to bar grid for accurate expected-count calculation.
     # Gap start: first bar boundary at or after gap_start_ms
     # Gap end:   last fully-closed bar boundary at or before gap_end_ms
-    aligned_start = _align_to_grid(gap_start_ms, interval_ms, "ceil")
+    aligned_start = _align_to_grid(gap_start_ms, interval_ms, "ceil", origin)
     original_end = gap_end_ms
     # A bounded job never materializes an unbounded missing-opportunity list.
     # A clipped range is explicitly unresolved; next restart rediscovers it.
     gap_end_ms = min(gap_end_ms, aligned_start + 8000 * interval_ms)
-    aligned_end = _align_to_grid(gap_end_ms, interval_ms, "floor")
+    aligned_end = _align_to_grid(gap_end_ms, interval_ms, "floor", origin)
 
     # Expected number of bars on the aligned grid.
     # A bar at boundary T is fully closed if T + interval_ms <= gap_end_ms.
@@ -189,13 +190,14 @@ def recover_gap(
     if aligned_end <= aligned_start:
         expected = 0
 
-    all_bars: List[MarketBar] = []
+    recovered: dict[int, MarketBar] = {}
+    conflicted_opens: set[int] = set()
     requests_made = 0
     last_seen_window_weight = 0
     http_error: Optional[str] = None
     cursor = aligned_start
 
-    while cursor <= aligned_end and expected > 0 and requests_made < MAX_RECOVERY_REQUESTS:
+    while cursor < aligned_end and expected > 0 and requests_made < MAX_RECOVERY_REQUESTS:
         # Safety: stop if we've used too much of our self-imposed budget.
         session_cost = requests_made * KLINES_WEIGHT_PER_REQUEST
         if session_cost >= MAX_SESSION_WEIGHT:
@@ -205,6 +207,7 @@ def recover_gap(
             )
             break
 
+        request_started_ms = int(time.time() * 1000)
         try:
             rows, window_weight = _fetch_klines(
                 symbol, interval, cursor, aligned_end
@@ -219,44 +222,47 @@ def recover_gap(
         if not rows:
             break
 
+        last_open = None
         for row in rows:
-            bar = MarketBar.from_binance_rest_kline(row, symbol, interval)
-            # Filter 1: open time must be within aligned gap boundaries.
-            if bar.bar_open < aligned_start or bar.bar_open > aligned_end:
-                logger.debug(
-                    "Skipping out-of-range bar: bar_open=%d not in [%d, %d]",
-                    bar.bar_open, aligned_start, aligned_end,
-                )
+            if not isinstance(row, (list, tuple)) or len(row) < 7 or type(row[0]) is not int:
+                logger.debug("Skipping malformed REST kline shape or opening timestamp")
                 continue
-            # Filter 2: bar must be fully closed — bar_open + interval_ms <= gap_end_ms.
-            # aligned_end is the open time of the last CLOSED bar; a bar at aligned_end
-            # closes at aligned_end + interval_ms.  We accept it only when that close
-            # time is <= gap_end_ms (i.e. the candle has finished).
-            if bar.bar_open + interval_ms > gap_end_ms:
-                logger.debug(
-                    "Skipping unfinished bar: bar_open=%d close=%d > gap_end=%d",
-                    bar.bar_open, bar.bar_open + interval_ms, gap_end_ms,
-                )
+            opened = row[0]
+            if not aligned_start <= opened < aligned_end or (opened - origin) % interval_ms:
                 continue
-            all_bars.append(bar)
+            if opened >= cursor:
+                last_open = opened if last_open is None else max(last_open, opened)
+            elif opened not in recovered:
+                continue
+            if opened in conflicted_opens:
+                continue
+            scheduled_close = opened + interval_ms - 1
+            if type(row[6]) is not int or row[6] != scheduled_close:
+                logger.debug("Skipping invalid REST close timestamp for open=%d", opened)
+                continue
+            if scheduled_close >= request_started_ms:
+                continue
+            try:
+                bar = MarketBar.from_binance_rest_kline(
+                    row, symbol, interval, request_started_ms=request_started_ms,
+                )
+            except (ValueError, TypeError, OverflowError):
+                logger.debug("Skipping invalid REST kline for open=%d", opened)
+                continue
+            if not bar.is_final:
+                continue
+            try:
+                _keep_recovered_bar(recovered, bar)
+            except ContentConflictError as exc:
+                del recovered[opened]
+                conflicted_opens.add(opened)
+                logger.warning("%s; treating this open as an unresolved gap", exc)
 
-        last_open = int(rows[-1][0])
-        if last_open + interval_ms <= cursor:
-            http_error = "REST pagination did not advance"
+        if len(rows) < MAX_KLINES_PER_REQUEST or last_open is None:
             break
         cursor = last_open + interval_ms
 
-        if len(rows) < MAX_KLINES_PER_REQUEST:
-            break
-
-    # Deduplicate by bar_open (safety against any edge cases returning same bar twice)
-    seen_opens: set = set()
-    unique_bars: List[MarketBar] = []
-    for bar in all_bars:
-        if bar.bar_open not in seen_opens:
-            seen_opens.add(bar.bar_open)
-            unique_bars.append(bar)
-    all_bars = unique_bars
+    all_bars = list(recovered.values())
 
     # Build the exact set of bar_open timestamps we EXPECTED to receive.
     # Comparing this to what we actually collected catches interior gaps and
@@ -268,16 +274,6 @@ def recover_gap(
 
     fetched_opens: set = {b.bar_open for b in all_bars}
     missing_opens: set = expected_opens - fetched_opens          # bars we should have but don't
-    extra_opens:   set = fetched_opens - expected_opens          # bars outside expected grid
-
-    if extra_opens:
-        logger.warning(
-            "Gap recovery: %d bar(s) outside expected grid discarded: %s",
-            len(extra_opens), sorted(extra_opens),
-        )
-        all_bars = [b for b in all_bars if b.bar_open not in extra_opens]
-        fetched_opens -= extra_opens
-
     unresolved = len(missing_opens)
 
     # Separate new bars from already-stored ones

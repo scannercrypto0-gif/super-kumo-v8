@@ -6,7 +6,6 @@ service, strategy state or the authority of the native readiness consumer.
 import argparse
 import hashlib
 import json
-import math
 import os
 from pathlib import Path
 import sqlite3
@@ -21,7 +20,7 @@ from aql.collector.research_ws import ENDPOINT, ResearchWebSocket
 from aql.foundation.readiness import assess, FeatureRequirement
 from aql.g1_integrity import content, fingerprint
 from aql.journal.durable_journal import DurableJournal
-from aql.models.bar import MarketBar
+from aql.models.bar import BarValidationError, MarketBar
 from aql.observation.contracts import digest
 from aql.storage.operational_store import OperationalStore
 
@@ -77,10 +76,10 @@ def parse_frame(raw, received_ms):
     need(candle["x"] is True, "FINAL_ONLY")
     need(closed < event <= received_ms + 5000 and closed < received_ms + 5000
          and received_ms <= closed + 300_000, "SOURCE_RECEIVE_TIME")
-    bar = MarketBar.from_binance_ws_kline(candle)
-    need(all(math.isfinite(v) for v in (bar.open, bar.high, bar.low, bar.close, bar.volume))
-         and 0 < bar.low <= min(bar.open, bar.close) <= max(bar.open, bar.close) <= bar.high
-         and bar.volume >= 0, "PRICE_QUALITY")
+    try:
+        bar = MarketBar.from_binance_ws_kline(candle)
+    except BarValidationError as exc:
+        raise ValueError("PRICE_QUALITY") from exc
     bar.ingested_at = max(received_ms, event, closed + 1)
     return event, bar.with_checksum()
 

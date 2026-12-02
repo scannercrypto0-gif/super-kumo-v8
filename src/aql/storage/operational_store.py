@@ -108,6 +108,7 @@ class OperationalStore(IntegrityAccess):
         if bound or self._core128_token is not None:
             if not bar.is_final:
                 raise ValueError("Non-final bar rejected")
+            bar.verified_checksum()
             return write(self, bar)
         return self._upsert_local(bar)
 
@@ -115,6 +116,7 @@ class OperationalStore(IntegrityAccess):
         if not bar.is_final:
             raise ValueError("Non-final bar rejected")
         material=content(bar)
+        checksum=bar.verified_checksum()
         conn=connection if connection is not None else self._connect()
         try:
             conn.execute("BEGIN IMMEDIATE")
@@ -142,7 +144,7 @@ class OperationalStore(IntegrityAccess):
                 "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (
                 bar.symbol,bar.interval,bar.bar_open,bar.bar_close,bar.open,bar.high,bar.low,bar.close,bar.volume,
                 int(bar.is_final),bar.source,bar.ingested_at,bar.committed_at,
-                bar.checksum or bar.compute_checksum(),bar.state.value))
+                checksum,bar.state.value))
             conn.commit(); return True
         except Exception:
             if conn.in_transaction: conn.rollback()

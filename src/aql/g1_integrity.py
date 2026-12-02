@@ -16,10 +16,19 @@ class CommitEvidenceError(RuntimeError):
 
 
 class ContentConflictError(ValueError):
-    def __init__(self, evidence):
+    """Shared duplicate-write contract for the journal and research bar store.
+
+    An identical payload for the same stable key is a no-op. A different
+    payload raises this error and leaves the original payload intact.
+    The journal compares candle facts and records quarantine evidence. The
+    research store compares sealed projections, including source provenance.
+    """
+
+    def __init__(self, evidence, *, message=None):
         self.evidence = json.loads(canonical(evidence))
         self.stable_key = evidence["stable_key"]
-        super().__init__(f"Quarantined conflicting content: {self.stable_key}")
+        super().__init__(message if message is not None else
+                         f"Quarantined conflicting content: {self.stable_key}")
 
 
 def canonical(value):
