@@ -354,12 +354,12 @@ def evaluate_strategy_plugin(
     source=_validate_policy(policy)
     expected=_validate_query(core_query)
     from research_wp_r0.aql_warehouse_research_export_v1 import PREFIX, query_export
-    from tools.atlas_holdout import HOLDOUT_START_MS
+    from tools.atlas_holdout import required_holdout
     if core_query["dataset_id"].startswith(PREFIX):
         require(warehouse_export is not None and warehouse_root is None,
                 "H_WAREHOUSE_EXPORT_REQUIRED")
         export_path, export_pin = warehouse_export
-        actual = query_export(export_path, expected_sha256=export_pin, max_end_ms=HOLDOUT_START_MS)
+        actual = query_export(export_path, expected_sha256=export_pin, max_end_ms=required_holdout())
     else:
         require(warehouse_export is None, "H_WAREHOUSE_EXPORT_SCOPE")
         actual=query_local(

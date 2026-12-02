@@ -235,7 +235,7 @@ class OptionalReportIsolation:
             self._lock.release()
 
     def _worker_command(self):
-        return [sys.executable, "-I", str(Path(__file__).resolve()), "--worker", str(os.getpid())]
+        return [sys.executable, "-I", "-B", str(Path(__file__).resolve()), "--worker", str(os.getpid())]
 
     def _command(self):
         return self._worker_command()

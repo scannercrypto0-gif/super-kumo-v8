@@ -319,7 +319,8 @@ from types import SimpleNamespace
 sys.modules["atlas_holdout"] = SimpleNamespace(HOLDOUT_START_MS=2**60)
 from tools import atlas_daily_status
 from tools.atlas_holdout import HOLDOUT_START_MS
-assert atlas_daily_status.HOLDOUT_START_MS == HOLDOUT_START_MS == 1795392000000
+assert atlas_daily_status.required_holdout.__module__ == "tools.atlas_holdout"
+assert HOLDOUT_START_MS == 1795392000000
 """
     subprocess.run([sys.executable, "-E", "-B", "-c", code], cwd=ROOT,
                    check=True, capture_output=True, text=True, timeout=20)

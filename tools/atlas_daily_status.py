@@ -30,7 +30,7 @@ else:
     from atlas_mcp_refresh import atomic_new
     from atlas_producer_report_adapter import _daily_source_link, daily_status, status_config
 
-from tools.atlas_holdout import HOLDOUT_START_MS
+from tools.atlas_holdout import required_holdout
 
 SCHEMA = 'aql.daily.metadata-observation.v2'
 MAX_PROOF = 1024 * 1024
@@ -131,7 +131,7 @@ def observe_new_import(*, warehouse_root, archive, source_day_ms, zip_sha256, ch
     from aql.warehouse import daily
     from aql.warehouse.engine import DAY, HistoricalWarehouse
 
-    early.require(type(source_day_ms) is int and source_day_ms + DAY <= HOLDOUT_START_MS,
+    early.require(type(source_day_ms) is int and source_day_ms + DAY <= required_holdout(),
                   'DAILY_STATUS_HOLDOUT_SCOPE')
     root = early.checked_root(output_root, 'DAILY_STATUS_OUTPUT_ROOT')
     protected = early.checked_root(warehouse_root, 'DAILY_STATUS_EXISTING_WAREHOUSE')

@@ -18,6 +18,10 @@ on:
       - '.github/workflows/operational-016.yml'
 permissions:
   contents: read
+env:
+  PYTHONDONTWRITEBYTECODE: "1"
+  PYTHONPATH: src
+
 jobs:
   monitor:
     strategy:
@@ -32,7 +36,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
-      - run: python -m pip install -e ".[dev]" websocket-client==1.9.2 pytest==9.2.0 pytest-timeout==2.4.0
+      - run: python -m pip install websocket-client==1.9.2 pytest==9.2.0 pytest-timeout==2.4.0
       - run: python -m pytest -q --timeout=60 tests/test_operational_016.py tests/test_mcp_refresh.py tests/test_mcp_producer_link.py tests/test_warehouse_producer_report.py tests/test_daily_status_observation.py tests/test_history_terminal_profile.py tests/test_atlas_early_observation.py tests/test_atlas_ops_mcp_pilot.py tests/test_operational_016_host.py --junitxml=operational016.xml
       - shell: pwsh
         run: |

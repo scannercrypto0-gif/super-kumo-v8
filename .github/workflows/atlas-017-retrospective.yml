@@ -18,6 +18,8 @@ on:
       - tests/test_atlas_017_core_source_export.py
       - tests/test_research_forward_core_read.py
       - tools/atlas_core_intake.py
+      - tools/atlas_holdout.py
+      - tests/test_signed_holdout.py
 permissions:
   contents: read
 jobs:
@@ -40,7 +42,7 @@ jobs:
           python-version: '3.12'
       - run: python -m pip install pytest==9.0.2
       - run: git fetch --no-tags origin 9b60eb00aa890ecbd7e617925896e02963c1b5e3
-      - run: python -B -m pytest -q tests/test_atlas_017_research.py tests/test_atlas_017_owner_one_shot.py tests/test_atlas_017_core_source_export.py tests/test_research_forward_core_read.py
+      - run: python -B -m pytest -q tests/test_signed_holdout.py tests/test_atlas_017_research.py tests/test_atlas_017_owner_one_shot.py tests/test_atlas_017_core_source_export.py tests/test_research_forward_core_read.py
       - run: python -B tests/check_generic_h_real_research_authority.py
       - name: Parse owner one-shot PowerShell (Windows only)
         if: runner.os == 'Windows'

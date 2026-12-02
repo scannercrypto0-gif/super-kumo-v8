@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 from time import time_ns
 
-from tools.atlas_holdout import HOLDOUT_START_MS
+from tools.atlas_holdout import required_holdout
 
 from tools.realtime_market_feed.atlas_integration import _verified_projection, _verify_reconciliation
 from tools.realtime_market_feed.close_dispatch import query_export, valid_forward_partition
@@ -40,7 +40,7 @@ def read_core_input(request_path, request_pin, *, now_ms=None):
           and 0 <= begin < end <= as_of <= now < expiry and 0 < holdout and 0 < max_age,
           "CORE_INPUT_TIME_SCOPE")
 
-    _need(holdout == HOLDOUT_START_MS, "CORE_INPUT_HOLDOUT_SCOPE")
+    _need(holdout == required_holdout(), "CORE_INPUT_HOLDOUT_SCOPE")
 
     # A separate, previously verified native receipt binds Warehouse custody.
     parent = read(request["parent"], request["parent_sha256"])

@@ -537,9 +537,9 @@ def _native_daily_context(context, daily_row, warehouse_root):
           and daily_row is not None
           and type(daily_row.get("interval")) is str,
           "DAILY_QUERY_CONTEXT_INVALID")
-    from tools.atlas_holdout import HOLDOUT_START_MS
+    from tools.atlas_holdout import required_holdout
 
-    _need(end <= HOLDOUT_START_MS, "DAILY_NATIVE_HOLDOUT_SCOPE")
+    _need(end <= required_holdout(), "DAILY_NATIVE_HOLDOUT_SCOPE")
     _need(warehouse_root is not None, "NATIVE_WAREHOUSE_ROOT_REQUIRED")
     root = Path(warehouse_root).resolve()
     from aql.warehouse.engine import HistoricalWarehouse

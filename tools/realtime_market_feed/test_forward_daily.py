@@ -358,7 +358,6 @@ def register_synthetic_paper_flow(tmp_path, state):
 def run_synthetic_shadow_flow(tmp_path, state, monkeypatch):
     """Lab proposes a variant, Factory evaluates a fresh cohort, Paper takes that result."""
     from argparse import Namespace
-    from datetime import datetime, timezone
     from time import time_ns
 
     from research_wp_r0.attempt_ledger import AttemptLedger
@@ -388,7 +387,7 @@ def run_synthetic_shadow_flow(tmp_path, state, monkeypatch):
     export = export_and_prepare(fresh, fixture_source=True)
     new_path, new_pin, new_core = state["route_core"](
         "WAREHOUSE", "FACTORY", fresh.escrow_root / "native-query.json", fresh.escrow_root / "custody.json",
-        (begin, end), int(datetime.now(timezone.utc).timestamp() * 1000) - 10000, None)
+        (begin, end), base_core["as_of_ms"], None)
     assert new_core["source_sha256"] == export["export_sha256"]
 
     approval = config / "approval.json"
