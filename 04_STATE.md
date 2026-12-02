@@ -1,3 +1,23 @@
+# Current state — 1 December 2026
+
+This snapshot supersedes earlier status headings below. The historical entries remain dated records. The reviewed `main` is [`8418969e707891792018c3c1862653b9e5a6007c`](https://github.com/scannercrypto0-gif/super-kumo-v8/commit/8418969e707891792018c3c1862653b9e5a6007c).
+
+| Claim | Evidence | Disposition |
+| --- | --- | --- |
+| Fixed Holdout input checks, Core admission, per-close clock freshness | [#364](https://github.com/scannercrypto0-gif/super-kumo-v8/pull/364), [#363](https://github.com/scannercrypto0-gif/super-kumo-v8/pull/363), [#362](https://github.com/scannercrypto0-gif/super-kumo-v8/pull/362) | Engineering changes merged. External trust and automatic clock authority remain separate review items. |
+| Signed cutoff and bound clock receipts | [#365](https://github.com/scannercrypto0-gif/super-kumo-v8/pull/365), [#366](https://github.com/scannercrypto0-gif/super-kumo-v8/pull/366) | Open drafts at this snapshot. Exact-head acceptance and Aziz approval remain separate. |
+| December 1 Collector run | [#367](https://github.com/scannercrypto0-gif/super-kumo-v8/pull/367) | Owner reported 319 bars and clean shutdown. Original receipts remain unverified. The bars include time outside the slot. |
+| Historical 635-second clock observation | October addendum below | Historical measurement. Current clock qualification remains unverified. |
+| R09 legacy credential | [Risk register](08_RISKS.md) and [decision log](03_DECISIONS.md) | OPEN — UNREMEDIATED — CRITICAL/UNRESOLVED. **OWNER-REPORTED LEGACY DISPOSITION - OWNER-ACCEPTED, NOT REMEDIATED**. |
+| Continuous operation and scientific approval | [Qualification specification](docs/research/strategy-qualification.md) | Continuous Operation BLOCKED. Real PIT/OOS and qualified Paper remain unproven. |
+| Current execution authority | Owner's December 1 handoff and consolidated audit order | Draft remediation only. Historical G0 approval below applies to its recorded scope. Round 10 G0 approval remains open. |
+
+This reconciliation uses the consolidated order and supplied AUDIT responses for Rounds 6 and 9. The three original external reports and the Round 8 source are unavailable. The supplied AUDIT evidence records green CI on the exact baseline above ([commit checks](https://github.com/scannercrypto0-gif/super-kumo-v8/commit/8418969e707891792018c3c1862653b9e5a6007c/checks)): G1 on Ubuntu and Windows, four realtime offline matrix jobs, and the disposable PostgreSQL sandbox job.
+
+- **Passed:** Those CI jobs succeeded within their configured test scope.
+- **Skipped:** Platform-inapplicable cases can skip within a green job. The optional live Binance REST case is disabled unless explicitly enabled. Exact per-job skip counts and individual baseline run IDs are unavailable in the supplied evidence. The separately linked [G1 run for the earlier #368 head](https://github.com/scannercrypto0-gif/super-kumo-v8/actions/runs/46676476865) applies to `2581fbb6`.
+- **Not executed by this evidence:** Live collection, Supabase cloud validation, original slot receipt inspection, and prospective PIT/OOS qualification.
+
 ## Current execution addendum - 2026-10-24 (Draft PR, not merged)
 
 Verified main baseline: 8e8690e58451e4fdd38f3e5e5f3cc89817e59c26. G0 is

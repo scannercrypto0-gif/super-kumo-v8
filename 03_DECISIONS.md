@@ -1138,3 +1138,15 @@ the existing warehouse; no additional database/service. Reads fail closed on
 missing or inconsistent provenance. Architecture and acceptance boundaries are
 in docs/research/warehouse-registry.md. This decision does not grant merge,
 owner-host execution, task/WS changes, PIT/trading eligibility or G0 promotion.
+
+## 1 December 2026 — Owner decisions and evidence outstanding
+
+At 16:26, Aziz said: «بالتهيالي ده تبع نسخه قديمه من السيستم مش محتاجينها، ممكن تتجاهلها، مش شايفها مشكله كبيرة». R09 disposition is **OWNER-REPORTED LEGACY DISPOSITION - OWNER-ACCEPTED, NOT REMEDIATED** and remains **OPEN — UNREMEDIATED — CRITICAL/UNRESOLVED**. Aziz believes the credential belongs to an old version, considers the issue minor, and suggested ignoring it. The label records his position on that proposed action only. Security-risk acceptance and credential safety are unconfirmed. Credential identity remains unverified, and issuer-side revocation, rotation, and technical remediation have no verified evidence. Any revocation, rotation, or technical closure requires Aziz's explicit approval and verifiable evidence.
+
+| Decision | Evidence and missing requirement | Options and engineering consequence |
+| --- | --- | --- |
+| MarketBar, REST finality, queue and storage conflict policy | AUDIT round 6 identifies behaviors and test gaps. Controlled characterization remains necessary. | Preserve behavior pending characterization (recommended), or review a separately approved contract change after results. |
+| Retention | Existing storage limits do not establish an approved retention plan. Capacity and restore measurements remain open. | Preserve current evidence (recommended), or approve a retention design after measuring restore dependencies. |
+| CI and Ruff/Mypy status | Workflow inventory and scope evidence are needed before enforcing new checks. | Keep checks advisory during evaluation (recommended), or explicitly approve a required check. |
+| Authorization, clock, witness and Holdout | Existing protections remain in force. External trust, exact-head approvals, and clock evidence remain separate. | Preserve current boundaries (recommended), or send a scoped change to Aziz and Audit before implementation. |
+| Original-data execution, scientific acceptance, Continuous and G0 | December 1 is owner-reported. Independent original evidence and scientific PIT/OOS are missing. | Keep authorizations pending (recommended). Each activation requires its own evidence and explicit approval. |
