@@ -14,7 +14,8 @@ import time
 from zipfile import ZipFile
 
 from .engine import HistoricalWarehouse, parse_archive, DAY, MAX_CSV
-from .source import KEY, MAX_ZIP, archive_window
+from .source import MAX_ZIP, archive_window
+from .symbols import DEFAULT_SYMBOL
 from .storage import canonical, need, seal
 
 SEPT_KEY = 'data/spot/monthly/klines/BTCUSDT/1m/BTCUSDT-1m-2017-09.zip'
@@ -31,11 +32,11 @@ def _finite_nonnegative(value):
         return False
 
 
-def diagnose_archive(raw, checksum, key, *, observed_ms):
+def diagnose_archive(raw, checksum, key, *, observed_ms, symbol=DEFAULT_SYMBOL):
     """Invoke real admission first; independently localize its native-row error."""
     need(len(raw) <= MAX_ZIP and len(checksum) <= 512, 'DIAGNOSTIC_INPUT_BOUND')
     try:
-        projected, meta = parse_archive(raw, checksum, key, observed_ms)
+        projected, meta = parse_archive(raw, checksum, key, observed_ms, symbol=symbol)
     except (ValueError, InvalidOperation) as exc:
         error = str(exc)
     else:
@@ -54,7 +55,7 @@ def diagnose_archive(raw, checksum, key, *, observed_ms):
     with ZipFile(BytesIO(raw)) as archive:
         member = archive.read(archive.infolist()[0])
     need(len(member) <= MAX_CSV, 'DIAGNOSTIC_MEMBER_BOUND')
-    start, end = archive_window(key)
+    start, end = archive_window(key, symbol=symbol)
     unit = 1000 if start >= 1735689600000 else 1
     failures, previous, count = [], None, 0
     gaps = []

@@ -13,6 +13,7 @@ from urllib.request import Request, build_opener, HTTPRedirectHandler
 from xml.etree import ElementTree as ET
 import os
 
+from .symbols import DEFAULT_SYMBOL, require_symbol
 from .storage import need, seal
 
 
@@ -38,7 +39,16 @@ class TransferBudget:
 
 HOST = 'https://data.binance.vision/'
 LIST_HOST = 'https://s3-ap-northeast-1.amazonaws.com/data.binance.vision'
-KEY = re.compile(r'data/spot/(monthly|daily)/klines/BTCUSDT/1m/(BTCUSDT-1m-(\d{4}-\d{2}(?:-\d{2})?)\.zip)')
+
+
+def archive_key_pattern(symbol=DEFAULT_SYMBOL):
+    symbol = re.escape(require_symbol(symbol))
+    return re.compile(
+        rf'data/spot/(monthly|daily)/klines/{symbol}/1m/({symbol}-1m-(\d{{4}}-\d{{2}}(?:-\d{{2}})?)\.zip)'
+    )
+
+
+KEY = archive_key_pattern()
 MAX_ZIP = 64 * 1024 * 1024
 MAX_XML = 4 * 1024 * 1024
 
@@ -49,7 +59,9 @@ class NoRedirect(HTTPRedirectHandler):
 
 
 class VisionHTTP:
-    def __init__(self, *, authority, opener=None, budget=None):
+    def __init__(self, *, authority, opener=None, budget=None, symbol=DEFAULT_SYMBOL):
+        self._symbol = require_symbol(symbol)
+        self._key_pattern = archive_key_pattern(self.symbol)
         need(type(authority) is dict and all(type(authority.get(k)) is str
              and authority[k].strip() for k in ('bulk_download_ref', 'source_rights_ref',
                                                'network_permission_ref')), 'SOURCE_AUTHORIZATION_REQUIRED')
@@ -58,6 +70,10 @@ class VisionHTTP:
         self.last = 0.0
         self.budget = budget
         self.checksums = {}
+
+    @property
+    def symbol(self):
+        return self._symbol
 
     def open(self, url, headers=None):
         need(url.startswith(HOST + 'data/spot/') or url.startswith(LIST_HOST + '?'),
@@ -75,8 +91,9 @@ class VisionHTTP:
         return self.budget.read(response, maximum) if self.budget else response.read(maximum)
 
     def publisher_pin(self, key):
-        need(KEY.fullmatch(key) is not None, "ARCHIVE_KEY_INVALID")
-        name = KEY.fullmatch(key).group(2)
+        match = self._key_pattern.fullmatch(key)
+        need(match is not None, "ARCHIVE_KEY_INVALID")
+        name = match.group(2)
         checksum = self.small(HOST + key + ".CHECKSUM", 512)
         matched = re.fullmatch(rb"([a-fA-F0-9]{64})[ \t]+\*?" + re.escape(name.encode()) + rb"\s*", checksum)
         need(matched is not None, "PUBLISHER_CHECKSUM_SCHEMA")
@@ -99,7 +116,7 @@ class VisionHTTP:
         """List all monthly and daily keys, keeping snapshot completeness explicit."""
         out = []
         for cadence in ('monthly', 'daily'):
-            prefix = f'data/spot/{cadence}/klines/BTCUSDT/1m/'
+            prefix = f'data/spot/{cadence}/klines/{self.symbol}/1m/'
             token = None
             seen = set()
             for _ in range(100):
@@ -114,9 +131,9 @@ class VisionHTTP:
                     return None if found is None else found.text
                 for item in root.findall('{*}Contents'):
                     key = txt(item, 'Key')
-                    if not key or not KEY.fullmatch(key):
+                    if not key or not self._key_pattern.fullmatch(key):
                         continue
-                    start, end = archive_window(key)
+                    start, end = archive_window(key, symbol=self.symbol)
                     if end <= now_ms:
                         size = int(txt(item, 'Size'))
                         need(0 < size <= MAX_ZIP, 'SOURCE_ZIP_BOUND')
@@ -133,8 +150,10 @@ class VisionHTTP:
         return sorted(out, key=lambda r: (r['start_ms'], r['key']))
 
     def acquire(self, warehouse, key, *, expected_size=None):
-        need(KEY.fullmatch(key) is not None, 'ARCHIVE_KEY_INVALID')
-        name = KEY.fullmatch(key).group(2)
+        need(warehouse.symbol == self.symbol, 'WAREHOUSE_SOURCE_SYMBOL_MISMATCH')
+        match = self._key_pattern.fullmatch(key)
+        need(match is not None, 'ARCHIVE_KEY_INVALID')
+        name = match.group(2)
         if key not in self.checksums:
             self.publisher_pin(key)
         checksum = self.checksums.pop(key)
@@ -192,8 +211,8 @@ class VisionHTTP:
         return final, checksum
 
 
-def archive_window(key):
-    m = KEY.fullmatch(key)
+def archive_window(key, *, symbol=DEFAULT_SYMBOL):
+    m = archive_key_pattern(symbol).fullmatch(key)
     need(m is not None, 'ARCHIVE_KEY_INVALID')
     token = m.group(3)
     need((m.group(1) == 'daily') == (len(token) == 10), 'ARCHIVE_CADENCE_INVALID')
