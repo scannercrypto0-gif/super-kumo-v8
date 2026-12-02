@@ -7,14 +7,16 @@ from __future__ import annotations
 
 import json
 
+from aql.research_capture_authorization import (
+    CaptureAuthorizationExpired, capture_authorization_remaining, require_capture_authorization,
+)
 from aql.research_capture_spool import seal_capture
 from aql.research_ws_1m_ingest import project_closed_1m_frame
 
 
-def collect_authorized_1m(*, reader, clock_ms, spool_dir, authorization,
+def collect_authorized_1m(*, reader, clock_ms, spool_dir,
                           frame_limit=5, event_limit=200, alignment_minutes=1):
-    if authorization != "OWNER_AUTHORIZED_ORIGINAL_1M_RESEARCH_CAPTURE":
-        raise ValueError("ORIGINAL_CAPTURE_AUTHORIZATION_REQUIRED")
+    expires_at = require_capture_authorization()
     if not callable(reader) or not callable(clock_ms):
         raise ValueError("INJECTED_READER_AND_CLOCK_REQUIRED")
     if (type(frame_limit) is not int or not 1 <= frame_limit <= 1440
@@ -26,8 +28,23 @@ def collect_authorized_1m(*, reader, clock_ms, spool_dir, authorization,
     first = None
     last_received = None
     for _ in range(event_limit):
-        kind, raw = reader()
-        received = clock_ms()
+        try:
+            capture_authorization_remaining(expires_at)
+            try:
+                kind, raw = reader()
+            except CaptureAuthorizationExpired:
+                raise
+            except Exception:
+                capture_authorization_remaining(expires_at)
+                raise
+            received = clock_ms()
+            capture_authorization_remaining(expires_at)
+        except CaptureAuthorizationExpired as exc:
+            if frames:
+                exc.partial_capture = seal_capture(
+                    spool_dir, frames, last_received, max_frames=frame_limit,
+                )
+            raise
         if type(received) is not int or received < 0:
             raise ValueError("CAPTURE_CLOCK_INVALID")
         if kind != "text":
