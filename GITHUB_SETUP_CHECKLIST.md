@@ -11,4 +11,4 @@
 - [ ] Open initial WP-000 governance issue and WP-001 data-contract issue.
 - [ ] Keep secrets out of git history; rotate any previously exposed tokens.
 
-Verified 2026-10-20: public main and bootstrap files are present; Issue #1 is open. Other unchecked items remain unverified or pending. G0 is OPEN.
+Verified 2026-10-20: public main and bootstrap files are present; Issue #1 was open at verification. Other unchecked items remain unverified or pending. The gate was then awaiting sign-off.

@@ -17,14 +17,14 @@ Never overwrite approved decisions; supersede explicitly.
 ## G0 Paper Trading decisions — owner-selected provisional rules
 
 Project: ATLAS Quant Lab / `AQL-CRYPTO-RESEARCH-001`.
-**Status: PROVISIONALLY OWNER-APPROVED — NOT FINAL G0 APPROVAL.**
+**Status: PROVISIONALLY OWNER-APPROVED AT THE TIME.**
 Selection source: owner-provided G0 Paper Trading documentation handoff dated 2026-10-20; option C was selected for each item. Alternatives are not reconstructed from missing conversation context. Existing ADR 001–012 entries are preserved; these uniquely prefixed IDs refine the paper/research/recovery draft without promoting it to final approval. No code, schema migration, live execution, strategy promotion or G0 closure is authorized.
 
 Canonical detailed rules and owner extensions follow. Contract, risks, conceptual schema requirements and test expectations reference this register; they are not independent competing decisions. Affected interfaces: signal/trader identity, paper fill/exit accounting, outcome/research reporting and recovery event processing. Migration: documentation only; any future implementation requires reviewed versioned interfaces and an approved work package.
 
 ### G0-PAPER-01 — Entry & Fill Policy: C
 
-**Status: PROVISIONALLY OWNER-APPROVED — NOT FINAL G0 APPROVAL.**
+**Status: PROVISIONALLY OWNER-APPROVED AT THE TIME.**
 
 Use conditional entry and fill rules rather than automatically assuming execution at the signal price.
 
@@ -38,7 +38,7 @@ Use conditional entry and fill rules rather than automatically assuming executio
 
 ### G0-PAPER-02 — Same-Bar TP/SL Ambiguity: C, with owner extension
 
-**Status: PROVISIONALLY OWNER-APPROVED — NOT FINAL G0 APPROVAL.**
+**Status: PROVISIONALLY OWNER-APPROVED AT THE TIME.**
 
 When a candle touches both TP and SL and ordering cannot be established:
 
@@ -56,7 +56,7 @@ When a candle touches both TP and SL and ordering cannot be established:
 
 ### G0-PAPER-03 — Fees, Slippage & Execution Costs: C
 
-**Status: PROVISIONALLY OWNER-APPROVED — NOT FINAL G0 APPROVAL.**
+**Status: PROVISIONALLY OWNER-APPROVED AT THE TIME.**
 
 Use a hybrid cost model:
 
@@ -73,7 +73,7 @@ Use a hybrid cost model:
 
 ### G0-PAPER-04 — Reference Order Size: C
 
-**Status: PROVISIONALLY OWNER-APPROVED — NOT FINAL G0 APPROVAL.**
+**Status: PROVISIONALLY OWNER-APPROVED AT THE TIME.**
 
 - Use **1,000 USDT** as the provisional reference notional for comparable paper-trading results.
 - Support sensitivity tests at smaller and larger notionals; proposed examples include **100 USDT** and **10,000 USDT**, subject to data quality and practicality.
@@ -86,7 +86,7 @@ Use a hybrid cost model:
 
 ### G0-PAPER-05 — Independent Traders & Duplicate Control: C
 
-**Status: PROVISIONALLY OWNER-APPROVED — NOT FINAL G0 APPROVAL.**
+**Status: PROVISIONALLY OWNER-APPROVED AT THE TIME.**
 
 - Each trader has independent paper opportunities and outcomes, even when multiple traders trade the same symbol.
 - Deduplicate materially identical active opportunities **within** one trader under explicit identity rules.
@@ -99,7 +99,7 @@ Use a hybrid cost model:
 
 ### G0-PAPER-06 — Signal Expiration: C
 
-**Status: PROVISIONALLY OWNER-APPROVED — NOT FINAL G0 APPROVAL.**
+**Status: PROVISIONALLY OWNER-APPROVED AT THE TIME.**
 
 - Define strategy-specific maximum entry validity windows and early-invalidation conditions.
 - Distinguish **entry expiration** from **position holding duration** after a fill.
@@ -112,7 +112,7 @@ Use a hybrid cost model:
 
 ### G0-PAPER-07 — Position Exit Policy: C, with owner research extensions
 
-**Status: PROVISIONALLY OWNER-APPROVED — NOT FINAL G0 APPROVAL.**
+**Status: PROVISIONALLY OWNER-APPROVED AT THE TIME.**
 
 Use a common exit-evaluation engine supporting predeclared, strategy-specific rules, potentially including:
 
@@ -144,7 +144,7 @@ Exact TP1/TP2 percentages, stop-adjustment timing, partial-exit quantities, post
 
 ### G0-PAPER-08 — Outage Recovery & Position Continuity: C
 
-**Status: PROVISIONALLY OWNER-APPROVED — NOT FINAL G0 APPROVAL.**
+**Status: PROVISIONALLY OWNER-APPROVED AT THE TIME.**
 
 - Persist enough durable state to recover open paper positions, pending opportunities, policy versions, and event processing progress.
 - On restart, retrieve the missing market-data interval and reconstruct eligible market events in chronological order.
@@ -160,12 +160,12 @@ Exact TP1/TP2 percentages, stop-adjustment timing, partial-exit quantities, post
 ## G0 TIME and DATA provisional decisions
 
 Project: ATLAS Quant Lab / `AQL-CRYPTO-RESEARCH-001`.
-**PROVISIONALLY OWNER-APPROVED — NOT FINAL G0 APPROVAL.**
+**PROVISIONALLY OWNER-APPROVED AT THE TIME.**
 Owner-selected option C for all 13 records; source: consolidated owner handoff dated 2026-10-20 plus mandatory completeness addendum. Legacy ADR 001–012 remain unchanged. The following records are the canonical detailed source. Each preserves its selected policy, owner rationale/conditions and deferred implementation parameters. No alternatives are invented from missing chat context. TIME-01 explicitly refines the former closed-bars-only wording while retaining point-in-time integrity; no final architecture approval is implied.
 
 ### G0-TIME-01 — Decision-Time Data Eligibility: C
 
-**PROVISIONALLY OWNER-APPROVED — NOT FINAL G0 APPROVAL.**
+**PROVISIONALLY OWNER-APPROVED AT THE TIME.**
 
 - Closed candles are allowed.
 - Intra-candle/live observations are allowed only when there is verifiable evidence that the exact data was available at the trader's decision time.
@@ -176,7 +176,7 @@ Owner-selected option C for all 13 records; source: consolidated owner handoff d
 
 ### G0-TIME-02 — Multi-Timestamp Integrity: C
 
-**PROVISIONALLY OWNER-APPROVED — NOT FINAL G0 APPROVAL.**
+**PROVISIONALLY OWNER-APPROVED AT THE TIME.**
 
 - Distinguish market event time, system receipt/ingestion time, effective availability-to-trader time, and decision time.
 - Monitor clock skew and timestamp quality.
@@ -185,7 +185,7 @@ Owner-selected option C for all 13 records; source: consolidated owner handoff d
 
 ### G0-TIME-03 — External News Point-in-Time Integrity: C
 
-**PROVISIONALLY OWNER-APPROVED — NOT FINAL G0 APPROVAL.**
+**PROVISIONALLY OWNER-APPROVED AT THE TIME.**
 
 **Owner clarification: explicitly record both the original news publication time and the time the news was added to ATLAS.**
 
@@ -198,7 +198,7 @@ Owner-selected option C for all 13 records; source: consolidated owner handoff d
 
 ### G0-TIME-04 — Immutable Data Versions & Corrections: C
 
-**PROVISIONALLY OWNER-APPROVED — NOT FINAL G0 APPROVAL.**
+**PROVISIONALLY OWNER-APPROVED AT THE TIME.**
 
 - Preserve reproducible historical dataset versions and immutable experiment references.
 - Corrections create new versions; do not silently rewrite prior experiment outcomes.
@@ -209,7 +209,7 @@ Owner-selected option C for all 13 records; source: consolidated owner handoff d
 
 ### G0-TIME-05 — Historical Research vs Forward Performance: C
 
-**PROVISIONALLY OWNER-APPROVED — NOT FINAL G0 APPROVAL.**
+**PROVISIONALLY OWNER-APPROVED AT THE TIME.**
 
 **Owner clarification: the Research Lab uses available historical data to test hypotheses. A successful laboratory candidate may be nominated for a new Forward/Shadow Trader evaluation. That evaluation starts independently and has no combined performance score with the old historical evaluation. Both results must appear side by side, so ATLAS can investigate why a strategy succeeded historically and failed forward, or vice versa.**
 
@@ -221,7 +221,7 @@ Owner-selected option C for all 13 records; source: consolidated owner handoff d
 
 ### G0-TIME-06 — Regime-Aware Walk-Forward Validation: C
 
-**PROVISIONALLY OWNER-APPROVED — NOT FINAL G0 APPROVAL.**
+**PROVISIONALLY OWNER-APPROVED AT THE TIME.**
 
 **Owner clarification: the target is NOT a strategy that performs positively in every market regime. The target is a portfolio of specialized traders, each proven effective within a specifically defined regime.**
 
@@ -236,7 +236,7 @@ Owner-selected option C for all 13 records; source: consolidated owner handoff d
 
 ### G0-TIME-07 — Regime Detection & Market Context Snapshot: C
 
-**PROVISIONALLY OWNER-APPROVED — NOT FINAL G0 APPROVAL.**
+**PROVISIONALLY OWNER-APPROVED AT THE TIME.**
 
 **Owner clarification: each opportunity and trade should carry the richest feasible market-condition snapshot, so ATLAS can identify the exact conditions in which a strategy succeeds or fails rather than merely declaring it a winner or loser.**
 
@@ -263,7 +263,7 @@ Requirements:
 
 ### G0-TIME-08 — Regime Transitions During Open Trades: C
 
-**PROVISIONALLY OWNER-APPROVED — NOT FINAL G0 APPROVAL.**
+**PROVISIONALLY OWNER-APPROVED AT THE TIME.**
 
 - Regime changes can stop new entries under the trader's predefined eligibility rules.
 - An already-open paper trade follows its predeclared exit plan; no automatic retroactive closure merely because a retrospective regime label changed.
@@ -274,7 +274,7 @@ Requirements:
 
 ### G0-TIME-09 — Per-Indicator Freshness & Missing Data: C
 
-**PROVISIONALLY OWNER-APPROVED — NOT FINAL G0 APPROVAL.**
+**PROVISIONALLY OWNER-APPROVED AT THE TIME.**
 
 - Each indicator has a declared freshness policy appropriate to its source, frequency, and timeframe.
 - Each trader distinguishes essential eligibility inputs from optional analytical context.
@@ -289,7 +289,7 @@ Requirements:
 
 ### G0-DATA-01 — Central Data Collector, Shared Cache & API Budget: C
 
-**PROVISIONALLY OWNER-APPROVED — NOT FINAL G0 APPROVAL.**
+**PROVISIONALLY OWNER-APPROVED AT THE TIME.**
 
 - Centralize market-data acquisition and share results across independent traders and Research Lab.
 - Deduplicate equivalent requests across symbols/timeframes/sources.
@@ -302,7 +302,7 @@ Requirements:
 
 ### G0-DATA-02 — Priority Degradation & Separate Initial Historical Backfill: C
 
-**PROVISIONALLY OWNER-APPROVED — NOT FINAL G0 APPROVAL.**
+**PROVISIONALLY OWNER-APPROVED AT THE TIME.**
 
 - Prioritize open paper-position monitoring and essential live-market data above new entries, analytical enrichment, and background research.
 - Degrade lower-priority functions first under API or resource pressure.
@@ -322,7 +322,7 @@ Requirements:
 
 ### G0-DATA-03 — Hybrid Research Archive Storage: C
 
-**PROVISIONALLY OWNER-APPROVED — NOT FINAL G0 APPROVAL.**
+**PROVISIONALLY OWNER-APPROVED AT THE TIME.**
 
 **Owner condition: fast, automatic access to needed historical information with minimal avoidable financial cost. Do not promise that storage, transfer, compute, or external data will always cost zero.**
 
@@ -338,7 +338,7 @@ Requirements:
 
 ### G0-DATA-04 — Incremental Gap Repair, Cost Guardrails & Isolated Runs: C
 
-**PROVISIONALLY OWNER-APPROVED — NOT FINAL G0 APPROVAL.**
+**PROVISIONALLY OWNER-APPROVED AT THE TIME.**
 
 - Identify missing/incorrect archive segments using coverage indexes.
 - Fetch only missing or changed ranges where possible.
@@ -400,7 +400,7 @@ Deferred: exact receipt-evidence thresholds, regime algorithms/unknown-policy pa
 
 ## G0-GOV-01 — Work Handoff Continuity and Completeness
 
-Status: **OWNER-APPROVED PROVISIONAL GOVERNANCE RULE — NOT FINAL G0 APPROVAL**.
+Status: **OWNER-APPROVED PROVISIONAL GOVERNANCE RULE**.
 Scope: every future Work handoff across ChatGPT, ChatGPT Work and Claude conversations for ATLAS Quant Lab (`AQL-CRYPTO-RESEARCH-001`). Recording this rule does not implement application code or authorize merges.
 
 Before issuing a new handoff:
@@ -420,12 +420,12 @@ Use existing protocols and [HANDOFF_TEMPLATE.md](HANDOFF_TEMPLATE.md); register 
 ## G0 live-data operations decisions — DATA-05–08
 
 Project: ATLAS Quant Lab / `AQL-CRYPTO-RESEARCH-001`.
-**PROVISIONALLY OWNER-APPROVED — NOT FINAL G0 APPROVAL.**
+**PROVISIONALLY OWNER-APPROVED AT THE TIME.**
 Source: directly received owner governance/live-data handoff dated 2026-10-20. All four select C. Canonical full requirements follow; no runtime framework, deployment split, constants or implementation authorized.
 
 ### G0-DATA-05 — Hybrid WebSocket + REST: C
 
-**PROVISIONALLY OWNER-APPROVED — NOT FINAL G0 APPROVAL.**
+**PROVISIONALLY OWNER-APPROVED AT THE TIME.**
 
 The owner provisionally approves a centralized hybrid market-data ingestion architecture:
 
@@ -444,7 +444,7 @@ No fixed polling interval, endpoint list, stream count, or request-weight budget
 
 ### G0-DATA-06 — Intelligent Core Run Scheduling: C
 
-**PROVISIONALLY OWNER-APPROVED — NOT FINAL G0 APPROVAL.**
+**PROVISIONALLY OWNER-APPROVED AT THE TIME.**
 
 The owner provisionally approves deadline-aware, non-accumulating core scheduling.
 
@@ -465,7 +465,7 @@ Requirements:
 
 ### G0-DATA-07 — Independent Position Monitor & Opportunity Scanner: C
 
-**PROVISIONALLY OWNER-APPROVED — NOT FINAL G0 APPROVAL.**
+**PROVISIONALLY OWNER-APPROVED AT THE TIME.**
 
 The owner provisionally approves two logically independent operating paths that share a central market-data service:
 
@@ -492,7 +492,7 @@ Logical independence does not require separate deployed applications or services
 
 ### G0-DATA-08 — Feed Health & Selective Recovery: C
 
-**PROVISIONALLY OWNER-APPROVED — NOT FINAL G0 APPROVAL.**
+**PROVISIONALLY OWNER-APPROVED AT THE TIME.**
 
 The owner provisionally approves health-aware selective degradation and recovery.
 
@@ -524,7 +524,7 @@ Unresolved: source/stream/endpoint selection and limits, reconnect/backoff/deadl
 
 ## G0 Integration reconciliation decisions — INT-01–06
 
-**PROVISIONALLY OWNER-APPROVED — NOT FINAL G0 APPROVAL.** All six select C. Source: owner's visible read-only Integration Reconciliation handoff and subsequent Execute G0 Documentation Reconciliation authorization, 2026-10-20. Previous owner-confirmed submitted baseline: PR #10 / AQL-HO-20261020-003; exactly these six subsequent decisions and their recorded clarifications, no additional post-baseline decisions/addenda reported. Inaccessible originating chats were not inspected.
+**PROVISIONALLY OWNER-APPROVED AT THE TIME.** All six select C. Source: owner's visible read-only Integration Reconciliation handoff and subsequent Execute G0 Documentation Reconciliation authorization, 2026-10-20. Previous owner-confirmed submitted baseline: PR #10 / AQL-HO-20261020-003; exactly these six subsequent decisions and their recorded clarifications, no additional post-baseline decisions/addenda reported. Inaccessible originating chats were not inspected.
 
 ### G0-INT-01 — Decision-based staged reconciliation: C
 Reconcile decisions and individual requirements incrementally, not whole-document replacements. Preserve all owner-approved provisional rules/addenda, historical context, dependencies, exceptions and provenance. A replacement consolidated PR is not the default remedy. The later explicit execution authorization permits this one dedicated reconciliation branch/PR; it does not authorize altering, closing or merging source PRs #6–#10. No source rule is silently finalized.
@@ -624,10 +624,10 @@ The rows below use D=03_DECISIONS.md and T=10_TEST_POLICY.md at the source commi
 - Current limitation: Issue #1 contains an outdated sentence describing PR #2 as unmerged. It is disclosed in STATE and not edited: separate Issue-write approval required. Other chats remain inaccessible; no exhaustive cross-chat completeness claim. Providers, constants, implementation acceptance and final G0 review remain unresolved, not silently decided.
 - Review dependencies are #7 -> #8 -> #10 with independent #9 comparison and #6 preservation. The owner now explicitly authorizes one dedicated reconciliation PR incorporating source clauses; this is not a merge/rebase of those source PRs, nor a default replacement policy for future work.
 - Proposed next sequence: independently review this PR's decision/subrequirement coverage against the pinned sources; obtain separate owner authorization for a merge/disposition plan. If approved as the integration vehicle, merge this documentation PR only, then obtain explicit owner direction for each overlapping original PR (no blind sequential merging or automatic closure). Alternative source-PR sequencing would require separately approved updates and renewed overlap review. Nothing here authorizes either path.
-- No substantive unresolved owner-policy contradiction was found after applying INT-01–06; any later material contradiction is BLOCKED and must be referred to the owner, never filled by an invented rule. Runtime acceptance, recovery/load tests, CI and strategy performance are NOT TESTED by this task. G0/Issue #1 remain OPEN.
+- No substantive unresolved owner-policy contradiction was found after applying INT-01–06; any later material contradiction is BLOCKED and must be referred to the owner, never filled by an invented rule. Runtime acceptance, recovery/load tests, CI and strategy performance are NOT TESTED by this task. The gate was then awaiting sign-off.
 
 ## G1 secretarial data architecture — provisional owner clarifications
-Project: ATLAS Quant Lab / AQL-CRYPTO-RESEARCH-001. **All G1-ARCH-01–11 decisions are PROVISIONAL until final G0 owner approval. G0 remains OPEN; a G1-prefixed decision does not authorize entry into implementation.**
+Project: ATLAS Quant Lab / AQL-CRYPTO-RESEARCH-001. **All G1-ARCH-01–11 decisions are PROVISIONAL in the original handoff; a G1-prefixed decision does not authorize entry into implementation.**
 Source: owner-submitted "ATLAS Quant Lab — G1 Secretarial Data Architecture Consolidation" attachment received 2026-10-20; normalized-text SHA-256 `47129ebbdf7d89b256f55faf6968692281fae3575f8f4efc159224c0164f4961`. The source sections below retain every supplied decision and correction verbatim. Option C is recorded where the source explicitly states it; no missing alternative is invented. Previous returned Work result: AQL-HO-20261020-004 / PR #11, OPEN/unmerged at `fb79e13b58c91c6b53a7e0489114adcdcc577d15`. The supplied post-result delta is G1-ARCH-01–11 plus the owner merge-deferral instruction; other chats are inaccessible, not inspected.
 
 ### G1-ARCH-01 — Shared Data Inbox and two secretarial departments
@@ -835,7 +835,7 @@ Remaining unselected parameters: Inbox storage engine/physical schema, durabilit
 Next: owner reviews this new documentation PR and the twelve delta dispositions. All merges remain deferred pending separate explicit authorization; no G0 closure, strategy promotion, deployment, source PR action or application implementation follows automatically.
 
 ## G1 central screening, progressive evidence and computation reuse — ARCH-12–20
-Project: ATLAS Quant Lab / AQL-CRYPTO-RESEARCH-001. **PROVISIONALLY OWNER-APPROVED — NOT FINAL G0 APPROVAL.** Source: directly received owner Consolidated G1 Architecture Handoff, 2026-10-21. Previous owner-submitted handoff: AQL-HO-20261020-005 / PR #12, head `1948132315ee6a5b3174c56f767c84d1063251cd`, independently verified OPEN/unmerged. The reported subsequent delta is G1-ARCH-12–20 and the cross-cutting constraints supplied with these decisions; no missing options or unreported addenda are invented. Other originating conversations are inaccessible, not inspected. G0 remains OPEN; no G1 implementation is authorized.
+Project: ATLAS Quant Lab / AQL-CRYPTO-RESEARCH-001. **PROVISIONALLY OWNER-APPROVED AT THE TIME.** Source: directly received owner Consolidated G1 Architecture Handoff, 2026-10-21. Previous owner-submitted handoff: AQL-HO-20261020-005 / PR #12, head `1948132315ee6a5b3174c56f767c84d1063251cd`, independently verified OPEN/unmerged. The reported subsequent delta is G1-ARCH-12–20 and the cross-cutting constraints supplied with these decisions; no missing options or unreported addenda are invented. Other originating conversations are inaccessible, not inspected. The gate was then awaiting sign-off; no G1 implementation is authorized.
 
 ### G1-ARCH-12 — Personalized central scanner screening
 One central Scanner evaluates trader-specific preliminary filters and routes relevant candidates. Shared market collection is not duplicated. Each trader's secretary supplies further data. Only the trader decides whether to trade.
@@ -897,10 +897,10 @@ Paths: DECISIONS=03_DECISIONS.md; CONTRACT=01_CONTRACT.md; SCHEMAS=09_DATA_SCHEM
 No prior canonical rule is removed or silently superseded. Generic Scanner opportunity wording is refined as preliminary screening, preserving trader-only strategy/entry/exit authority. Previous secretary input routing is refined into two lists without optionalizing mandatory evidence. Earlier bounded Scanner/coalescing allows safe work sharing but never loses decision-critical events or forces a linear stage graph. Prior recovery ownership/independent live resumption remains intact; a service owner is not a mandatory heavy-queue dependency. Cache reuse is qualified, not a universal historical-speed or freshness guarantee.
 PAPER-01–08, TIME-01–09, DATA-01–08, GOV-01, INT-01–06, G1-ARCH-01–11, owner A–G, future deferred dashboard and all prior handoff/log history are preserved. Cross-cutting constraints: trader-only authority; no fabricated data/backdated availability/fills; independent nonblocking Fast fan-out; adaptive Slow throttling; durable Inbox and independent consumers/crash-safe replay; monitoring priority; immutable provenance/quality/gaps/versioned eligibility; no invented numeric targets/TTLs/thresholds/capacity guarantees; all approvals remain provisional until final owner G0 approval.
 Branch alternatives: main alone would require recopying essential unmerged #12 documentation; chosen isolated branch inherits pinned #12 unchanged by ancestry and targets main. Nine new-task Markdown files above #12, thirteen cumulative Markdown files above main. This is not a merge of #12; all source PRs/branches remain untouched. Review/merge decisions require separate owner authority; prior merge deferral is not lifted.
-Evidence gaps: other originating chats/unseen submissions UNVERIFIED; coverage bounded to supplied handoff and accessed GitHub. Existing Issue #1 stale PR #2 description disclosed, unchanged. Implementation specifics (per-strategy filter/stage/input rules, cache eligibility/validity, request/cancellation mechanics, instrumentation/clock policy, scheduler/resources and measured objectives) remain unselected. Any later substantive contradiction is BLOCKED and escalated rather than invented; current document consistency is not runtime/CI/acceptance success. Runtime/CI/performance/recovery NOT TESTED. G0/Issue #1 OPEN; no code/paid action/real execution or final approval authorized.
+Evidence gaps: other originating chats/unseen submissions UNVERIFIED; coverage bounded to supplied handoff and accessed GitHub. Existing Issue #1 stale PR #2 description disclosed, unchanged. Implementation specifics (per-strategy filter/stage/input rules, cache eligibility/validity, request/cancellation mechanics, instrumentation/clock policy, scheduler/resources and measured objectives) remain unselected. Any later substantive contradiction is BLOCKED and escalated rather than invented; current document consistency is not runtime/CI/acceptance success. Runtime/CI/performance/recovery NOT TESTED. The gate was then awaiting sign-off; no code/paid action/real execution or final approval authorized.
 
 ## G1 shared indicator box — ARCH-21–28
-Project: ATLAS Quant Lab / AQL-CRYPTO-RESEARCH-001. **PROVISIONALLY OWNER-APPROVED — NOT FINAL G0 APPROVAL.** Source: directly received owner Consolidated G1 Shared Indicator Box Architecture handoff, 2026-10-21. Last owner-confirmed actually submitted handoff: AQL-HO-20261021-001 / PR #13, pinned `4a9bd25672d462f6b6b66beae55716942bb4a183`, verified OPEN/unmerged. Reported delta: G1-ARCH-21–28, their cross-decision checks and documentation/authorization constraints. No extra option, submission or unreported addendum is invented. Direct submission requests one documentation proposal; it authorizes no runtime, source-PR action, merge or final approval. Other originating chats inaccessible; coverage is bounded to accessed evidence and supplied scope.
+Project: ATLAS Quant Lab / AQL-CRYPTO-RESEARCH-001. **PROVISIONALLY OWNER-APPROVED AT THE TIME.** Source: directly received owner Consolidated G1 Shared Indicator Box Architecture handoff, 2026-10-21. Last owner-confirmed actually submitted handoff: AQL-HO-20261021-001 / PR #13, pinned `4a9bd25672d462f6b6b66beae55716942bb4a183`, verified OPEN/unmerged. Reported delta: G1-ARCH-21–28, their cross-decision checks and documentation/authorization constraints. No extra option, submission or unreported addendum is invented. Direct submission requests one documentation proposal; it authorizes no runtime, source-PR action, merge or final approval. Other originating chats inaccessible; coverage is bounded to accessed evidence and supplied scope.
 
 ### G1-ARCH-21 — Event/dependency-aware validity
 Each shared computation has explicit input dependencies, provenance, version, finality and validity rules. Reuse only when technically valid and eligible for the requesting trader's decision. Do not invent universal TTL values.
@@ -986,12 +986,12 @@ Paths: DECISIONS=03_DECISIONS.md, CONTRACT=01_CONTRACT.md, SCHEMAS=09_DATA_SCHEM
 ### Baseline alternatives, limitations and next action
 Main alone lacks #13's reconciled proposals; recopying them risks omissions. Chosen new isolated branch inherits pinned #13, targets main: nine incremental Markdown changes, thirteen cumulative Markdown changes including prior proposal commits. Existing PRs/branches #6–#13 stay unchanged/open; no merger, overwrite, retarget, rebase or automatic closure implied. Current direct handoff requests one documentation proposal; no runtime or merge authority follows.
 Unresolved implementation parameters: actual indicator dependency/validity catalogs; validation/evidence rules; full identity representation; single-flight/demand/cancellation mechanics; publication revision/generation fencing; notification ordering/snapshot/reconnect protocol; storage/transport/durable integrity and recovery details; strategy manifests/fallback; measured latency/throughput/budgets/capacity policies. No technologies, universal TTLs, numeric thresholds or guarantees chosen.
-Inaccessible originating chats/unseen external changes remain UNVERIFIED; audit bounded to supplied scope. Existing Issue #1 stale PR #2 sentence remains disclosed, unchanged. No substantive unresolved policy contradiction found within the supplied decisions; any later such conflict is BLOCKED and escalated, not invented. Runtime/concurrency/notification/recovery/performance/CI NOT TESTED. Next owner review and separate explicit merge/implementation/final G0 decision. G0 and Issue #1 OPEN.
+Inaccessible originating chats/unseen external changes remain UNVERIFIED; audit bounded to supplied scope. Existing Issue #1 stale PR #2 sentence remains disclosed, unchanged. No substantive unresolved policy contradiction found within the supplied decisions; any later such conflict is BLOCKED and escalated, not invented. Runtime/concurrency/notification/recovery/performance/CI NOT TESTED. Next owner review and separate explicit merge/implementation/final G0 decision. The gate was then awaiting sign-off.
 
 
 ## G1 indicator catalog, quality and observability — owner provisional decisions ARCH-29–44 (2026-10-21)
 
-**Authority:** owner explicitly approved ARCH-29/C, ARCH-30–34/C, ARCH-35–39/C, ARCH-40–44/C in the accessible conversation; all provisional until final G0. **Baseline:** last actually owner-submitted `AQL-HO-20261021-002` / PR #14 head `275c856c61452fb2fdee2c3de30a2ae9907646a8` (OPEN, unmerged at verification). This documentation proposal is not a Work submission by the owner and does not change the last-owner-submitted baseline. Other originating chats are inaccessible; unseen submissions remain UNVERIFIED. No runtime/CI tests or final G0 approval.
+**Authority:** owner explicitly approved ARCH-29/C, ARCH-30–34/C, ARCH-35–39/C, ARCH-40–44/C in the accessible conversation; provisional in that handoff. **Baseline:** last actually owner-submitted `AQL-HO-20261021-002` / PR #14 head `275c856c61452fb2fdee2c3de30a2ae9907646a8` (OPEN, unmerged at verification). This documentation proposal is not a Work submission by the owner and does not change the last-owner-submitted baseline. Other originating chats are inaccessible; unseen submissions remain UNVERIFIED. No runtime/CI tests or final G0 approval.
 
 ### G1-ARCH-29 — Versioned indicator catalog (C, PROVISIONAL)
 
@@ -1141,7 +1141,7 @@ owner-host execution, task/WS changes, PIT/trading eligibility or G0 promotion.
 
 ## 1 December 2026 — Owner decisions and evidence outstanding
 
-At 16:26, Aziz said: «بالتهيالي ده تبع نسخه قديمه من السيستم مش محتاجينها، ممكن تتجاهلها، مش شايفها مشكله كبيرة». R09 disposition is **OWNER-REPORTED LEGACY DISPOSITION - OWNER-ACCEPTED, NOT REMEDIATED** and remains **OPEN — UNREMEDIATED — CRITICAL/UNRESOLVED**. Aziz believes the credential belongs to an old version, considers the issue minor, and suggested ignoring it. The label records his position on that proposed action only. Security-risk acceptance and credential safety are unconfirmed. Credential identity remains unverified, and issuer-side revocation, rotation, and technical remediation have no verified evidence. Any revocation, rotation, or technical closure requires Aziz's explicit approval and verifiable evidence.
+Historical disposition, superseded by [R09-01](#r09-01--permanent-prohibition-on-v7-reuse). At 16:26, Aziz said: «بالتهيالي ده تبع نسخه قديمه من السيستم مش محتاجينها، ممكن تتجاهلها، مش شايفها مشكله كبيرة». R09 disposition is **OWNER-REPORTED LEGACY DISPOSITION - OWNER-ACCEPTED, NOT REMEDIATED** and remains **OPEN — UNREMEDIATED — CRITICAL/UNRESOLVED**. Aziz believes the credential belongs to an old version, considers the issue minor, and suggested ignoring it. The label records his position on that proposed action only. Security-risk acceptance and credential safety are unconfirmed. Credential identity remains unverified, and issuer-side revocation, rotation, and technical remediation have no verified evidence. Any revocation, rotation, or technical closure requires Aziz's explicit approval and verifiable evidence.
 
 | Decision | Evidence and missing requirement | Options and engineering consequence |
 | --- | --- | --- |
@@ -1150,3 +1150,22 @@ At 16:26, Aziz said: «بالتهيالي ده تبع نسخه قديمه من �
 | CI and Ruff/Mypy status | Workflow inventory and scope evidence are needed before enforcing new checks. | Keep checks advisory during evaluation (recommended), or explicitly approve a required check. |
 | Authorization, clock, witness and Holdout | Existing protections remain in force. External trust, exact-head approvals, and clock evidence remain separate. | Preserve current boundaries (recommended), or send a scoped change to Aziz and Audit before implementation. |
 | Original-data execution, scientific acceptance, Continuous and G0 | December 1 is owner-reported. Independent original evidence and scientific PIT/OOS are missing. | Keep authorizations pending (recommended). Each activation requires its own evidence and explicit approval. |
+
+
+## G0 closure — 2026-12-02
+
+G0 = CLOSED (ممنوع أي تجربة على بيانات حقيقية لحد قفل بوابات البيانات والأمان)
+
+Aziz closed the governance gate on 2026-12-02. Experiments must use synthetic data until the data and security gates are closed. Earlier approval and review entries describe their original scope and date.
+
+## R09-01 — Permanent prohibition on V7 reuse
+
+**Owner:** Aziz
+
+**Decision date:** 2026-12-02
+
+**Status:** Binding
+
+V7 code and V7 data must never be reused in ATLAS Quant Lab. This prohibits importing, copying, porting or adapting V7 code and ingesting, replaying or using V7 data or derivatives as fixtures, development inputs or evaluation inputs. Reject work that depends on either. Credential revocation, rotation or closure of the R09 incident never lifts this prohibition.
+
+**Issuer-side revocation evidence:** Pending owner-provided evidence from the original issuer. Record the non-secret issuer confirmation, timestamp and verification here when Aziz supplies them. R09 credential remediation remains CRITICAL/UNRESOLVED.

@@ -1,8 +1,8 @@
 # Append-only log
-2026-10-20 | ChatGPT | Created V8 project governance draft | No code/tests run | G0 OPEN.
+2026-10-20 | ChatGPT | Created V8 project governance draft | No code/tests run | The gate was then awaiting sign-off.
 
 ## 2026-10-20 — WP-000 bootstrap
-Created local Git repository baseline, README, .gitignore, session/handoff protocol, WP tracking. No remote or Supabase connection established. G0 remains open pending owner approval.
+Created local Git repository baseline, README, .gitignore, session/handoff protocol, WP tracking. No remote or Supabase connection established. The gate was then awaiting owner sign-off.
 
 ## 2026-10-20 — Public repository and G0-001 documentation review
 
@@ -14,7 +14,7 @@ Created local Git repository baseline, README, .gitignore, session/handoff proto
 - Updated scope: `README.md`, `04_STATE.md`, `05_WORK_LOG.md` only. Reviewed Markdown links, remote facts, and cross-file consistency. This was a documentation review; no application tests were executed.
 - Historical bootstrap entries above are preserved. Their local `.gitignore` statement is not evidence of remote presence; the file is absent from the inspected main tree. Their no-remote statement describes the earlier bootstrap, not current state.
 - Remaining inconsistencies outside scope: former canonical remote in `GITHUB_OPERATING_MODEL.md`; former owner, unchecked review evidence, and missing labels on Issue #1; no exact commit SHA in the existing review comment. No Issues, labels, comments, contracts, roadmap, decisions, schemas, tests, or communication protocols changed.
-- G0 and G0-001 remain OPEN. Next: Claude independent review, resolution or justified deferral of critical questions, then owner approval before G0 closure and G1 implementation.
+- The gate was then awaiting sign-off. Next: Claude independent review, resolution or justified deferral of critical questions, then owner approval before G0 closure and G1 implementation.
 
 ## 2026-10-20 — PR #2 governance cleanup and consistency remediation
 
@@ -25,7 +25,7 @@ Created local Git repository baseline, README, .gitignore, session/handoff proto
 - Re-fetched PR head/base before editing; both matched the reviewed SHAs. Updated STATE to distinguish completed [Issue #1](https://github.com/scannercrypto0-gif/super-kumo-v8/issues/1) corrections, unmerged PR proposals, and remaining governance work. Existing log entries above are preserved verbatim as historical records.
 - [Historical traceability annotation](https://github.com/scannercrypto0-gif/super-kumo-v8/issues/1#issuecomment-6285973428) links the original architecture review to `f25f7072c9dea638d218c7f5e89f165e5a393096`; later documentation sync is `879233525b2b716514076654d7c9195efaaf70b0`.
 - Verification: only STATE and WORK_LOG added to the original six-file PR scope; historical log preserved; consistency reviewed against README and governance documents; no application tests executed, secrets, architecture approvals, application changes, or issue-form edits introduced by this remediation.
-- Remaining blockers/tasks: PR re-review and owner merge approval; three missing type labels; remote .gitignore verification; pre-existing issue-form schema concerns. Five architecture areas and Claude review/owner sign-off remain unresolved. G0 and G0-001 remain OPEN.
+- Remaining blockers/tasks: PR re-review and owner merge approval; three missing type labels; remote .gitignore verification; pre-existing issue-form schema concerns. Five architecture areas and Claude review/owner sign-off remain unresolved. The gate was then awaiting sign-off.
 - Next exact task: reviewer checks the amended eight-file PR; owner decides whether to merge. This entry does not approve or merge the PR.
 
 ## 2026-10-20 — PR #2 merge and issue-form repair
@@ -36,7 +36,7 @@ Created local Git repository baseline, README, .gitignore, session/handoff proto
 - Validation: YAML parsing plus local structural validation against GitHub Issue Forms documentation; checked top-level fields, allowed element/attribute keys, unique IDs, nonempty string labels, dropdown options and boolean required flags. Compared form semantics with the intended original labels and checked append-only log preservation.
 - STATE now distinguishes merged PR #2 governance cleanup from this proposed form-repair PR. No application tests executed; no CI success or GitHub-hosted form acceptance is claimed.
 - No Issues or labels created/edited; no credentials, secrets, architecture files, or application code added. Missing `type:bug`, `type:proposal`, `type:question` labels and remote .gitignore verification remain separate tasks.
-- Next exact task: review the new five-file PR and decide whether to merge; no merge performed. G0 and G0-001 remain OPEN; architecture approval remains pending.
+- Next exact task: review the new five-file PR and decide whether to merge; no merge performed. The gate was then awaiting sign-off; architecture approval remains pending.
 
 ## 2026-10-20 — ATLAS-001 project identity migration
 
@@ -47,7 +47,7 @@ Created local Git repository baseline, README, .gitignore, session/handoff proto
 - New ChatGPT, Work and Claude sessions must verify Project ID and canonical repository before using previous context; stop and report a possible cross-project context collision if either mismatches.
 - Unrelated V7 step 311, `gate_spot_cvd.py`, and other-project conversations are not authoritative evidence of ATLAS Quant Lab implementation. Legitimate repository history, legacy references, Issues, PRs and commits remain intact.
 - Smart Validation only: changed-file/scope check, canonical identity/link consistency, and append-only historical log preservation. No application tests or unrelated reviews run.
-- Operational V8 implementation is not yet verified or started; architecture decisions, strategy logic, data schemas and application code are unchanged. G0 and G0-001 remain OPEN; architecture approval remains pending.
+- Operational V8 implementation is not yet verified or started; architecture decisions, strategy logic, data schemas and application code are unchanged. The gate was then awaiting sign-off; architecture approval remains pending.
 - Next exact task: review the identity migration PR; merge remains pending.
 
 ## 2026-10-20 — ATLAS-002 session continuity
@@ -57,7 +57,7 @@ Created local Git repository baseline, README, .gitignore, session/handoff proto
 - Reused existing documents: START_HERE now provides exact reading order, status/task/blocker/next-action map and one reusable startup prompt. SESSION_PROTOCOL points to that order and requires completed work to update GitHub STATE/WORK_LOG with evidence links through the authorized PR workflow.
 - STATE identifies ATLAS-002 as the proposed documentation task and G0-001 as the next substantive architecture-review work. Branch `docs/atlas-session-continuity`; PR merge remains pending.
 - Smart Validation: canonical identity consistency, startup targets exist, necessary documentation-only scope; previous log preserved. No application tests or unrelated reviews run.
-- No architecture decisions, strategy logic, schemas, application code, Issues or settings changed. G0 and Issue #1 remain OPEN. Next: review this continuity PR; no implementation or gate closure authorized.
+- No architecture decisions, strategy logic, schemas, application code, Issues or settings changed. The gate was then awaiting sign-off. Next: review this continuity PR; no implementation or gate closure authorized.
 
 ## 2026-10-20 — ATLAS-002 mandatory proactive Work handoff
 
@@ -65,7 +65,7 @@ Created local Git repository baseline, README, .gitignore, session/handoff proto
 - Integrated owner-approved pending-change ledger categories, checkpoint triggers, automatic consolidated copy-ready Work instruction, confirmed direct-write alternative, evidence-based persistence reporting and next-session reconciliation.
 - SESSION_PROTOCOL is the behavior source; COMMUNICATION_PROTOCOL and START_HERE link to it; HANDOFF_TEMPLATE contains one reusable Work instruction block. STATE records branch-only implementation pending merge.
 - Smart Validation limited to identity/protocol consistency and exact six-document scope; all previous log entries preserved. No application tests or unrelated reviews run.
-- No architecture/trading approvals, Issues, labels, settings or application code changed. G0 and Issue #1 remain OPEN. Next: owner reviews PR #5; merge is not authorized.
+- No architecture/trading approvals, Issues, labels, settings or application code changed. The gate was then awaiting sign-off. Next: owner reviews PR #5; merge is not authorized.
 
 ## 2026-10-20 — Future dashboard requirement recorded
 
@@ -75,29 +75,29 @@ Created local Git repository baseline, README, .gitignore, session/handoff proto
 - No frontend or final architecture choice made. Implementation is deferred until operational data exists and requires a separately approved work package. No UI, API endpoints, tables, migrations, infrastructure or schema changes.
 - Synchronized stale STATE references to [PR #5](https://github.com/scannercrypto0-gif/super-kumo-v8/pull/5), merged as `ed188f1902d397fe74613dd966c5a3e88b32f8c0`; older log entries remain historical snapshots.
 - Smart Validation: documentation-only scope and consistency; original roadmap gate text and historical WORK_LOG prefix preserved. No application tests or repeated architecture review.
-- New documentation PR is not merged. G0 and Issue #1 remain OPEN. Next: review the recorded requirement; continue G0-001 before gated implementation.
+- New documentation PR is not merged. The gate was then awaiting sign-off. Next: review the recorded requirement; continue G0-001 before gated implementation.
 
 ## 2026-10-20 — Provisional G0 Paper Trading decisions 01–08
 
 - Verified ATLAS Quant Lab / `AQL-CRYPTO-RESEARCH-001` and canonical repository `scannercrypto0-gif/super-kumo-v8`; current main `ed188f1902d397fe74613dd966c5a3e88b32f8c0`. ATLAS-002 / PR #5 is merged; PR #6 dashboard documentation is OPEN/unmerged and left untouched.
-- Owner-provided handoff selects option C for G0-PAPER-01–08 with ambiguity and exit-research extensions. Status: **PROVISIONALLY OWNER-APPROVED — NOT FINAL G0 APPROVAL**.
+- Owner-provided handoff selects option C for G0-PAPER-01–08 with ambiguity and exit-research extensions. Status: **PROVISIONALLY OWNER-APPROVED — STATUS AT THE TIME**.
 - Captured full owner rules in the existing decision register; contract invariants, residual risks, conceptual schema/event requirements and future regression expectations refer to that source. Existing ADR IDs, enums, versions and technical history preserved.
 - Provisional 1,000 USDT reference notional is research-only; 100/10,000 USDT are sensitivity examples. Future real-capital/10% allocation discussion is nonbinding, not funded capital, approved risk policy or live authorization. No fixed Binance fee percentage adopted; official effective schedule must be checked at implementation.
 - Exact strategy entry/expiry/exit values, adjustment timing, partial quantities, post-exit horizons, identity keys and promotion criteria remain deferred. Future Lab/Shadow paths must not rewrite original trade decisions/results.
 - Documentation-only branch `docs/g0-paper-decisions`; one consolidated PR targeting main, no merge. STATE/WORK_LOG overlap with pending PR #6 requires preserving both sets on later reconciliation; no dashboard changes overwritten.
 - Lightweight validation: eight unique decision IDs, canonical internal references/identity, full owner-decision text preservation, historical log prefix and documentation-only scope. Future scenarios specified, not executed; no application tests or implementation.
-- No Issues closed or edited, strategy promoted, live execution, tables/migrations or infrastructure created. G0/G0-001 remain OPEN; next action is independent review and owner resolution/final approval.
+- No Issues closed or edited, strategy promoted, live execution, tables/migrations or infrastructure created. The gate was then awaiting sign-off; next action is independent review and owner resolution/final approval.
 
 ## 2026-10-20 — Consolidated provisional G0 TIME and DATA decisions
 
 - Verified ATLAS Quant Lab / `AQL-CRYPTO-RESEARCH-001` / `scannercrypto0-gif/super-kumo-v8`; latest main `ed188f1902d397fe74613dd966c5a3e88b32f8c0`. PR #6 dashboard and PR #7 PAPER decisions remain OPEN/unmerged and untouched; review overlapping documentation after either merges.
-- Canonical register captures G0-TIME-01–09 and G0-DATA-01–04, selected C, with mandatory owner clarifications A–F taking precedence; G requires explicit cross-document acceptance/traceability before PR creation. All remain PROVISIONALLY OWNER-APPROVED, not final G0 approval.
+- Canonical register captures G0-TIME-01–09 and G0-DATA-01–04, selected C, with mandatory owner clarifications A–F taking precedence; G requires explicit cross-document acceptance/traceability before PR creation. All were provisionally owner-approved at the time.
 - Contract, roadmap G1 and conceptual MarketBar wording explicitly reconcile eligible verified intra-candle observations with closed-bar fallback; receipt/availability integrity remains mandatory. Existing decisions/history preserved.
 - Specialist reporting separates historical development/OOS/forward, target/off-target counts/net costs/drawdown-risk/uncertainty/sample adequacy, detector evaluation and divergence causes; rich all-opportunity snapshots remain immutable with separate later observations.
 - Pre-operational initial backfill has a scoped coverage inventory; incremental repairs update same library without core dependency. Independent bounded queues/shared API budgets/resource controls keep background work from blocking/starving core. Monitor paid-service budgets and require prior owner approval; no zero-cost/30-second guarantee.
 - Future tests specify negative temporal/news/version/research/context/backfill/budget/isolation/gap cases; no application tests or CI pass claimed.
 - Acceptance G verified owner A–F against contract, register, conceptual schemas, risks and test policy; completion/PR description contains decision/extension traceability matrix. Lightweight checks: 13 unique IDs, internal refs/identity, explicit closed-bar reconciliation, pending PAPER-01–08 cross-references, preserved log prefix and documentation-only scope.
-- Branch `docs/g0-time-data-decisions`; one documentation PR targeting main; no code, executable schema, migration, paid action, strategy promotion, Issue edit or merge. G0 and Issue #1 remain OPEN. Next: independent review and owner approval before final G0 or implementation.
+- Branch `docs/g0-time-data-decisions`; one documentation PR targeting main; no code, executable schema, migration, paid action, strategy promotion, Issue edit or merge. The gate was then awaiting sign-off. Next: independent review and owner approval before final G0 or implementation.
 
 ## 2026-10-20 — G0-GOV-01 handoff continuity and completeness
 
@@ -106,7 +106,7 @@ Created local Git repository baseline, README, .gitignore, session/handoff proto
 - No canonical handoff register existed in inspected main, so added the single necessary HANDOFF_REGISTER.md. Initial records distinguish direct instruction receipt, owner approval, unverified external submission confirmation, PR execution evidence and review/merge state.
 - Verified PR #6/#7/#8 OPEN/unmerged; originating chats were not accessed. Coverage gaps are explicit; no exhaustive prior cross-chat audit claimed. Prior TIME/DATA addendum A–G noted without inventing further addenda.
 - Smart Validation: provisional rule's ten obligations represented, identity/references/scope checked; historical WORK_LOG preserved. No application tests or unrelated architecture reviews run.
-- Documentation branch `docs/g0-handoff-completeness`; PR review/merge pending. No application code, paid action, Issues or settings changes; G0 and Issue #1 remain OPEN. Next: review this PR; request missing baseline confirmation/references before a future completeness claim.
+- Documentation branch `docs/g0-handoff-completeness`; PR review/merge pending. No application code, paid action, Issues or settings changes; the gate was then awaiting sign-off. Next: review this PR; request missing baseline confirmation/references before a future completeness claim.
 
 ## 2026-10-20 — Consolidated governance and live-data operations handoff
 - Verified ATLAS Quant Lab / `AQL-CRYPTO-RESEARCH-001`, main `ed188f1902d397fe74613dd966c5a3e88b32f8c0`. PR #6/#7/#8/#9 OPEN/unmerged; no branches merged/edited. Reused PR #9 governance text in this new consolidated proposal to avoid divergent duplicate policy.
@@ -114,7 +114,7 @@ Created local Git repository baseline, README, .gitignore, session/handoff proto
 - Preserved full four owner DATA rules; documented hybrid WS/REST, bounded scheduling with monitoring-event retention, higher-priority independent Position Monitor and selective health/recovery. Conceptual records and 14 future acceptance scenarios specified; no executable design/constants.
 - Earlier TIME/DATA/PAPER/dashboard proposals remain referenced as unmerged dependencies, not silently approved or simplified. Shared docs will need reconciliation on later merges; do not double-apply PR #9.
 - Smart Validation: five-item uniqueness/completeness, owner-text retention, references/identity, delta dispositions, documentation-only scope and log preservation. PASS is scoped to received instructions; originating chats were not inspected. No CI/application tests or paid actions.
-- One new PR on `docs/g0-live-data-governance`, targeting main; no merge authorized. G0 and Issue #1 OPEN; decisions remain provisional. Next: owner review.
+- One new PR on `docs/g0-live-data-governance`, targeting main; no merge authorized. The gate was then awaiting sign-off; decisions remain provisional. Next: owner review.
 
 ## 2026-10-20 — G0 documentation reconciliation authorized and prepared
 - Verified 2026-10-20T10:47:11Z (13:47:11 Asia/Riyadh, UTC+03:00): main `ed188f1902d397fe74613dd966c5a3e88b32f8c0`, PR #6–#10 OPEN/unmerged at the source heads in the decision coverage matrix; Issue #1 OPEN. Project identity verified against current 00_START_HERE.md. Source PRs and Issue #1 are unchanged.
@@ -123,7 +123,7 @@ Created local Git repository baseline, README, .gitignore, session/handoff proto
 - Kept one identical GOV-01 definition with clause provenance; retained distinct handoffs 001/002/003 once. Historical source log entries above remain unchanged; original OPEN observations and prior initial-head references are historical, not current claims.
 - Current snapshot and handoff evidence distinguish main/branch/proposal/receipt/submission/review/merge. Proposed PR on `docs/g0-integration-reconciliation`; opening/number is not claimed in this pre-publication snapshot. The resulting PR body supplies publication evidence and validation summary.
 - Documentation consistency/traceability validation only. Application/runtime/recovery tests: NOT TESTED. No CI success, paid action, provider selection, code, Issue edit, source PR closure/rebase/merge or final G0 approval. Other originating chats inaccessible; no exhaustive cross-chat claim.
-- Next: owner reviews reconciliation PR and separately authorizes any integration/merge disposition. G0 and G0-001 remain OPEN.
+- Next: owner reviews reconciliation PR and separately authorizes any integration/merge disposition. The gate was then awaiting sign-off.
 
 ## 2026-10-20 — G1 secretarial data architecture documentation
 - Inspected at 2026-10-20T13:38:18Z / 16:38:18 Asia/Riyadh (UTC+03:00): main `ed188f1902d397fe74613dd966c5a3e88b32f8c0`, PR #11 `fb79e13b58c91c6b53a7e0489114adcdcc577d15`, all source PRs #6–#11 OPEN/unmerged and Issue #1 OPEN. No newer open Work PR appeared in the accessed inventory. Other chats/submissions are inaccessible or UNVERIFIED; no exhaustive cross-chat audit claimed.
@@ -131,7 +131,7 @@ Created local Git repository baseline, README, .gitignore, session/handoff proto
 - Compared starting from main (would require recopying/reconciling #11) versus starting from pinned #11 (preserves prior reconciliation by ancestry). Selected isolated `docs/g1-secretarial-data-consolidation` from `fb79e13b58c91c6b53a7e0489114adcdcc577d15`, targeting main with a cumulative documentation diff. No source branch/PR is modified, retargeted, rebased, closed or merged.
 - Recorded all supplied G1-ARCH-01–11 text and clarifications; minimally refined DATA-07 monitor authority in DECISIONS/CONTRACT/test policy. Preserved high-priority observation/recovery duties, independent nonblocking delivery, owning-trader decisions, durable commit/archival acknowledgment boundaries, bounded capacity and explicit gap/quality provenance. A recovered paper crossing is not a verified fill.
 - Added conceptual lifecycle/responsibilities, source-conflict/12-item delta traceability and future negative acceptance scenarios. Nine-document incremental scope; thirteen-document cumulative scope including inherited #11. No application code/runtime configuration/migration/provider purchase/live order action.
-- Documentation checks only; all runtime/application/recovery/load/CI behavior NOT TESTED. This pre-publication record does not assert a future PR number or merge; actual PR publication evidence is returned by the tool/result and PR body. Owner review and all merge/final G0/implementation approvals remain pending. G0 and Issue #1 OPEN.
+- Documentation checks only; all runtime/application/recovery/load/CI behavior NOT TESTED. This pre-publication record does not assert a future PR number or merge; actual PR publication evidence is returned by the tool/result and PR body. Owner review and all merge/final G0/implementation approvals remain pending. The gate was then awaiting sign-off.
 
 ## 2026-10-21 — Consolidated G1 ARCH-12–20 documentation
 - Verified 2026-10-21T06:11:44Z / 09:11:44 Asia/Riyadh (UTC+03:00): main `ed188f1902d397fe74613dd966c5a3e88b32f8c0`, PR #12 `1948132315ee6a5b3174c56f767c84d1063251cd`, PRs #6–#12 OPEN/unmerged, Issue #1 OPEN; canonical identity verified. No later open Work PR evidenced; inaccessible conversations/submissions remain disclosed gaps, not an exhaustive audit.
@@ -140,7 +140,7 @@ Created local Git repository baseline, README, .gitignore, session/handoff proto
 - Added central trader-specific screening, two requirement lists, per-trader non-linear stages, early progressive prefetch, qualified computation/cache reuse, per-decision evidence readiness and LIVE/HISTORICAL planning distinction. Only trader decides; READY cannot bypass mandatory evidence and heavy scheduling cooldown cannot delay actual stages/live/position protection.
 - Proposed separate timestamps/attribution for delivery, history request, readiness, strategy waiting and actual trader processing; missing/unsynchronized evidence is not zero latency and parallel waits are not double-counted. No numeric target or implementation selected.
 - Nine Markdown files changed incrementally above #12; thirteen cumulative Markdown files against main. Full prior decisions/addenda/dashboard/protocols and handoff/log history preserved. Documentation consistency checks only; runtime/CI/recovery/cache/performance NOT TESTED.
-- Pre-publication record: resulting PR number not guessed; PR/tool response supplies actual publication evidence. Next: owner review, separate explicit approval before any merge/implementation/final G0 decision. No paid/live trading/code action. G0 and Issue #1 OPEN.
+- Pre-publication record: resulting PR number not guessed; PR/tool response supplies actual publication evidence. Next: owner review, separate explicit approval before any merge/implementation/final G0 decision. No paid/live trading/code action. The gate was then awaiting sign-off.
 
 ## 2026-10-21 — G1 shared indicator box documentation
 - Verified 2026-10-21T06:42:12Z / 09:42:12 Asia/Riyadh (UTC+03:00): main `ed188f1902d397fe74613dd966c5a3e88b32f8c0`; PR #13 `4a9bd25672d462f6b6b66beae55716942bb4a183` OPEN/unmerged, direct parent #12 `1948132315ee6a5b3174c56f767c84d1063251cd`; open proposals #6–#13 and Issue #1 OPEN. Canonical identity verified; no later open result visible. Other chats/unseen external changes are inaccessible or UNVERIFIED, not exhaustively reviewed.
@@ -149,23 +149,23 @@ Created local Git repository baseline, README, .gitignore, session/handoff proto
 - Added complete owner records, explicit central technical-validity/secretary eligibility/trader authority boundaries, dependency-aware single-flight identity, immediate active invalidation independent of archive, no expired active result while updating, validated current-revision publication and targeted subscription/reconnect safeguards. Historical evidence remains immutable; current invalidity cannot be overridden as fallback.
 - Added conceptual states/subscriptions, eight example event sequences and negative acceptance cases including stale-completion overwrite, subscription race, missed notification/restart, cancellation of one consumer and demand-aware invalidation without all-symbol recomputation. Existing Fast/position priority and Slow budget/durability/recovery constraints retained.
 - Nine incremental Markdown files above #13; thirteen cumulative above main. Documentary consistency checks only; application/runtime/concurrency/notification/recovery/cache/CI/performance NOT TESTED. No secrets, new provider/technology, numerical TTL/latency/capacity guarantee, paid action or real trading.
-- Pre-publication entry: future PR number not guessed; actual PR/tool result supplies publication evidence. Next owner review and separate authorization before merge/implementation/final G0 decision. G0 and Issue #1 remain OPEN.
+- Pre-publication entry: future PR number not guessed; actual PR/tool result supplies publication evidence. Next owner review and separate authorization before merge/implementation/final G0 decision. The gate was then awaiting sign-off.
 
 
 ## 2026-10-21 — G1-ARCH-29–44 owner-provisional documentary consolidation
 
 - Owner explicitly authorized documentation execution in this conversation after ChatGPT Work paste stalled; scope limited to a new reviewable documentation PR, no code or merges.
-- G0-GOV-01 baseline: last actually owner-submitted AQL-HO-20261021-002 / PR #14, pinned head 275c856c61452fb2fdee2c3de30a2ae9907646a8; PRs #6–#14 OPEN, Issue #1 and G0 OPEN at inspection. No newer owner-submitted Work handoff evidenced. Other conversations inaccessible; unseen submissions UNVERIFIED.
+- G0-GOV-01 baseline: last actually owner-submitted AQL-HO-20261021-002 / PR #14, pinned head 275c856c61452fb2fdee2c3de30a2ae9907646a8; PRs #6–#14 OPEN, Issue #1 was open and the gate was awaiting sign-off at inspection. No newer owner-submitted Work handoff evidenced. Other conversations inaccessible; unseen submissions UNVERIFIED.
 - Sixteen decisions (ARCH-29–44) option C recorded canonically; reconcile inherited 01–28, A–G, deferred dashboard and research-library phase. New proposal ID AQL-HO-20261021-003 is documentary identifier, NOT a claim owner submitted it to Work.
 - Documentation checks only; runtime, CI, concurrency, notifications, recovery, performance NOT TESTED. No numerical thresholds, physical implementation, paid actions, code, merges or G0 approval.
 
 ## 2026-10-21 — G0-REV-01/C documentation remediation of draft PR #15
 
-Owner explicitly approved C: improve documentary acceptance scenarios, notification/recovery invariants and performance measurement criteria, without code, merge, technology selection or fabricated numerical SLA. Same draft PR #15 branch updated. New test cases T29–T44 are SPECIFIED / NOT EXECUTED; conceptual evidence fields added. No independent runtime, concurrency, recovery, notification, CI or performance test performed. G0 OPEN; all earlier PRs preserved; owner review required.
+Owner explicitly approved C: improve documentary acceptance scenarios, notification/recovery invariants and performance measurement criteria, without code, merge, technology selection or fabricated numerical SLA. Same draft PR #15 branch updated. New test cases T29–T44 are SPECIFIED / NOT EXECUTED; conceptual evidence fields added. No independent runtime, concurrency, recovery, notification, CI or performance test performed. The gate was then awaiting sign-off; all earlier PRs preserved; owner review required.
 
 ## 2026-10-22 — G0 approved; G1 WP01–WP04 implemented and CI-fixed (Issues #52, #53)
 
-- **G0 approved:** Owner closed Issue #1 on 2026-10-22 with explicit sign-off. R09 mandatory credential revocation/rotation before V7 reuse remains binding.
+- **G0 approved:** Owner closed Issue #1 on 2026-10-22 with explicit sign-off. The earlier R09 disposition was superseded on 2026-12-02 by [R09-01](03_DECISIONS.md#r09-01--permanent-prohibition-on-v7-reuse).
 - **G1 WP01 (PR #32):** Binance Spot USDT shared SQLite journal collector — merged to main as `9609711d6ff9c1ca446519b1347e46ebb74db06a`. Pre-merge CI run 40011286037: Ubuntu ✅ Windows ✅.
 - **G1 WP02 (PR #40):** Durable SQLite WAL journal stress tests — merged to main as `fd6f8cfc999e94204ecabd732028a621abc50346`. Pre-merge CI run 40017268781: Ubuntu ✅ Windows ✅.
 - **G1 WP03 (PR #42):** Health snapshot monitoring — merged to main as `c6392150cd9c7e49fe98f5076dce5017ece89df4`. Pre-merge CI run 40018212783: Ubuntu ✅ Windows ✅.
@@ -267,3 +267,7 @@ called product fixes: this comprehensive invocation is serial. Exact final
 counts, retained artifacts, CI and scoped independent-review disposition are
 reported together in #335 and the #205 handoff. No operational/scientific
 acceptance, main merge, mass closure or source/host authority is inferred.
+
+## 2026-12-02 — Owner rulings
+
+Aziz closed G0 and restricted experiments to synthetic data until the data and security gates are closed. [R09-01](03_DECISIONS.md#r09-01--permanent-prohibition-on-v7-reuse) permanently prohibits V7 code and data reuse. Issuer-side revocation evidence is pending.

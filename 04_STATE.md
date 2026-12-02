@@ -1,6 +1,10 @@
-# Current state — 1 December 2026
+# Current state — 2 December 2026
 
-This snapshot supersedes earlier status headings below. The historical entries remain dated records. The reviewed `main` is [`8418969e707891792018c3c1862653b9e5a6007c`](https://github.com/scannercrypto0-gif/super-kumo-v8/commit/8418969e707891792018c3c1862653b9e5a6007c).
+G0 = CLOSED (ممنوع أي تجربة على بيانات حقيقية لحد قفل بوابات البيانات والأمان)
+
+Owner decision (Aziz), 2026-12-02. Experiments may use synthetic data only until the data and security gates are closed.
+
+The owner ruling above supersedes prior gate-status snapshots. The table retains the December 1 engineering evidence with the current R09 and execution rulings. The historical entries remain dated records. The reviewed `main` is [`8418969e707891792018c3c1862653b9e5a6007c`](https://github.com/scannercrypto0-gif/super-kumo-v8/commit/8418969e707891792018c3c1862653b9e5a6007c).
 
 | Claim | Evidence | Disposition |
 | --- | --- | --- |
@@ -8,9 +12,9 @@ This snapshot supersedes earlier status headings below. The historical entries r
 | Signed cutoff and bound clock receipts | [#365](https://github.com/scannercrypto0-gif/super-kumo-v8/pull/365), [#366](https://github.com/scannercrypto0-gif/super-kumo-v8/pull/366) | Open drafts at this snapshot. Exact-head acceptance and Aziz approval remain separate. |
 | December 1 Collector run | [#367](https://github.com/scannercrypto0-gif/super-kumo-v8/pull/367) | Owner reported 319 bars and clean shutdown. Original receipts remain unverified. The bars include time outside the slot. |
 | Historical 635-second clock observation | October addendum below | Historical measurement. Current clock qualification remains unverified. |
-| R09 legacy credential | [Risk register](08_RISKS.md) and [decision log](03_DECISIONS.md) | OPEN — UNREMEDIATED — CRITICAL/UNRESOLVED. **OWNER-REPORTED LEGACY DISPOSITION - OWNER-ACCEPTED, NOT REMEDIATED**. |
+| R09 legacy credential | [Risk register](08_RISKS.md) and [R09-01](03_DECISIONS.md#r09-01--permanent-prohibition-on-v7-reuse) | V7 code and data reuse permanently prohibited. Credential exposure remains CRITICAL/UNRESOLVED pending issuer evidence. |
 | Continuous operation and scientific approval | [Qualification specification](docs/research/strategy-qualification.md) | Continuous Operation BLOCKED. Real PIT/OOS and qualified Paper remain unproven. |
-| Current execution authority | Owner's December 1 handoff and consolidated audit order | Draft remediation only. Historical G0 approval below applies to its recorded scope. Round 10 G0 approval remains open. |
+| Current execution authority | Aziz’s December 2 decision | G0 closed. Experiments are synthetic-only until the data and security gates are closed. |
 
 This reconciliation uses the consolidated order and supplied AUDIT responses for Rounds 6 and 9. The three original external reports and the Round 8 source are unavailable. The supplied AUDIT evidence records green CI on the exact baseline above ([commit checks](https://github.com/scannercrypto0-gif/super-kumo-v8/commit/8418969e707891792018c3c1862653b9e5a6007c/checks)): G1 on Ubuntu and Windows, four realtime offline matrix jobs, and the disposable PostgreSQL sandbox job.
 
@@ -18,7 +22,7 @@ This reconciliation uses the consolidated order and supplied AUDIT responses for
 - **Skipped:** Platform-inapplicable cases can skip within a green job. The optional live Binance REST case is disabled unless explicitly enabled. Exact per-job skip counts and individual baseline run IDs are unavailable in the supplied evidence. The separately linked [G1 run for the earlier #368 head](https://github.com/scannercrypto0-gif/super-kumo-v8/actions/runs/46676476865) applies to `2581fbb6`.
 - **Not executed by this evidence:** Live collection, Supabase cloud validation, original slot receipt inspection, and prospective PIT/OOS qualification.
 
-## Current execution addendum - 2026-10-24 (Draft PR, not merged)
+## Historical execution addendum - 2026-10-24 (Draft PR, not merged)
 
 Verified main baseline: 8e8690e58451e4fdd38f3e5e5f3cc89817e59c26. G0 is
 APPROVED; Issues #1/#44/#52/#53/#61 closed and PRs #32/#40/#42/#45/#56 merged.
@@ -40,7 +44,7 @@ Former name: SUPER KUMO V8
 
 ---
 
-## ⚡ CURRENT STATUS ADDENDUM — 2026-10-23 (supersedes stale header below)
+## Historical status addendum — 2026-10-23
 
 **Updated:** 2026-10-23T21:30:00Z  
 **Verification source:** GitHub API (Issues, PRs, Actions), local test run on main HEAD `0af0dce5b3d5`.  
@@ -48,7 +52,7 @@ Former name: SUPER KUMO V8
 
 | Item | Status |
 |------|--------|
-| **G0 Gate** | ✅ **APPROVED** — Issue #1 closed 2026-10-22; owner sign-off recorded. R09 legacy-credential revocation/rotation **mandatory** before any V7 code or credential reuse. |
+| **G0 Gate** | ✅ **APPROVED** — Issue #1 closed 2026-10-22; owner sign-off recorded. The earlier R09 disposition is superseded by [R09-01](03_DECISIONS.md#r09-01--permanent-prohibition-on-v7-reuse). |
 | **G1 WP01–WP04** | ✅ **MERGED** into `main` — PRs #32→#40→#42→#45 all merged (merge commits below). Runtime implementation verified via synthetic/mock tests. Production/live NOT authorized. |
 | **main HEAD** | `0af0dce5b3d5e16f5e44935fef76f77b4b8cdb87` — confirmed 2026-10-23 |
 | **Local G1 test run on main** | ✅ 129 passed, 1 skipped (live Binance REST proxy-blocked), 0 failed — Linux/Ubuntu, 2026-10-23 |
@@ -72,7 +76,7 @@ Former name: SUPER KUMO V8
 
 ### Outstanding gates (owner decision required)
 
-1. **R09** — Legacy V7 credential revocation/rotation **mandatory** before any V7 code/credential reuse. G0 approval does not waive this.
+1. **R09** — Issuer evidence remains pending. [R09-01](03_DECISIONS.md#r09-01--permanent-prohibition-on-v7-reuse) permanently prohibits V7 code and data reuse.
 2. **Post-merge main CI** — Merge this PR to add `main` to the push trigger; a CI run on `main` will then be independently verifiable.
 3. **Live Binance / Supabase** — Not tested; separate authorized task required.
 4. **Windows production throughput** — 5 bars/s floor in CI vs 50 bars/s Linux; not a production SLA.
@@ -89,7 +93,7 @@ Operational V8 implementation: not yet verified or started.
 Date: 2026-10-21
 Snapshot verified_at: 2026-10-21T06:42:12Z / 09:42:12 Asia/Riyadh (UTC+03:00)
 Verification source: GitHub main/ref, PR #6–#10 APIs, Issue #1 API and commit-pinned documentation. Scope: documentary state; runtime implementation UNVERIFIED.
-Gate: G0 OPEN (owner sign-off pending)
+Gate at the time: owner sign-off was pending.
 Official repository: [scannercrypto0-gif/super-kumo-v8](https://github.com/scannercrypto0-gif/super-kumo-v8) — Public
 Official owner: `scannercrypto0-gif`
 Default branch: `main`
@@ -122,7 +126,7 @@ Other open questions: event provider access/rights and PC OS/recovery constraint
 Current documentation item: owner-submitted G1-ARCH-21–28 shared indicator box documentation/consistency review, on `docs/g1-shared-indicator-box`. Latest owner-confirmed submitted baseline AQL-HO-20261021-001 / PR #13 remains OPEN/unmerged at `4a9bd25672d462f6b6b66beae55716942bb4a183`. New branch inherits it by ancestry, targeting main with a cumulative documentation proposal, not a source merge.
 Next exact action: owner reviews the new shared-box proposal, consistency matrix and unselected implementation parameters. No existing PR/branch is altered; no merge, runtime implementation, paid action, trading or final G0 approval is authorized.
 
-Claude reads `07_CLAUDE_HANDOFF.md` and independently challenges the architecture review; availability recorded in the handoff is Thu 2026-10-22 13:00 Asia/Riyadh. The owner resolves or explicitly defers critical questions, approves the final contract, and authorizes G0 closure before G1 Market Foundation / WP-001 implementation. G0 and G0-001 remain OPEN. No production implementation is authorized by this review.
+Claude reads `07_CLAUDE_HANDOFF.md` and independently challenges the architecture review; availability recorded in the handoff is Thu 2026-10-22 13:00 Asia/Riyadh. The owner resolves or explicitly defers critical questions, approves the final contract, and authorizes G0 closure before G1 Market Foundation / WP-001 implementation. The gate was then awaiting sign-off. No production implementation is authorized by this review.
 
 ## Documentation evidence and remaining inconsistencies
 
@@ -152,13 +156,13 @@ Claude reads `07_CLAUDE_HANDOFF.md` and independently challenges the architectur
 - [PR #4](https://github.com/scannercrypto0-gif/super-kumo-v8/pull/4) was squash merged as [64b47b5c929221277456a85f549183f9e5757d40](https://github.com/scannercrypto0-gif/super-kumo-v8/commit/64b47b5c929221277456a85f549183f9e5757d40); canonical identity and session checks are published on main.
 - Former name SUPER KUMO V8, legitimate history, commit/Issue/PR links, legacy technical version names and architecture meaning are preserved.
 - New sessions must verify Project ID and canonical repository before using earlier context; stop on mismatch. Unrelated V7 step 311, `gate_spot_cvd.py`, or other-project conversations are not authoritative implementation evidence.
-- G0 and G0-001 remain OPEN. No architecture approval, operational implementation, repository rename or settings change is authorized by this migration.
+- The gate was then awaiting sign-off. No architecture approval, operational implementation, repository rename or settings change is authorized by this migration.
 
 ### ATLAS-002 — proactive handoff merged
 
 - PR #5 integrates the owner-approved logical pending-change ledger, proactive checkpoints, one consolidated Work instruction, direct authorized-write alternative and next-session reconciliation into existing protocols and template.
 - Confirmed facts/hypotheses and approved/proposed decisions remain distinct; no upload is claimed without tool evidence. No duplicate governance document or background agent runtime is created.
-- [PR #5](https://github.com/scannercrypto0-gif/super-kumo-v8/pull/5) was squash merged as [ed188f1902d397fe74613dd966c5a3e88b32f8c0](https://github.com/scannercrypto0-gif/super-kumo-v8/commit/ed188f1902d397fe74613dd966c5a3e88b32f8c0); session continuity and proactive handoff instructions are published on main. G0 and Issue #1 remain OPEN.
+- [PR #5](https://github.com/scannercrypto0-gif/super-kumo-v8/pull/5) was squash merged as [ed188f1902d397fe74613dd966c5a3e88b32f8c0](https://github.com/scannercrypto0-gif/super-kumo-v8/commit/ed188f1902d397fe74613dd966c5a3e88b32f8c0); session continuity and proactive handoff instructions are published on main. The gate was then awaiting sign-off.
 
 ### Remaining unresolved governance tasks
 
@@ -166,7 +170,7 @@ Claude reads `07_CLAUDE_HANDOFF.md` and independently challenges the architectur
 - Remaining `type:bug`, `type:proposal`, and `type:question` label inventory: UNVERIFIED in this task; earlier absence/tooling reports are historical. No labels are changed.
 - Verify remote .gitignore protections in a separately authorized task.
 - Hosted Issue Forms smoke verification remains blocked by browser sign-in; missing template labels remain a separate repository prerequisite.
-- Obtain Claude independent architecture review, resolve or explicitly defer critical questions with rationale, and obtain final owner approval. G0 and G0-001 remain OPEN; no architecture approval is complete.
+- Obtain Claude independent architecture review, resolve or explicitly defer critical questions with rationale, and obtain final owner approval. The gate was then awaiting sign-off; no architecture approval is complete.
 
 SESSION END: changes/commit | tests/evidence | decisions | blockers | active WP | next exact task | reviewer.
 
@@ -176,7 +180,7 @@ The following rows preserve the earlier #11 snapshot, superseded for current sta
 | Status / scope | Verification source and reference | Uncertainty / conflict |
 | --- | --- | --- |
 | main `ed188f1902d397fe74613dd966c5a3e88b32f8c0` | GitHub heads/main ref | Verified current at snapshot; later changes require re-read |
-| G0 OPEN / G0-001 Issue #1 OPEN | main START_HERE and Issue #1 API/body | No final owner sign-off; Claude review remains pending in published state |
+| Historical gate review / Issue #1 then open | main START_HERE and Issue #1 API/body | No final owner sign-off; Claude review remains pending in published state |
 | PR #5 MERGED; protocols published | main commit `ed188f1902d397fe74613dd966c5a3e88b32f8c0` and source state evidence | Historical WORK_LOG pending observations remain unchanged |
 | PR #6 OPEN / unmerged | [PR #6](https://github.com/scannercrypto0-gif/super-kumo-v8/pull/6), head `93a1a537866fc20059d80f86061676e26fcd971e`, base `ed188f1902d397fe74613dd966c5a3e88b32f8c0` | Individually mergeable/clean at read; sequential semantic integration not established |
 | PR #7 OPEN / unmerged | [PR #7](https://github.com/scannercrypto0-gif/super-kumo-v8/pull/7), head `79bf0d902fab8fe766962425ca58d0d0528c152c`, base `ed188f1902d397fe74613dd966c5a3e88b32f8c0` | Individually mergeable/clean at read; sequential semantic integration not established |
@@ -195,7 +199,7 @@ Historical snapshot, superseded for current status by the ledger below. Verified
 | Status / scope | Source / evidence | Uncertainty / conflict |
 | --- | --- | --- |
 | main `ed188f1902d397fe74613dd966c5a3e88b32f8c0` | GitHub heads/main ref | Verified at snapshot; no source proposals merged |
-| G0 OPEN / Issue #1 OPEN | Main published identity and Issue API/body | No final sign-off; Issue's stale PR #2 sentence disclosed, not edited |
+| Historical gate review / Issue #1 then open | Main published identity and Issue API/body | No final sign-off; Issue's stale PR #2 sentence disclosed, not edited |
 | PR #6 OPEN / unmerged | [PR #6](https://github.com/scannercrypto0-gif/super-kumo-v8/pull/6), head `93a1a537866fc20059d80f86061676e26fcd971e`, base `ed188f1902d397fe74613dd966c5a3e88b32f8c0` | Owner explicitly defers merge; original PR/branch unchanged |
 | PR #7 OPEN / unmerged | [PR #7](https://github.com/scannercrypto0-gif/super-kumo-v8/pull/7), head `79bf0d902fab8fe766962425ca58d0d0528c152c`, base `ed188f1902d397fe74613dd966c5a3e88b32f8c0` | Owner explicitly defers merge; original PR/branch unchanged |
 | PR #8 OPEN / unmerged | [PR #8](https://github.com/scannercrypto0-gif/super-kumo-v8/pull/8), head `19c5a747a568c727deb4cf7eb1320e30a7857241`, base `ed188f1902d397fe74613dd966c5a3e88b32f8c0` | Owner explicitly defers merge; original PR/branch unchanged |
@@ -215,7 +219,7 @@ Earlier snapshot, superseded for current status by the ledger below. Verified_at
 | Scope/status | Evidence | Uncertainty/approval |
 | --- | --- | --- |
 | main `ed188f1902d397fe74613dd966c5a3e88b32f8c0` | GitHub heads/main ref and canonical startup identity | No proposed architecture PR merged at snapshot |
-| G0 OPEN / Issue #1 OPEN | Published startup and current Issue API/body | Final owner G0 approval absent; stale Issue PR #2 sentence unchanged |
+| Historical gate review / Issue #1 then open | Published startup and current Issue API/body | Final owner G0 approval absent; stale Issue PR #2 sentence unchanged |
 | PR #6 OPEN / unmerged | [PR #6](https://github.com/scannercrypto0-gif/super-kumo-v8/pull/6), head `93a1a537866fc20059d80f86061676e26fcd971e`, base `ed188f1902d397fe74613dd966c5a3e88b32f8c0` | No source PR/branch modification or merge authorized |
 | PR #7 OPEN / unmerged | [PR #7](https://github.com/scannercrypto0-gif/super-kumo-v8/pull/7), head `79bf0d902fab8fe766962425ca58d0d0528c152c`, base `ed188f1902d397fe74613dd966c5a3e88b32f8c0` | No source PR/branch modification or merge authorized |
 | PR #8 OPEN / unmerged | [PR #8](https://github.com/scannercrypto0-gif/super-kumo-v8/pull/8), head `19c5a747a568c727deb4cf7eb1320e30a7857241`, base `ed188f1902d397fe74613dd966c5a3e88b32f8c0` | No source PR/branch modification or merge authorized |
@@ -236,7 +240,7 @@ Verified_at: 2026-10-21T06:42:12Z / 09:42:12 Asia/Riyadh (UTC+03:00). Sources: c
 | Scope/status | Evidence | Uncertainty/approval |
 | --- | --- | --- |
 | main `ed188f1902d397fe74613dd966c5a3e88b32f8c0` | GitHub heads/main ref and startup identity | No architecture proposal merged at snapshot |
-| G0 OPEN / Issue #1 OPEN | Published startup and current Issue API/body | No final approval; stale Issue PR #2 sentence unchanged |
+| Historical gate review / Issue #1 then open | Published startup and current Issue API/body | No final approval; stale Issue PR #2 sentence unchanged |
 | PR #6 OPEN / unmerged | [PR #6](https://github.com/scannercrypto0-gif/super-kumo-v8/pull/6), head `93a1a537866fc20059d80f86061676e26fcd971e`, base `ed188f1902d397fe74613dd966c5a3e88b32f8c0` | No merge or existing PR/branch mutation authorized |
 | PR #7 OPEN / unmerged | [PR #7](https://github.com/scannercrypto0-gif/super-kumo-v8/pull/7), head `79bf0d902fab8fe766962425ca58d0d0528c152c`, base `ed188f1902d397fe74613dd966c5a3e88b32f8c0` | No merge or existing PR/branch mutation authorized |
 | PR #8 OPEN / unmerged | [PR #8](https://github.com/scannercrypto0-gif/super-kumo-v8/pull/8), head `19c5a747a568c727deb4cf7eb1320e30a7857241`, base `ed188f1902d397fe74613dd966c5a3e88b32f8c0` | No merge or existing PR/branch mutation authorized |
@@ -294,7 +298,7 @@ At this snapshot #340 is open at `db677a30dbf0675049483f7f552c540d6bcc0434`
 and remains owned by Integration. Its host evidence and 016-C/D acceptance
 are tracked separately under #205. FullHistory remains source-limited across
 26,153 non-permitted minutes in 34 ranges under strict native admission.
-G0 remains open. The [CDR-002 order](https://github.com/scannercrypto0-gif/super-kumo-v8/issues/335#issuecomment-7251801405)
+The [CDR-002 order](https://github.com/scannercrypto0-gif/super-kumo-v8/issues/335#issuecomment-7251801405)
 tracks repository checks and dispositions.
 
 ## 2026-11-29 — AQL-DEFECT-CLOSURE / Track 1 continuation

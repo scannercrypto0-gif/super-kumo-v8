@@ -4,7 +4,7 @@
 
 Owner decision: https://github.com/scannercrypto0-gif/super-kumo-v8/pull/330#issuecomment-7058751093 . G0-GOV-01 reviewed #205/6721828613 and #330 after the last actual host receipt #7058739302. Baseline candidate `c6fc9e2125ebdd1a56cb50745bf3b9901c9cad2c`, PR open/draft/unmerged. The actual owner-local baseline is 21360 August rows, fifteen supplied daily-shard hashes, source ZIP SHA `4f96569190147d64b7ce55f6760dc3e7962aeb3e209c969b200200e3d7045e70`, and zero accepted September rows. The daily task was inspected read-only: Ready, one pwsh action, result 0, XML SHA `cd8cf4f14c87a3c880defd05e902370a913fea95f8fbcaeb689bd31e5750a4b4`. Its finite-action/output contract remains unproven.
 
-This policy is provisional pending final G0. It authorizes only retrospective derived admission, not publisher-source replacement, trading, PIT/OOS promotion, original Scanner E receipts, task activation or PR merge.
+This derived-admission policy remains provisional. It authorizes only retrospective derived admission, not publisher-source replacement, trading, PIT/OOS promotion, original Scanner E receipts, task activation or PR merge.
 
 ## Exact transformation and immutable provenance
 

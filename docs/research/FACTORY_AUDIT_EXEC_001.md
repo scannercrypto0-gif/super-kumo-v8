@@ -20,7 +20,7 @@ old #18-46 research chain remain separate; no cherry-picks or imports from them.
 Authority: #77 comment 6438456067. Read #134 v0.2, COORD-04, F012 closure,
 M09 and M10 plus corrected SF-DEC-49 B, SF-DEC-50 B and SF-DEC-51 B.
 Latest delivered Factory code is merged #130, not old #46. Other originating
-chats are inaccessible and not claimed read. G0 remains provisional.
+chats are inaccessible and not claimed read. The governance review was provisional at the time of this audit.
 
 ## S1-S3 executable slice and limits
 

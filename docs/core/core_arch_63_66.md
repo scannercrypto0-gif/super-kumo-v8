@@ -17,7 +17,7 @@ merge by another actor. Subsequent Factory #130 is a separate open Draft;
 its delivery and latest #77/#92 design/review records were consulted for scope.
 Unavailable originating Work chats/Library DESIGN-2 artifact were not reread or
 claimed accessible in this repair. Prior handoff records DESIGN-2 as preparation,
-not executed T01â€“T32. Architectural approvals remain provisional until G0.
+not executed T01â€“T32. The architecture choices in this proposal remain provisional.
 
 ## Explicit activation contract
 
