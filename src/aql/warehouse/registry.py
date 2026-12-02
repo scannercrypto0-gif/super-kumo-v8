@@ -9,8 +9,14 @@ import json
 import re
 
 from .storage import canonical, need, seal
+from .symbols import DEFAULT_SYMBOL, require_symbol
 
-DATASET = 'BINANCE_VISION:SPOT:BTCUSDT:1m:RETROSPECTIVE_NON_PIT'
+
+def dataset_id(symbol):
+    return f'BINANCE_VISION:SPOT:{require_symbol(symbol)}:1m:RETROSPECTIVE_NON_PIT'
+
+
+DATASET = dataset_id(DEFAULT_SYMBOL)
 ZERO = '0' * 64
 
 
@@ -46,7 +52,7 @@ def evidence(warehouse):
         check = warehouse.path(f"raw/{record['checksum_sha256']}.CHECKSUM").read_bytes()
         need(seal(raw) == pin and seal(check) == record['checksum_sha256'],
              'REGISTRY_ORIGINAL_DIGEST')
-        rows, meta = parse_archive(raw, check, record['key'], record['observed_ms'])
+        rows, meta = parse_archive(raw, check, record['key'], record['observed_ms'], symbol=warehouse.symbol)
         need(all(record.get(k) == v for k, v in meta.items())
              and record['rows'] == len(rows)
              and record['source_zip_bytes'] == len(raw)
@@ -74,7 +80,7 @@ def evidence(warehouse):
                      first_open_ms=record['first_open_ms'], last_open_ms=record['last_open_ms'],
                      derivation=derivation)
         kind = 'APPROVED_DERIVED_CORRECTION' if derivation else 'SOURCE_COMMITTED'
-        event = dict(event_type=kind, dataset_id=DATASET, source=pin,
+        event = dict(event_type=kind, dataset_id=dataset_id(warehouse.symbol), source=pin,
                      policy_ref=derivation.get('policy') if derivation else None,
                      observed_ms=record['observed_ms'], before=None, after=facts)
         candidates[seal(canonical(event))] = event
@@ -100,7 +106,7 @@ def evidence(warehouse):
             if pin not in cache:
                 raw = warehouse.path(f'raw/{pin}.zip').read_bytes()
                 check = warehouse.path(f"raw/{record['checksum_sha256']}.CHECKSUM").read_bytes()
-                cache[pin] = parse_archive(raw, check, record['key'], record['observed_ms'])[0]
+                cache[pin] = parse_archive(raw, check, record['key'], record['observed_ms'], symbol=warehouse.symbol)[0]
                 if len(cache) > 2:
                     cache.popitem(last=False)
             cache.move_to_end(pin)
@@ -129,7 +135,7 @@ def evidence(warehouse):
                 kind = 'REPAIR_RECOVERY'
             else:
                 continue
-            event = dict(event_type=kind, dataset_id=DATASET,
+            event = dict(event_type=kind, dataset_id=dataset_id(warehouse.symbol),
                          source=record.get('source_sha256', record.get('key')),
                          policy_ref=record.get('policy_ref'), observed_ms=record.get('observed_ms'),
                          before=record.get('before'), after=record, evidence_sha256=path.stem)
@@ -140,7 +146,7 @@ def evidence(warehouse):
         need(match is not None and path.stat().st_size <= MAX_ZIP,
              'REGISTRY_QUARANTINE_IDENTITY')
         need(seal(path.read_bytes()) == match[2], 'REGISTRY_QUARANTINE_DIGEST')
-        event = dict(event_type='CORRUPT_SOURCE_QUARANTINED', dataset_id=DATASET,
+        event = dict(event_type='CORRUPT_SOURCE_QUARANTINED', dataset_id=dataset_id(warehouse.symbol),
                      source=match[1], policy_ref='PUBLISHER_CHECKSUM_MISMATCH', observed_ms=None,
                      before=dict(expected_zip_sha256=match[1]),
                      after=dict(actual_zip_sha256=match[2], bytes=path.stat().st_size,
@@ -218,7 +224,7 @@ def snapshot(warehouse, *, synchronize=False, physical_report=None):
     physical = {section: sum(p.stat().st_size for p in warehouse.path(section).glob('*')
                              if p.is_file() and not p.name.endswith('.pending'))
                 for section in ('raw', 'bars', 'quarantine')}
-    body = dict(schema='aql.warehouse.registry-snapshot.v1', version=1, dataset_id=DATASET,
+    body = dict(schema='aql.warehouse.registry-snapshot.v1', version=1, dataset_id=dataset_id(warehouse.symbol),
                 event_watermark=len(events), event_head_sha256=events[-1]['event_sha256'] if events else ZERO,
                 as_of_ms=max((e.get('observed_ms') or 0 for e in events), default=0),
                 physical_interval='1m', physical_rows=report['one_minute_rows'],

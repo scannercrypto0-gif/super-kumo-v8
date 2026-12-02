@@ -18,7 +18,7 @@ def register_window(warehouse, library, *, dataset_id, interval, start_ms, end_m
                            max_bars=4096, include_registry=True)
     projected = read['bars']
     bars = [HistoricalBar(
-        symbol='BTCUSDT', interval=interval, bar_open=row['open_ms'],
+        symbol=warehouse.symbol, interval=interval, bar_open=row['open_ms'],
         bar_close=row['close_exclusive_ms'] - 1,
         **dict(zip(('open', 'high', 'low', 'close', 'volume'),
                    (float(row[k]) for k in ('o', 'h', 'l', 'c', 'v')))),
@@ -27,7 +27,7 @@ def register_window(warehouse, library, *, dataset_id, interval, start_ms, end_m
         observation_cutoff_ms=row['available_at_ms'], ingest_time_ms=None,
         availability_kind=DataAvailabilityKind.RETROSPECTIVE,
     ) for row in projected]
-    validated, manifest = validate_bars(bars, 'BTCUSDT', interval)
+    validated, manifest = validate_bars(bars, warehouse.symbol, interval)
     manifest = dataclasses.replace(manifest, dataset_id=dataset_id,
                                    source_hash=sha256(canonical(dict(
                                        bars=projected,

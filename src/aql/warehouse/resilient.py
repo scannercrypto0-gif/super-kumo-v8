@@ -15,10 +15,11 @@ from urllib.error import HTTPError, URLError
 from .engine import parse_archive
 from .runner import catalog_index, admitted_gap_ranges, period_covered
 from .storage import canonical, need, seal, safe
+from .symbols import DEFAULT_SYMBOL
 from .source import archive_window, MAX_ZIP
 
 
-def load_plan(path, expected_sha256, authority, now_ms):
+def load_plan(path, expected_sha256, authority, now_ms, *, symbol=DEFAULT_SYMBOL):
     """Externally pinned explicit keys; existing authority identity cannot change."""
     p = safe(path)
     need(p.is_file() and p.stat().st_nlink == 1 and 0 < p.stat().st_size <= 1048576, "SOURCE_PLAN_FILE_BOUND")
@@ -34,7 +35,7 @@ def load_plan(path, expected_sha256, authority, now_ms):
     out = []
     for item in entries:
         need(type(item) is dict and set(item) == {"key", "size"}, "SOURCE_PLAN_ENTRY")
-        begin, end = archive_window(item["key"])
+        begin, end = archive_window(item["key"], symbol=symbol)
         need(end <= now_ms and type(item["size"]) is int and 0 < item["size"] <= MAX_ZIP, "SOURCE_PLAN_NOT_FINAL_OR_SIZE")
         out.append(dict(item, start_ms=begin, end_ms=end))
     need(len({i["key"] for i in out}) == len(out), "SOURCE_PLAN_DUPLICATE")
@@ -101,11 +102,13 @@ def retry(operation, *, event, key=None, sleep=time.sleep):
 
 def run(warehouse, source, *, now_ms, archive_limit, daily_only=False,
         recheck_publisher=False, progress=None, clock_ms=None, sleep=time.sleep, source_plan=None, recheck_rejected=False):
+    need(getattr(source, 'symbol', DEFAULT_SYMBOL) == warehouse.symbol,
+         'WAREHOUSE_SOURCE_SYMBOL_MISMATCH')
     need(type(archive_limit) is int and 1 <= archive_limit <= 10000, 'ARCHIVE_RUN_BOUND')
     if source_plan is not None:
         need(type(source_plan) is list and 0 < len(source_plan) <= 10000, 'SOURCE_PLAN_BOUND')
         for item in source_plan:
-            begin, end = archive_window(item['key'])
+            begin, end = archive_window(item['key'], symbol=warehouse.symbol)
             need(item['start_ms'] == begin and item['end_ms'] == end and end <= now_ms
                  and type(item['size']) is int and 0 < item['size'] <= MAX_ZIP, 'SOURCE_PLAN_NOT_FINAL_OR_SIZE')
         need(len({i['key'] for i in source_plan}) == len(source_plan), 'SOURCE_PLAN_DUPLICATE')
@@ -114,6 +117,8 @@ def run(warehouse, source, *, now_ms, archive_limit, daily_only=False,
         listing = source_plan
         if listing is None:
             listing, _ = retry(lambda: source.discover(now_ms=now_ms), event=event, sleep=sleep)
+        for item in listing:
+            archive_window(item['key'], symbol=warehouse.symbol)
         snapshot = dict(schema='aql.warehouse.source-listing.v1', observed_ms=now_ms,
                         archives=listing, authority=source.authority,
                         source_class='RETROSPECTIVE_NON_PIT')
@@ -143,7 +148,7 @@ def run(warehouse, source, *, now_ms, archive_limit, daily_only=False,
                 checksum = warehouse.path(f"raw/{c['checksum_sha256']}.CHECKSUM").read_bytes()
                 need(seal(raw) == pin and seal(checksum) == c['checksum_sha256'],
                      'RETAINED_RAW_CORRUPT')
-                rows, meta = parse_archive(raw, checksum, c['key'], c['observed_ms'])
+                rows, meta = parse_archive(raw, checksum, c['key'], c['observed_ms'], symbol=warehouse.symbol)
                 need(c['rows'] == len(rows) and all(c.get(k) == v for k,v in meta.items()),
                      'SOURCE_CATALOG_FACTS')
                 cache[pin] = frozenset(row['open_ms'] for row in rows)
@@ -244,7 +249,7 @@ def run(warehouse, source, *, now_ms, archive_limit, daily_only=False,
                 stage = 'VALIDATE'
                 # Preflight the unchanged parser before any mutation. Its source
                 # failures are safe to isolate; importer/registry errors are not.
-                parse_archive(raw, checksum, item['key'], imported_at)
+                parse_archive(raw, checksum, item['key'], imported_at, symbol=warehouse.symbol)
                 if getattr(source, 'budget', None) is not None:
                     source.budget.check()
                 stage = 'IMPORT'
@@ -267,7 +272,7 @@ def run(warehouse, source, *, now_ms, archive_limit, daily_only=False,
                     failure.update(source_zip_sha256=seal(raw), checksum_sha256=seal(checksum))
                     if str(exc) == 'NATIVE_TIME_OR_MARKET_FIELDS':
                         from .diagnose import diagnose_archive
-                        diagnostic = diagnose_archive(raw, checksum, item['key'], observed_ms=imported_at)
+                        diagnostic = diagnose_archive(raw, checksum, item['key'], observed_ms=imported_at, symbol=warehouse.symbol)
                         diagnostic_path = warehouse.document('quarantine', diagnostic)
                         failure.update(diagnostic_file=diagnostic_path.name,
                             failed_rows=diagnostic['failed_rows'], first_failure=diagnostic['first_failure'])

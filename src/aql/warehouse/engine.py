@@ -15,16 +15,17 @@ from zipfile import ZipFile, BadZipFile, ZIP_STORED, ZIP_DEFLATED
 from aql.research_bar_store import ResearchBarStore
 from aql.research_timeframes import project_finalized_1m, WIDTHS, MINUTE, WEEK_ORIGIN_MS
 from .storage import Warehouse, SHARD_CAP, canonical, need, seal
-from .source import KEY, MAX_ZIP, archive_window
+from .source import MAX_ZIP, archive_key_pattern, archive_window
+from .symbols import DEFAULT_SYMBOL
 
 DAY = 86_400_000
 MAX_CSV = 32 * 1024 * 1024
 
 
-def parse_archive(raw, checksum, key, observed_ms):
-    m = KEY.fullmatch(key)
+def parse_archive(raw, checksum, key, observed_ms, *, symbol=DEFAULT_SYMBOL):
+    m = archive_key_pattern(symbol).fullmatch(key)
     need(m is not None and len(raw) <= MAX_ZIP, 'ARCHIVE_BOUND_OR_KEY')
-    start, end = archive_window(key)
+    start, end = archive_window(key, symbol=symbol)
     need(type(observed_ms) is int and observed_ms >= end, 'INCOMPLETE_SOURCE_PERIOD')
     name = m.group(2)
     check = re.fullmatch(rb'([a-fA-F0-9]{64})[ \t]+\*?' + re.escape(name.encode()) + rb'\s*', checksum)
@@ -62,7 +63,7 @@ def parse_archive(raw, checksum, key, observed_ms):
         normalized = [str(opened), *record[1:6], str(opened + MINUTE - 1), *record[7:]]
         need(all(Decimal(record[i]).is_finite() and Decimal(record[i]) > 0
                  for i in (1, 2, 3, 4)), 'PRICE_POSITIVE_REQUIRED')
-        row = dict(symbol='BTCUSDT', interval='1m', open_ms=opened, final=True,
+        row = dict(symbol=symbol, interval='1m', open_ms=opened, final=True,
                    **dict(zip(('o', 'h', 'l', 'c', 'v'), record[1:6])),
                    source_sha256=seal(canonical(normalized)), available_at_ms=observed_ms)
         projected = project_finalized_1m([row], '1m', source_class='RETROSPECTIVE_NON_PIT')
@@ -89,9 +90,9 @@ class HistoricalWarehouse(Warehouse):
         store.db = sqlite3.connect(path.as_uri() + '?mode=ro&immutable=1', uri=True)
         try:
             keys = store.db.execute('SELECT symbol,interval,open_ms FROM finalized_bars ORDER BY open_ms').fetchall()
-            need(len(keys) <= 1440 and all(x[:2] == ('BTCUSDT','1m') for x in keys)
+            need(len(keys) <= 1440 and all(x[:2] == (self.symbol,'1m') for x in keys)
                  and len({x[2] for x in keys}) == len(keys), 'SHARD_ROW_BOUND_OR_IDENTITY')
-            rows = [store.read('BTCUSDT', '1m', x[2]) for x in keys]
+            rows = [store.read(self.symbol, '1m', x[2]) for x in keys]
             need(all(x is not None and self._shard_name(x['open_ms']) == self._shard_name(opened)
                      and x['source_class'] == 'RETROSPECTIVE_NON_PIT' for x in rows), 'SHARD_IDENTITY')
             return rows
@@ -122,7 +123,7 @@ class HistoricalWarehouse(Warehouse):
 
     def _import_archive(self, raw, checksum, key, *, observed_ms, derivation=None, source_context=None):
         need(self.locked, 'WRITER_LOCK_REQUIRED')
-        rows, meta = parse_archive(raw, checksum, key, observed_ms)
+        rows, meta = parse_archive(raw, checksum, key, observed_ms, symbol=self.symbol)
         if derivation is not None:
             from .september_correction import verify_derivative
             derivation = verify_derivative(self,raw,checksum,key,derivation)
@@ -249,7 +250,7 @@ class HistoricalWarehouse(Warehouse):
                 row = cache[day].get(t)
                 need(row is not None, 'SOURCE_GAP')
                 need(row['available_at_ms'] <= cutoff_ms, 'SOURCE_UNAVAILABLE_AT_CUTOFF')
-                source.append(dict(symbol='BTCUSDT', interval='1m', open_ms=t, final=True,
+                source.append(dict(symbol=self.symbol, interval='1m', open_ms=t, final=True,
                                    **{k: row[k] for k in ('o', 'h', 'l', 'c', 'v')},
                                    source_sha256=row['constituent_sha256'][0],
                                    available_at_ms=row['available_at_ms']))
