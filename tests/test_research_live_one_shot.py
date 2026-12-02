@@ -9,6 +9,8 @@ from aql.research_capture_spool import seal_capture
 from aql.research_live_one_shot import run_live_research_one_shot
 from aql.research_live_1m_capture import capture_live
 
+from tests.capture_authorization_fixture import CaptureAuthorizationTestCase
+
 
 def frame(i):
     t = i * 60000
@@ -18,8 +20,7 @@ def frame(i):
               "c": "11", "v": "2"}}).encode()
 
 
-@patch.dict(os.environ, {"AQL_CAPTURE_AUTHORIZATION": "synthetic-approval"})
-class LiveOneShotTest(unittest.TestCase):
+class LiveOneShotTest(CaptureAuthorizationTestCase):
     def test_capture_to_independent_readback(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

@@ -1,0 +1,168 @@
+{
+  "scanner": "Gitleaks 8.30.0",
+  "scope": "All reachable remote branch and tag history, including first-parent merge diffs.",
+  "findings": [
+    {
+      "file": "04_STATE.md",
+      "line": 14,
+      "rule": "generic-api-key",
+      "commit": "1948132315ee6a5b3174c56f767c84d1063251cd",
+      "classification": "false_positive",
+      "evidence": "Status documentation references a Git commit SHA.",
+      "historical_decision": "Retain the record. No revocation or history rewrite for this match. Keep it visible in CI pending owner disposition of the historical findings."
+    },
+    {
+      "file": "docs/research/R1_FACTORY_CONSUMER.md",
+      "line": 95,
+      "rule": "generic-api-key",
+      "commit": "18412d6b8cd049bf05e0a0c83abc3cbefe04b0c2",
+      "classification": "false_positive",
+      "evidence": "Prose describes duplicate JSON key rejection.",
+      "historical_decision": "Retain the record. No revocation or history rewrite for this match. Keep it visible in CI pending owner disposition of the historical findings."
+    },
+    {
+      "file": "research_wp_r0/aql_core_f5_secretary_authority_v1.py",
+      "line": 23,
+      "rule": "generic-api-key",
+      "commit": "1aaaacafedae086df917464c57f7365ec075396a",
+      "classification": "false_positive",
+      "evidence": "The constant is compared with authorization_document_sha256 as an integrity pin.",
+      "historical_decision": "Retain the record. No revocation or history rewrite for this match. Keep it visible in CI pending owner disposition of the historical findings."
+    },
+    {
+      "file": "research_wp_r0/factory_exam.py",
+      "line": 330,
+      "rule": "generic-api-key",
+      "commit": "c94624f8afdc47ce5afcfa9ea34d3be5747a42eb",
+      "classification": "false_positive",
+      "evidence": "Source assigns static OOS and authority status labels.",
+      "historical_decision": "Retain the record. No revocation or history rewrite for this match. Keep it visible in CI pending owner disposition of the historical findings."
+    },
+    {
+      "file": "research_wp_r0/factory_exam.py",
+      "line": 330,
+      "rule": "generic-api-key",
+      "commit": "dbc191df72f4b4d1ebb7d490926dcad4325dac12",
+      "classification": "false_positive",
+      "evidence": "Source assigns static OOS and authority status labels.",
+      "historical_decision": "Retain the record. No revocation or history rewrite for this match. Keep it visible in CI pending owner disposition of the historical findings."
+    },
+    {
+      "file": "research_wp_r0/factory_exam.py",
+      "line": 396,
+      "rule": "generic-api-key",
+      "commit": "544108943996e7124372db126bde65dc0eebe149",
+      "classification": "false_positive",
+      "evidence": "Source assigns static OOS and authority status labels.",
+      "historical_decision": "Retain the record. No revocation or history rewrite for this match. Keep it visible in CI pending owner disposition of the historical findings."
+    },
+    {
+      "file": "tests/test_atlas_017_core_source_export.py",
+      "line": 69,
+      "rule": "generic-api-key",
+      "commit": "fad66682e4e064d610fcd00404885e3b6fd86dfd",
+      "classification": "false_positive",
+      "evidence": "The match spans arguments of a synthetic archive fixture call.",
+      "historical_decision": "Retain the record. No revocation or history rewrite for this match. Keep it visible in CI pending owner disposition of the historical findings."
+    },
+    {
+      "file": "tests/test_atlas_017_core_source_export.py",
+      "line": 70,
+      "rule": "generic-api-key",
+      "commit": "6fd069618e0e1a8b85ff792debfa0e5cf28dd078",
+      "classification": "false_positive",
+      "evidence": "The match spans arguments of a synthetic archive fixture call.",
+      "historical_decision": "Retain the record. No revocation or history rewrite for this match. Keep it visible in CI pending owner disposition of the historical findings."
+    },
+    {
+      "file": "tests/test_atlas_017_core_source_export.py",
+      "line": 70,
+      "rule": "generic-api-key",
+      "commit": "d4039d3794a8b6726f1f1dde12757a1638f56b09",
+      "classification": "false_positive",
+      "evidence": "The match spans arguments of a synthetic archive fixture call.",
+      "historical_decision": "Retain the record. No revocation or history rewrite for this match. Keep it visible in CI pending owner disposition of the historical findings."
+    },
+    {
+      "file": "tests/test_atlas_017_core_source_export.py",
+      "line": 70,
+      "rule": "generic-api-key",
+      "commit": "f3d5ae8ae3dd1f67d3e7a2b3fb03300d460aa246",
+      "classification": "false_positive",
+      "evidence": "The match spans arguments of a synthetic archive fixture call.",
+      "historical_decision": "Retain the record. No revocation or history rewrite for this match. Keep it visible in CI pending owner disposition of the historical findings."
+    },
+    {
+      "file": "tests/test_atlas_017_owner_one_shot.py",
+      "line": 101,
+      "rule": "generic-api-key",
+      "commit": "6fd069618e0e1a8b85ff792debfa0e5cf28dd078",
+      "classification": "false_positive",
+      "evidence": "The match spans arguments of a synthetic archive fixture call.",
+      "historical_decision": "Retain the record. No revocation or history rewrite for this match. Keep it visible in CI pending owner disposition of the historical findings."
+    },
+    {
+      "file": "tests/test_atlas_017_owner_one_shot.py",
+      "line": 101,
+      "rule": "generic-api-key",
+      "commit": "d4039d3794a8b6726f1f1dde12757a1638f56b09",
+      "classification": "false_positive",
+      "evidence": "The match spans arguments of a synthetic archive fixture call.",
+      "historical_decision": "Retain the record. No revocation or history rewrite for this match. Keep it visible in CI pending owner disposition of the historical findings."
+    },
+    {
+      "file": "tests/test_atlas_017_owner_one_shot.py",
+      "line": 101,
+      "rule": "generic-api-key",
+      "commit": "f3d5ae8ae3dd1f67d3e7a2b3fb03300d460aa246",
+      "classification": "false_positive",
+      "evidence": "The match spans arguments of a synthetic archive fixture call.",
+      "historical_decision": "Retain the record. No revocation or history rewrite for this match. Keep it visible in CI pending owner disposition of the historical findings."
+    },
+    {
+      "file": "tests/test_atlas_017_owner_one_shot.py",
+      "line": 101,
+      "rule": "generic-api-key",
+      "commit": "fad66682e4e064d610fcd00404885e3b6fd86dfd",
+      "classification": "false_positive",
+      "evidence": "The match spans arguments of a synthetic archive fixture call.",
+      "historical_decision": "Retain the record. No revocation or history rewrite for this match. Keep it visible in CI pending owner disposition of the historical findings."
+    },
+    {
+      "file": "tools/original_history_batch/EXECUTION_OBSERVATION.json",
+      "line": 1,
+      "rule": "generic-api-key",
+      "commit": "b44d9c317481388a235d6e0914e98345b1c211ec",
+      "classification": "false_positive",
+      "evidence": "The matched earlier_owner_api_head field is a 40-hex Git commit reference.",
+      "historical_decision": "Retain the record. No revocation or history rewrite for this match. Keep it visible in CI pending owner disposition of the historical findings."
+    },
+    {
+      "file": "tools/research_evidence_gateway/README.md",
+      "line": 100,
+      "rule": "generic-api-key",
+      "commit": "e1ba994f6bf20cca80c634f88215a346784328ef",
+      "classification": "false_positive",
+      "evidence": "Prose lists duplicate JSON key and malformed JSON cases.",
+      "historical_decision": "Retain the record. No revocation or history rewrite for this match. Keep it visible in CI pending owner disposition of the historical findings."
+    },
+    {
+      "file": "tools/research_integration_harness/fixtures/BTCUSDT-vault.json",
+      "line": 1,
+      "rule": "generic-api-key",
+      "commit": "827f67ff85f26f863536017217cc36503a655eca",
+      "classification": "false_positive",
+      "evidence": "The logical_identity_key field is a SHA-256 fixture identifier.",
+      "historical_decision": "Retain the record. No revocation or history rewrite for this match. Keep it visible in CI pending owner disposition of the historical findings."
+    },
+    {
+      "file": "tools/research_integration_harness/fixtures/ETHUSDT-vault.json",
+      "line": 1,
+      "rule": "generic-api-key",
+      "commit": "827f67ff85f26f863536017217cc36503a655eca",
+      "classification": "false_positive",
+      "evidence": "The logical_identity_key field is a SHA-256 fixture identifier.",
+      "historical_decision": "Retain the record. No revocation or history rewrite for this match. Keep it visible in CI pending owner disposition of the historical findings."
+    }
+  ]
+}

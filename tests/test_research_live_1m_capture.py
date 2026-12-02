@@ -10,6 +10,8 @@ from aql.research_live_1m_capture import (
     ENDPOINT, capture_live, main,
 )
 
+from tests.capture_authorization_fixture import CaptureAuthorizationTestCase
+
 
 def frame(i):
     t = i * 60000
@@ -36,8 +38,7 @@ class FakeConnection:
         self.closed = True
 
 
-@patch.dict(os.environ, {"AQL_CAPTURE_AUTHORIZATION": "synthetic-approval"})
-class LiveAdapterTest(unittest.TestCase):
+class LiveAdapterTest(CaptureAuthorizationTestCase):
     def test_no_network_without_explicit_authority(self):
         os.environ.pop("AQL_CAPTURE_AUTHORIZATION")
         with self.assertRaisesRegex(ValueError, "ORIGINAL_CAPTURE_AUTHORIZATION_REQUIRED"):
@@ -55,6 +56,20 @@ class LiveAdapterTest(unittest.TestCase):
                         os.environ["AQL_CAPTURE_AUTHORIZATION"] = value
                     with self.assertRaisesRegex(ValueError, "ORIGINAL_CAPTURE_AUTHORIZATION_REQUIRED"):
                         main(args)
+
+    def test_rejects_malformed_expired_wrong_scope_and_wrong_release(self):
+        cases = (
+            ("synthetic bare string", "FORMAT_INVALID"),
+            (json.dumps(self.authorization | {"owner_decision": " "}), "FORMAT_INVALID"),
+            (json.dumps(self.authorization | {"expires_at": "2020-01-01T00:00:00Z"}), "EXPIRED"),
+            (json.dumps(self.authorization | {"scope": "other-capture"}), "SCOPE_MISMATCH"),
+            (json.dumps(self.authorization | {"release_sha": "2" * 40}), "RELEASE_MISMATCH"),
+        )
+        for value, error in cases:
+            with self.subTest(error=error), patch.dict(os.environ, {"AQL_CAPTURE_AUTHORIZATION": value}):
+                with self.assertRaisesRegex(ValueError, f"ORIGINAL_CAPTURE_AUTHORIZATION_{error}"):
+                    capture_live(spool_dir="unused",
+                                 connection_factory=lambda *a, **kw: self.fail("network opened"))
 
     def test_injected_transport_seals_source_without_network(self):
         with tempfile.TemporaryDirectory() as tmp:

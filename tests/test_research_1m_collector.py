@@ -3,10 +3,11 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
 
 from aql.research_1m_collector import collect_authorized_1m
 from aql.research_offline_one_shot import run_one_shot
+
+from tests.capture_authorization_fixture import CaptureAuthorizationTestCase
 
 
 def frame(i, final=True):
@@ -17,8 +18,7 @@ def frame(i, final=True):
               "c": "11", "v": "2"}}).encode()
 
 
-@patch.dict(os.environ, {"AQL_CAPTURE_AUTHORIZATION": "synthetic-approval"})
-class CollectorTest(unittest.TestCase):
+class CollectorTest(CaptureAuthorizationTestCase):
     def test_injected_frames_to_pinned_durable_store(self):
         with tempfile.TemporaryDirectory() as tmp:
             events = iter([("text", frame(0, False))] +

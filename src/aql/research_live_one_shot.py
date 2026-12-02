@@ -9,7 +9,7 @@ import argparse
 import json
 from pathlib import Path
 
-from aql.research_1m_collector import require_capture_authorization
+from aql.research_capture_authorization import require_capture_authorization
 from aql.research_live_1m_capture import capture_live
 from aql.research_offline_one_shot import run_one_shot
 

@@ -9,7 +9,8 @@ import json
 import time
 from pathlib import Path
 
-from aql.research_1m_collector import collect_authorized_1m, require_capture_authorization
+from aql.research_1m_collector import collect_authorized_1m
+from aql.research_capture_authorization import require_capture_authorization
 
 ENDPOINT = "wss://data-stream.binance.vision/ws/btcusdt@kline_1m"
 

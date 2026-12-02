@@ -6,17 +6,10 @@ The caller must separately authorize original source acquisition and custody.
 from __future__ import annotations
 
 import json
-import os
 
+from aql.research_capture_authorization import require_capture_authorization
 from aql.research_capture_spool import seal_capture
 from aql.research_ws_1m_ingest import project_closed_1m_frame
-
-
-def require_capture_authorization():
-    """Require operator-supplied authorization without exposing its value."""
-    value = os.environ.get("AQL_CAPTURE_AUTHORIZATION")
-    if value is None or not value.strip():
-        raise ValueError("ORIGINAL_CAPTURE_AUTHORIZATION_REQUIRED")
 
 
 def collect_authorized_1m(*, reader, clock_ms, spool_dir,
