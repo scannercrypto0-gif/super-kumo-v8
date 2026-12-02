@@ -6,7 +6,8 @@ import time
 import sqlite3
 
 from .engine import HistoricalWarehouse, DAY
-from .source import VisionHTTP
+from .source import VisionHTTP, archive_window
+from .symbols import DEFAULT_SYMBOL, SPOT_SYMBOLS
 from .storage import canonical, need, seal
 
 
@@ -63,7 +64,7 @@ def period_covered(warehouse, start, end, *, inception=None, permitted_gaps=()):
             keys = con.execute('SELECT symbol,interval,open_ms FROM finalized_bars').fetchall()
         finally:
             con.close()
-        need(len(keys) <= 1440 and all(x[:2] == ('BTCUSDT','1m') and type(x[2]) is int
+        need(len(keys) <= 1440 and all(x[:2] == (warehouse.symbol,'1m') and type(x[2]) is int
              and x[2] % 60000 == 0 and day <= x[2] < day+DAY for x in keys)
              and len({x[2] for x in keys}) == len(keys), 'SHARD_ROW_BOUND_OR_IDENTITY')
         if not expected.issubset({x[2] for x in keys}):
@@ -72,6 +73,8 @@ def period_covered(warehouse, start, end, *, inception=None, permitted_gaps=()):
 
 
 def run(warehouse, source, *, now_ms, archive_limit=12, daily_only=False, recheck_publisher=False, progress=None, clock_ms=None, continue_on_source_error=False, source_plan=None, recheck_rejected=False):
+    need(getattr(source, 'symbol', DEFAULT_SYMBOL) == warehouse.symbol,
+         'WAREHOUSE_SOURCE_SYMBOL_MISMATCH')
     if continue_on_source_error:
         from .resilient import run as resilient_run
         return resilient_run(warehouse, source, now_ms=now_ms, archive_limit=archive_limit,
@@ -81,6 +84,8 @@ def run(warehouse, source, *, now_ms, archive_limit=12, daily_only=False, rechec
     need(type(archive_limit) is int and 1 <= archive_limit <= 10000, 'ARCHIVE_RUN_BOUND')
     with warehouse.writer():
         listing = source.discover(now_ms=now_ms)
+        for item in listing:
+            archive_window(item["key"], symbol=warehouse.symbol)
         snapshot = dict(schema='aql.warehouse.source-listing.v1', observed_ms=now_ms,
                         archives=listing, authority=source.authority,
                         source_class='RETROSPECTIVE_NON_PIT')
@@ -208,16 +213,17 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('mode', choices=('backfill', 'daily', 'report'))
     p.add_argument('--root', type=Path, default=Path('E:/ATLAS/DataWarehouse'))
+    p.add_argument('--symbol', choices=sorted(SPOT_SYMBOLS), default=DEFAULT_SYMBOL)
     p.add_argument('--authorization', type=Path)
     p.add_argument('--recheck-publisher', action='store_true')
     p.add_argument('--archive-limit', type=int, default=12)
     a = p.parse_args()
-    warehouse = HistoricalWarehouse(a.root)
+    warehouse = HistoricalWarehouse(a.root, symbol=a.symbol)
     if a.mode == 'report':
         result = warehouse.report()
     else:
         need(a.authorization is not None, 'SOURCE_AUTHORIZATION_REQUIRED')
-        source = VisionHTTP(authority=json.loads(a.authorization.read_bytes()))
+        source = VisionHTTP(authority=json.loads(a.authorization.read_bytes()), symbol=warehouse.symbol)
         result = run(warehouse, source, now_ms=time.time_ns() // 1_000_000,
                      archive_limit=a.archive_limit, daily_only=a.mode == 'daily',
                      recheck_publisher=a.recheck_publisher,clock_ms=lambda:time.time_ns()//1000000)

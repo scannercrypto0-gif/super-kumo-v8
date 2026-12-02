@@ -13,7 +13,9 @@ import shutil
 import stat
 
 from aql.research_warehouse_plan import CAP_BYTES, RESERVE_BYTES
+from .symbols import DEFAULT_SYMBOL, require_symbol
 
+_SYMBOL_DIRECTORY = "by-symbol"
 LAYOUT = ('raw', 'catalog', 'bars', 'receipts', 'quarantine')
 SHARD_CAP = 16 * 1024 * 1024
 
@@ -42,15 +44,23 @@ def safe(path):
 
 
 class Warehouse:
-    def __init__(self, root, *, cap=CAP_BYTES, reserve=RESERVE_BYTES, test_root=False):
-        self.root = safe(root)
+    def __init__(self, root, *, cap=CAP_BYTES, reserve=RESERVE_BYTES, test_root=False,
+                 symbol=DEFAULT_SYMBOL):
+        self._symbol = require_symbol(symbol)
+        self.base_root = safe(root)
         need(type(cap) is int and 0 < cap <= CAP_BYTES and type(reserve) is int
              and reserve >= 0, 'BUDGET_INVALID')
         if not test_root:
-            need(os.name == 'nt' and str(self.root).casefold() ==
+            need(os.name == 'nt' and str(self.base_root).casefold() ==
                  str(Path('E:/ATLAS/DataWarehouse')).casefold(), 'APPROVED_WINDOWS_ROOT_REQUIRED')
+        self.root = (self.base_root if self.symbol == DEFAULT_SYMBOL
+                     else safe(self.base_root / _SYMBOL_DIRECTORY / self.symbol))
         self.cap, self.reserve = cap, reserve
         self.locked = False
+
+    @property
+    def symbol(self):
+        return self._symbol
 
     def path(self, relative):
         p = Path(relative)
@@ -60,16 +70,21 @@ class Warehouse:
         need(target.is_relative_to(self.root), 'PATH_ESCAPE')
         return target
 
+    def _owned_paths(self):
+        for directory, dirs, files in os.walk(self.root, followlinks=False):
+            if self.symbol == DEFAULT_SYMBOL and Path(directory) == self.root:
+                # The legacy BTC root owns its original files only.
+                dirs[:] = [name for name in dirs if os.path.normcase(name) != _SYMBOL_DIRECTORY]
+            for name in dirs + files:
+                yield safe(Path(directory) / name)
+
     def used(self):
         total = 0
-        if self.root.exists():
-            for directory, dirs, files in os.walk(self.root, followlinks=False):
-                for name in dirs + files:
-                    p = safe(Path(directory) / name)
-                    if p.is_file():
-                        # Hard links from outside the managed root are not owned.
-                        need(p.stat().st_nlink == 1, 'EXTERNAL_HARDLINK_DENIED')
-                        total += p.stat().st_size
+        for p in self._owned_paths():
+            if p.is_file():
+                # Hard links from outside the managed root are not owned.
+                need(p.stat().st_nlink == 1, 'EXTERNAL_HARDLINK_DENIED')
+                total += p.stat().st_size
         return total
 
     def budget(self, maximum):
@@ -109,7 +124,7 @@ class Warehouse:
                 expected = canonical(dict(schema='aql.warehouse.policy.v1', root=str(self.root),
                                           cap=self.cap, reserve=self.reserve))
                 if not policy.exists():
-                    existing = [p for p in self.root.rglob('*') if p.is_file()
+                    existing = [p for p in self._owned_paths() if p.is_file()
                                 and p != target]
                     need(not existing, 'UNMANAGED_EXISTING_WAREHOUSE_REQUIRES_ADOPTION')
                     self.write_once('catalog/warehouse-policy.json', expected)

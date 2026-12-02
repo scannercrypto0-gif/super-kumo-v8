@@ -7,6 +7,7 @@ import time
 
 from .engine import HistoricalWarehouse, parse_archive
 from .source import archive_window
+from .symbols import DEFAULT_SYMBOL, SPOT_SYMBOLS
 from .storage import need, safe, seal, canonical
 
 MAX_ZIP = 64 * 1024 * 1024
@@ -15,15 +16,15 @@ HEX64 = re.compile(r"[0-9a-f]{64}\Z")
 
 def import_retained(warehouse, directory, *, observed_ms, archive_limit=10000):
     directory = safe(directory)
-    need(directory.is_dir() and not directory.is_relative_to(warehouse.root), 'DAILY_INPUT_ROOT_INVALID')
+    need(directory.is_dir() and not directory.is_relative_to(warehouse.base_root), 'DAILY_INPUT_ROOT_INVALID')
     results = []
     with warehouse.writer():
-        for path in sorted(directory.glob('BTCUSDT-1m-????-??-??.zip'))[:archive_limit]:
+        for path in sorted(directory.glob(f'{warehouse.symbol}-1m-????-??-??.zip'))[:archive_limit]:
             safe(path)
             need(path.stat().st_size <= MAX_ZIP, 'DAILY_INPUT_BOUND')
             checksum = safe(path.with_name(path.name + '.CHECKSUM'))
             need(checksum.is_file() and checksum.stat().st_size <= 512, 'DAILY_CHECKSUM_REQUIRED')
-            key = 'data/spot/daily/klines/BTCUSDT/1m/' + path.name
+            key = f'data/spot/daily/klines/{warehouse.symbol}/1m/' + path.name
             results.append(warehouse.import_archive(path.read_bytes(), checksum.read_bytes(),
                                                     key, observed_ms=observed_ms))
         report = warehouse.report()
@@ -38,6 +39,7 @@ def import_one_retained(warehouse, archive, *, source_day_ms, expected_zip_sha25
                         expected_checksum_sha256, observed_ms, report_root=None,
                         completion_observer=None, capture_completion=False):
     """Admit exactly one pinned retained archive after UTC-day and byte preflight."""
+    need(report_root is None or warehouse.symbol == DEFAULT_SYMBOL, 'DAILY_PRODUCER_REPORT_BTC_ONLY')
     need(completion_observer is None, 'DAILY_CALLBACK_UNSUPPORTED_USE_POSTCOMMIT_OBSERVATION')
     need(type(capture_completion) is bool, 'DAILY_COMPLETION_SCOPE')
     need(type(source_day_ms) is int and source_day_ms > 0 and source_day_ms % 86_400_000 == 0,
@@ -49,10 +51,10 @@ def import_one_retained(warehouse, archive, *, source_day_ms, expected_zip_sha25
     need(type(expected_checksum_sha256) is str and HEX64.fullmatch(expected_checksum_sha256),
          'DAILY_CHECKSUM_PIN_INVALID')
     path = safe(archive)
-    need(path.is_file() and path.stat().st_nlink == 1 and not path.is_relative_to(warehouse.root),
+    need(path.is_file() and path.stat().st_nlink == 1 and not path.is_relative_to(warehouse.base_root),
          'DAILY_INPUT_FILE_SCOPE')
     day = time.strftime('%Y-%m-%d', time.gmtime(source_day_ms / 1000))
-    expected_name = f'BTCUSDT-1m-{day}.zip'
+    expected_name = f'{warehouse.symbol}-1m-{day}.zip'
     need(path.name == expected_name, 'DAILY_ARCHIVE_DAY_MISMATCH')
     checksum_path = safe(path.with_name(path.name + '.CHECKSUM'))
     need(checksum_path.is_file() and checksum_path.stat().st_nlink == 1,
@@ -62,12 +64,12 @@ def import_one_retained(warehouse, archive, *, source_day_ms, expected_zip_sha25
     raw, checksum = path.read_bytes(), checksum_path.read_bytes()
     need(seal(raw) == expected_zip_sha256 and seal(checksum) == expected_checksum_sha256,
          'DAILY_INPUT_PIN_MISMATCH')
-    key = 'data/spot/daily/klines/BTCUSDT/1m/' + expected_name
-    start, end = archive_window(key)
+    key = f'data/spot/daily/klines/{warehouse.symbol}/1m/' + expected_name
+    start, end = archive_window(key, symbol=warehouse.symbol)
     need(start == source_day_ms and end == source_day_ms + 86_400_000,
          'DAILY_ARCHIVE_DAY_MISMATCH')
     # Parse the exact captured bytes before opening the writer or mutating storage.
-    parse_archive(raw, checksum, key, observed_ms)
+    parse_archive(raw, checksum, key, observed_ms, symbol=warehouse.symbol)
     with warehouse.writer():
         # The optional status observer is for a new admission, never replay.
         if capture_completion:
@@ -130,6 +132,7 @@ def import_one_retained(warehouse, archive, *, source_day_ms, expected_zip_sha25
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--root', type=Path, default=Path('E:/ATLAS/DataWarehouse'))
+    p.add_argument('--symbol', choices=sorted(SPOT_SYMBOLS), default=DEFAULT_SYMBOL)
     group = p.add_mutually_exclusive_group(required=True)
     group.add_argument('--input-directory', type=Path)
     group.add_argument('--archive', type=Path)
@@ -138,7 +141,7 @@ def main():
     p.add_argument('--expected-checksum-sha256')
     p.add_argument('--bounded-report-root',type=Path,help='existing isolated MCP report directory; one archive only')
     a = p.parse_args()
-    warehouse = HistoricalWarehouse(a.root)
+    warehouse = HistoricalWarehouse(a.root, symbol=a.symbol)
     if a.archive is not None:
         need(a.source_day_ms is not None and a.expected_zip_sha256 is not None
              and a.expected_checksum_sha256 is not None, 'DAILY_SINGLE_ARCHIVE_PINS_REQUIRED')
