@@ -23,6 +23,14 @@ ROLES = {
     "scanner_b": "scanner_b",
 }
 
+# The pinned Analyzer imports these two Scanner modules outside its original plan.
+REFERENCE_IMPORT_MANIFEST = {
+    "scanner/tools/scanner_strategy_e/historical_policy_approval_request.py":
+        "5714edfdd8f69a5eae92a12d790e49c5a694610ef84525395bd8d5334a20cb5c",
+    "scanner/tools/scanner_strategy_e/historical_research_policy.py":
+        "60c7cddc13a874c0815cd29d87c18b9d1e5ff1433a12a61c59ac0f38aa447d60",
+}
+
 
 def fetch(commit):
     subprocess.run(["git", "fetch", "--no-tags", "--depth=1", "origin", commit], check=True)
@@ -59,16 +67,17 @@ def stage_kernel(plan):
         }
         if not entries or any("holdout" in path.lower() for path in entries):
             raise ValueError(f"Invalid code dependency manifest for {role}")
-        tracked = subprocess.check_output(
-            ["git", "ls-tree", "-r", "--name-only", "-z", commit], text=True
-        ).split("\0")
-        paths = sorted(set(entries) | {path for path in tracked if path.endswith(".py")})
+        entries.update({
+            path.removeprefix(f"{role}/"): digest
+            for path, digest in REFERENCE_IMPORT_MANIFEST.items()
+            if path.startswith(f"{role}/")
+        })
         destination = INTEGRATION / "research-kernel" / role
-        extract(commit, destination, paths)
+        extract(commit, destination, sorted(entries))
         for path, digest in entries.items():
             if hashlib.sha256((destination / path).read_bytes()).hexdigest() != digest:
                 raise ValueError(f"Pinned dependency digest mismatch: {role}/{path}")
-    print(f"Verified {len(plan['dependency_files'])} pinned dependency files")
+    print(f"Verified {len(plan['dependency_files']) + len(REFERENCE_IMPORT_MANIFEST)} pinned dependency files")
 
 
 def main():

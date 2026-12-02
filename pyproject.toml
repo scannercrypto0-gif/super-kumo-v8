@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "aql"
 version = "0.1.0"
 description = "ATLAS Quant Lab — G1-WP01 minimal data pipeline"
-requires-python = ">=3.12"
+requires-python = ">=3.11"
 dependencies = [
     "websocket-client>=1.7.0",
 ]
