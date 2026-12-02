@@ -64,3 +64,48 @@ def test_legacy_record_rejects_invalid_candle(changes):
     }
     with pytest.raises(ValueError):
         MarketBar.from_dict(record | changes)
+
+
+@pytest.mark.parametrize(("name", "value"), [
+    ("close", 12), ("volume", 1), ("symbol", "ETHUSDT"),
+    ("source", "synthetic-retry"), ("is_final", False),
+])
+def test_payload_assignment_invalidates_cached_checksum(name, value):
+    bar = MarketBar("BTCUSDT", "1m", 0, 59_999, 10, 12, 9, 11, 0,
+                    is_final=True, source="synthetic", ingested_at=60_000).with_checksum()
+    original = bar.checksum
+    bar.committed_at = 60_001
+    assert bar.checksum == original
+    setattr(bar, name, value)
+    assert bar.checksum is None
+    assert bar.verified_checksum() != original
+
+
+def test_storage_recomputes_missing_checksum_and_rejects_stale_checksum(tmp_path):
+    from aql.journal.durable_journal import DurableJournal
+    from aql.storage.operational_store import OperationalStore
+    from aql.storage.sandbox_store import PostgresSandboxStore
+
+    journal = DurableJournal(str(tmp_path / "journal.sqlite"))
+    store = OperationalStore(str(tmp_path / "store.sqlite"))
+    sandbox = PostgresSandboxStore(
+        lambda: pytest.fail("checksum must be verified before connecting"), sandbox=True,
+    )
+    bar = MarketBar("BTCUSDT", "1m", 0, 59_999, 10, 12, 9, 11, 0,
+                    is_final=True, source="synthetic", ingested_at=60_000).with_checksum()
+    original = bar.checksum
+    bar.close = 12
+    bar.checksum = original
+    for write in (journal.commit, store.upsert, sandbox.upsert):
+        with pytest.raises(ValueError, match="Bar checksum mismatch"):
+            write(bar)
+    assert journal.replay() == []
+    assert store.get_stored_keys("BTCUSDT", "1m") == set()
+    bar.checksum = None
+    assert journal.commit(bar)
+    assert store.upsert(bar)
+    assert journal.replay()[0].compute_checksum() == bar.compute_checksum()
+    from contextlib import closing
+    with closing(store._connect()) as connection:
+        stored = store._original_bar(connection, bar.stable_key())
+    assert stored.checksum == bar.compute_checksum()

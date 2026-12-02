@@ -29,6 +29,7 @@ _BINANCE_REST_INTERVALS = frozenset((
 ))
 _PRICE_FIELDS = ("open", "high", "low", "close", "volume")
 _TIME_FIELDS = ("bar_open", "bar_close", "interval")
+_CHECKSUM_FIELDS = (*_PRICE_FIELDS, *_TIME_FIELDS, "symbol", "is_final", "source")
 
 
 def binance_interval_ms(interval: str) -> int:
@@ -137,9 +138,11 @@ class MarketBar:
                 _validate_times(*(value if field == name else getattr(self, field)
                                   for field in _TIME_FIELDS))
         super().__setattr__(name, value)
+        if name in _CHECKSUM_FIELDS and "checksum" in self.__dict__:
+            super().__setattr__("checksum", None)
 
     def __delattr__(self, name):
-        if name in _PRICE_FIELDS or name in _TIME_FIELDS:
+        if name in _CHECKSUM_FIELDS:
             raise AttributeError(f"Cannot delete candle field {name}")
         super().__delattr__(name)
 
@@ -165,6 +168,13 @@ class MarketBar:
         return hashlib.sha256(
             json.dumps(payload, sort_keys=True).encode()
         ).hexdigest()
+
+    def verified_checksum(self) -> str:
+        """Recompute before writing, accepting missing legacy checksum values."""
+        checksum = self.compute_checksum()
+        if self.checksum not in (None, "", checksum):
+            raise ValueError("Bar checksum mismatch")
+        return checksum
 
     def with_checksum(self) -> "MarketBar":
         self.checksum = self.compute_checksum()

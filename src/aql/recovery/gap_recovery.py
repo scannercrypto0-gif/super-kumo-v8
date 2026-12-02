@@ -33,6 +33,7 @@ import json
 import urllib.error
 from .rest_budget import SHARED_REST_BUDGET
 
+from ..g1_integrity import ContentConflictError, content, fingerprint
 from ..models.bar import MarketBar, binance_grid_origin_ms, binance_interval_ms
 
 logger = logging.getLogger(__name__)
@@ -131,6 +132,20 @@ def _fetch_klines(
     return data, window_weight
 
 
+def _keep_recovered_bar(recovered: dict[int, MarketBar], bar: MarketBar) -> None:
+    prior = recovered.get(bar.bar_open)
+    if prior is None:
+        recovered[bar.bar_open] = bar
+        return
+    original, incoming = content(prior), content(bar)
+    if original != incoming:
+        raise ContentConflictError({
+            "stable_key": bar.stable_key(),
+            "original_content_digest": fingerprint(original),
+            "incoming_content_digest": fingerprint(incoming),
+        }, message=f"Conflicting REST bar content: {bar.stable_key()}")
+
+
 def recover_gap(
     symbol: str,
     interval: str,
@@ -175,7 +190,8 @@ def recover_gap(
     if aligned_end <= aligned_start:
         expected = 0
 
-    all_bars: List[MarketBar] = []
+    recovered: dict[int, MarketBar] = {}
+    conflicted_opens: set[int] = set()
     requests_made = 0
     last_seen_window_weight = 0
     http_error: Optional[str] = None
@@ -212,10 +228,15 @@ def recover_gap(
                 logger.debug("Skipping malformed REST kline shape or opening timestamp")
                 continue
             opened = row[0]
-            if not cursor <= opened < aligned_end or (opened - origin) % interval_ms:
+            if not aligned_start <= opened < aligned_end or (opened - origin) % interval_ms:
+                continue
+            if opened >= cursor:
+                last_open = opened if last_open is None else max(last_open, opened)
+            elif opened not in recovered:
+                continue
+            if opened in conflicted_opens:
                 continue
             scheduled_close = opened + interval_ms - 1
-            last_open = opened if last_open is None else max(last_open, opened)
             if type(row[6]) is not int or row[6] != scheduled_close:
                 logger.debug("Skipping invalid REST close timestamp for open=%d", opened)
                 continue
@@ -228,21 +249,20 @@ def recover_gap(
             except (ValueError, TypeError, OverflowError):
                 logger.debug("Skipping invalid REST kline for open=%d", opened)
                 continue
-            if bar.is_final:
-                all_bars.append(bar)
+            if not bar.is_final:
+                continue
+            try:
+                _keep_recovered_bar(recovered, bar)
+            except ContentConflictError as exc:
+                del recovered[opened]
+                conflicted_opens.add(opened)
+                logger.warning("%s; treating this open as an unresolved gap", exc)
 
         if len(rows) < MAX_KLINES_PER_REQUEST or last_open is None:
             break
         cursor = last_open + interval_ms
 
-    # Deduplicate by bar_open (safety against any edge cases returning same bar twice)
-    seen_opens: set = set()
-    unique_bars: List[MarketBar] = []
-    for bar in all_bars:
-        if bar.bar_open not in seen_opens:
-            seen_opens.add(bar.bar_open)
-            unique_bars.append(bar)
-    all_bars = unique_bars
+    all_bars = list(recovered.values())
 
     # Build the exact set of bar_open timestamps we EXPECTED to receive.
     # Comparing this to what we actually collected catches interior gaps and

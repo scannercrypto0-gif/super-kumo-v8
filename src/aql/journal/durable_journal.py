@@ -155,6 +155,7 @@ class DurableJournal(IntegrityAccess):
         # committed_at remains the historical pre-attempt marker. No MarketBar
         # fields/checksums/export schemas are changed by the new sidecar receipt.
         material = content(bar)
+        checksum = bar.verified_checksum()
         now_ms = int(time.time() * 1000)
         bar.committed_at = now_ms
         bar.state = BarState.LOCAL_COMMITTED
@@ -195,7 +196,7 @@ class DurableJournal(IntegrityAccess):
                 "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", (
                     bar.stable_key(),bar.bar_open,bar.bar_close,bar.symbol,bar.interval,
                     int(bar.is_final),bar.source,bar.ingested_at,bar.committed_at,
-                    json.dumps(bar.to_dict(),sort_keys=True),bar.checksum or bar.compute_checksum(),
+                    json.dumps(bar.to_dict(),sort_keys=True),checksum,
                     BarState.LOCAL_COMMITTED.value))
             conn.execute("INSERT INTO g1_record_contracts VALUES (?,1)",(bar.stable_key(),))
             conn.execute("COMMIT")

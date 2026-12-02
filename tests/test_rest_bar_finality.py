@@ -94,3 +94,30 @@ def test_full_page_with_malformed_tail_can_recover_later_slots(monkeypatch):
     assert [bar.bar_open for bar in bars] == [0, 120_000]
     assert report.missing_opens == [60_000]
     assert report.status == "UNRESOLVED_DATA_GAP"
+
+
+@pytest.mark.parametrize("conflict", [False, True])
+def test_gap_recovery_duplicate_rows_across_pages(monkeypatch, caplog, conflict):
+    monkeypatch.setattr(gap_recovery.time, "time", lambda: 300)
+    monkeypatch.setattr(gap_recovery, "MAX_KLINES_PER_REQUEST", 2)
+
+    def row(opened, close="11"):
+        return [opened, "10", "12", "9", close, "0", opened + 59_999]
+
+    pages = {
+        0: [row(0), row(60_000)],
+        120_000: [row(60_000, "12" if conflict else "11.0"), row(120_000),
+                  row(60_000), row(180_000)],
+    }
+    monkeypatch.setattr(gap_recovery, "_fetch_klines",
+                        lambda _symbol, _interval, cursor, _end: (pages[cursor], 2))
+    bars, report = gap_recovery.recover_gap(
+        "BTCUSDT", "1m", 0, 240_000, {60_000}, include_existing=True,
+    )
+    assert [bar.bar_open for bar in bars] == (
+        [0, 120_000, 180_000] if conflict else [0, 60_000, 120_000, 180_000]
+    )
+    assert report.status == ("UNRESOLVED_DATA_GAP" if conflict else "FULL")
+    assert report.missing_opens == ([60_000] if conflict else [])
+    assert report.already_stored == (0 if conflict else 1)
+    assert ("Conflicting REST bar content: BTCUSDT:1m:60000" in caplog.text) is conflict
