@@ -226,6 +226,8 @@ class MarketBar:
             raise BarValidationError(f"Unsupported Binance REST interval: {interval}")
         if not isinstance(row, (list, tuple)) or len(row) < 7:
             raise BarValidationError("Malformed Binance REST kline row")
+        if any(type(value) not in (str, int, float) for value in row[1:6]):
+            raise BarValidationError("Malformed Binance REST OHLCV field")
         bar_open, bar_close = row[0], row[6]
         _validate_times(bar_open, bar_close, interval, scheduled=True)
         now_ms = int(time.time() * 1000)

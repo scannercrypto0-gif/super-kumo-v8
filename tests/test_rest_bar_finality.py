@@ -32,6 +32,12 @@ def test_rest_parser_rejects_unscheduled_klines(opened, closed, interval):
         MarketBar.from_binance_rest_kline(row, "BTCUSDT", interval, request_started_ms=120_000)
 
 
+def test_rest_parser_rejects_boolean_ohlcv_even_when_numeric_coercion_would_pass():
+    row = [0, "10", "12", "9", "11", False, 59_999]
+    with pytest.raises(ValueError, match="Malformed Binance REST OHLCV field"):
+        MarketBar.from_binance_rest_kline(row, "BTCUSDT", "1m", request_started_ms=60_000)
+
+
 def test_rest_parser_accepts_monday_and_calendar_month_boundaries():
     monday = 345_600_000
     january_end = 31 * 86_400_000
