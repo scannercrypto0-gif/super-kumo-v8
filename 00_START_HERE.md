@@ -2,11 +2,13 @@
 Read `GITHUB_OPERATING_MODEL.md`, `COMMUNICATION_PROTOCOL.md`, and `GITHUB_SETUP_CHECKLIST.md` before multi-agent work. Automated agent-to-agent messaging is NOT enabled merely by uploading these files.
 
 # ATLAS Quant Lab — Project Control
-Status: DRAFT pending owner approval | 2026-10-20
+
+G0 = CLOSED (ممنوع أي تجربة على بيانات حقيقية لحد قفل بوابات البيانات والأمان)
+
+Owner decision (Aziz), 2026-12-02. Experiments may use synthetic data only until the data and security gates are closed.
 SOURCE OF TRUTH: version-controlled project files, never assistant chat memory.
 Start every session: verify identity first, then follow the exact new-session reading order below.
 End every session: update `04_STATE.md` and append `05_WORK_LOG.md` with evidence links, reviewed commit, remaining blockers and exact next action through the authorized PR workflow; do not describe proposed work as merged.
-Current: G0 OPEN; WP-000 bootstrap published at https://github.com/scannercrypto0-gif/super-kumo-v8, pending owner review; active work is G0-001 architecture review in Issue #1. ChatGPT Round 1 is complete with conditional acceptance, not approval; Claude review, critical-question resolution and owner sign-off remain pending. No trading code started.
 Roles: Owner approves scope and gates; ChatGPT architecture/research reviewer; Claude proposed lead implementer starting Thu 2026-10-22 13:00 Riyadh.
 Rule: No stage closure without test evidence, review and owner approval.
 
@@ -17,7 +19,6 @@ Rule: No stage closure without test evidence, review and owner approval.
 - Official repository: [scannercrypto0-gif/super-kumo-v8](https://github.com/scannercrypto0-gif/super-kumo-v8).
 - Former name: SUPER KUMO V8.
 - Owner: `scannercrypto0-gif`.
-- Current phase: **G0 OPEN**; G0-001 remains OPEN.
 - Operational V8 implementation: **not yet verified or started** in this project. Legacy V8 terminology identifies technical/history context, not implementation evidence.
 
 ## Project identity verification — ATLAS-001
@@ -44,7 +45,7 @@ Resume map: current phase and active task → STATE's “Bootstrap and active wo
 
 ## Reusable startup prompt
 
-> Resume ATLAS Quant Lab (AQL-CRYPTO-RESEARCH-001) from https://github.com/scannercrypto0-gif/super-kumo-v8 and follow 00_START_HERE.md. Verify identity on latest main; stop on mismatch. Activate SESSION_PROTOCOL.md's proactive pending-change ledger and checkpoint handoffs: automatically provide one consolidated copy-ready Work instruction when meaningful work is ready, or perform already-authorized direct writes and return evidence. Reconcile pending items with GitHub; keep G0 OPEN.
+> Resume ATLAS Quant Lab (AQL-CRYPTO-RESEARCH-001) from https://github.com/scannercrypto0-gif/super-kumo-v8 and follow 00_START_HERE.md. Verify identity on latest main; stop on mismatch. Activate SESSION_PROTOCOL.md's proactive pending-change ledger and checkpoint handoffs: automatically provide one consolidated copy-ready Work instruction when meaningful work is ready, or perform already-authorized direct writes and return evidence. Reconcile pending items with GitHub and apply the current gate ruling above.
 
 ## Proactive documentation and Work handoff
 
@@ -52,7 +53,7 @@ Every session must follow [SESSION_PROTOCOL.md](SESSION_PROTOCOL.md#proactive-wo
 
 ## Handoff continuity and completeness — G0-GOV-01
 
-Before generating any new Work handoff, read [HANDOFF_REGISTER.md](HANDOFF_REGISTER.md) and apply [G0-GOV-01](03_DECISIONS.md#g0-gov-01--work-handoff-continuity-and-completeness). Use the latest owner-confirmed submitted baseline plus addenda, account for every delta, and audit completeness. Ask for inaccessible handoff references; never claim unseen cross-chat or execution coverage. The rule remains owner-approved provisional; G0 remains OPEN.
+Before generating any new Work handoff, read [HANDOFF_REGISTER.md](HANDOFF_REGISTER.md) and apply [G0-GOV-01](03_DECISIONS.md#g0-gov-01--work-handoff-continuity-and-completeness). Use the latest owner-confirmed submitted baseline plus addenda, account for every delta, and audit completeness. Ask for inaccessible handoff references; never claim unseen cross-chat or execution coverage. The handoff rule is provisionally owner-approved.
 
 ## G0 reconciliation source map
 Read STATE's dated evidence ledger and the decision register's reconciliation matrix for current source-PR status, provisional INT-01–06 and unresolved parameters. Branch proposals are not main. The canonical GOV-01 definition appears once in DECISIONS; HANDOFF_REGISTER preserves distinct lifecycle events. This reconciliation changes documentation only; no G0 approval or implementation authorization.
