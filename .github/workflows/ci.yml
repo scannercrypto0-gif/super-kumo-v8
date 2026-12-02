@@ -1,0 +1,40 @@
+name: Reference CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  pytest:
+    name: Full pytest (Python 3.12)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      BINANCE_LIVE_TEST: '0'
+      AQL_DISPOSABLE_POSTGRES_TEST: '0'
+      AQL_PINNED_SCANNER_ROOT: ${{ github.workspace }}/.integration/scanner
+      G3_UPSTREAM_FILE: ${{ github.workspace }}/.integration/g3/src/aql/observation/prospective.py
+      PYTHONPATH: ${{ github.workspace }}/tools
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install declared dependencies
+        run: |
+          python --version
+          python -m pip install -e ".[dev]"
+      - name: Stage pinned synthetic-suite code
+        run: python tools/merge_readiness/stage_reference_ci.py
+      - name: Run the full suite without external network
+        run: |
+          sudo --preserve-env=HOME,CI,GITHUB_ACTIONS,BINANCE_LIVE_TEST,AQL_DISPOSABLE_POSTGRES_TEST,AQL_PINNED_SCANNER_ROOT,G3_UPSTREAM_FILE,PYTHONPATH \
+            unshare --net --setgid "$(id -g)" --setuid "$(id -u)" -- "$(command -v python)" -m pytest -q
