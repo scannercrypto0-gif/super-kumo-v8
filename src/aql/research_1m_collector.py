@@ -6,15 +6,22 @@ The caller must separately authorize original source acquisition and custody.
 from __future__ import annotations
 
 import json
+import os
 
 from aql.research_capture_spool import seal_capture
 from aql.research_ws_1m_ingest import project_closed_1m_frame
 
 
-def collect_authorized_1m(*, reader, clock_ms, spool_dir, authorization,
-                          frame_limit=5, event_limit=200, alignment_minutes=1):
-    if authorization != "OWNER_AUTHORIZED_ORIGINAL_1M_RESEARCH_CAPTURE":
+def require_capture_authorization():
+    """Require operator-supplied authorization without exposing its value."""
+    value = os.environ.get("AQL_CAPTURE_AUTHORIZATION")
+    if value is None or not value.strip():
         raise ValueError("ORIGINAL_CAPTURE_AUTHORIZATION_REQUIRED")
+
+
+def collect_authorized_1m(*, reader, clock_ms, spool_dir,
+                          frame_limit=5, event_limit=200, alignment_minutes=1):
+    require_capture_authorization()
     if not callable(reader) or not callable(clock_ms):
         raise ValueError("INJECTED_READER_AND_CLOCK_REQUIRED")
     if (type(frame_limit) is not int or not 1 <= frame_limit <= 1440

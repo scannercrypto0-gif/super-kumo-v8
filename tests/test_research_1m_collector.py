@@ -1,12 +1,12 @@
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from aql.research_1m_collector import collect_authorized_1m
 from aql.research_offline_one_shot import run_one_shot
-
-AUTH = "OWNER_AUTHORIZED_ORIGINAL_1M_RESEARCH_CAPTURE"
 
 
 def frame(i, final=True):
@@ -17,6 +17,7 @@ def frame(i, final=True):
               "c": "11", "v": "2"}}).encode()
 
 
+@patch.dict(os.environ, {"AQL_CAPTURE_AUTHORIZATION": "synthetic-approval"})
 class CollectorTest(unittest.TestCase):
     def test_injected_frames_to_pinned_durable_store(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -24,7 +25,7 @@ class CollectorTest(unittest.TestCase):
                           [("text", frame(i)) for i in range(5)])
             sealed = collect_authorized_1m(
                 reader=lambda: next(events), clock_ms=lambda: 300001,
-                spool_dir=Path(tmp) / "spool", authorization=AUTH,
+                spool_dir=Path(tmp) / "spool",
                 frame_limit=5, event_limit=6)
             result = run_one_shot(store_path=Path(tmp) / "store.sqlite",
                 source_path=Path(sealed["path"]), sha256=sealed["sha256"],
@@ -32,10 +33,11 @@ class CollectorTest(unittest.TestCase):
             self.assertEqual(result["status"], "OFFLINE_PINNED_SOURCE_DURABILITY_PASS")
 
     def test_authorization_required_before_read(self):
+        os.environ.pop("AQL_CAPTURE_AUTHORIZATION")
         with tempfile.TemporaryDirectory() as tmp:
             with self.assertRaisesRegex(ValueError, "ORIGINAL_CAPTURE_AUTHORIZATION_REQUIRED"):
                 collect_authorized_1m(reader=lambda: self.fail("must not read"),
-                    clock_ms=lambda: 60001, spool_dir=Path(tmp), authorization="",
+                    clock_ms=lambda: 60001, spool_dir=Path(tmp),
                     frame_limit=1)
             self.assertEqual(list(Path(tmp).iterdir()), [])
 
@@ -47,7 +49,7 @@ class CollectorTest(unittest.TestCase):
                 collect_authorized_1m(
                     reader=lambda: ("text", json.dumps(raw).encode()),
                     clock_ms=lambda: 60001, spool_dir=Path(tmp) / "spool",
-                    authorization=AUTH, frame_limit=1, event_limit=1)
+                    frame_limit=1, event_limit=1)
             self.assertFalse((Path(tmp) / "spool").exists())
 
     def test_gap_refuses_output(self):
@@ -56,7 +58,7 @@ class CollectorTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "CAPTURE_GAP_DUPLICATE"):
                 collect_authorized_1m(reader=lambda: next(events),
                     clock_ms=lambda: 180001, spool_dir=Path(tmp) / "spool",
-                    authorization=AUTH, frame_limit=2, event_limit=2)
+                    frame_limit=2, event_limit=2)
             self.assertFalse((Path(tmp) / "spool").exists())
 
 

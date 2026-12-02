@@ -1,11 +1,13 @@
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from aql.research_capture_spool import seal_capture
 from aql.research_live_one_shot import run_live_research_one_shot
-from aql.research_live_1m_capture import AUTHORIZATION, capture_live
+from aql.research_live_1m_capture import capture_live
 
 
 def frame(i):
@@ -16,6 +18,7 @@ def frame(i):
               "c": "11", "v": "2"}}).encode()
 
 
+@patch.dict(os.environ, {"AQL_CAPTURE_AUTHORIZATION": "synthetic-approval"})
 class LiveOneShotTest(unittest.TestCase):
     def test_capture_to_independent_readback(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -25,13 +28,12 @@ class LiveOneShotTest(unittest.TestCase):
                 return seal_capture(kwargs["spool_dir"], [frame(i) for i in range(5)], 300001)
             result = run_live_research_one_shot(
                 spool_dir=root / "spool", store_path=root / "store.sqlite",
-                authorization=AUTHORIZATION, capture=capture)
+                capture=capture)
             self.assertEqual(result["status"], "CAPTURE_TO_DURABLE_RESEARCH_PASS")
             self.assertEqual(result["durability"]["status"], "OFFLINE_PINNED_SOURCE_DURABILITY_PASS")
             self.assertEqual(result["trading_authority"], "NONE")
 
     def test_real_adapter_mock_socket_to_durable_readback(self):
-        from unittest.mock import patch
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             class Socket:
@@ -53,7 +55,7 @@ class LiveOneShotTest(unittest.TestCase):
             with patch("websocket.ABNF.OPCODE_TEXT", 1):
                 result = run_live_research_one_shot(
                     spool_dir=root / "spool", store_path=root / "research.sqlite",
-                    authorization=AUTHORIZATION, capture=injected_capture)
+                    capture=injected_capture)
             self.assertTrue(sock.closed)
             self.assertEqual(result["status"], "CAPTURE_TO_DURABLE_RESEARCH_PASS")
             self.assertEqual(result["durability"]["status"], "OFFLINE_PINNED_SOURCE_DURABILITY_PASS")
@@ -68,7 +70,7 @@ class LiveOneShotTest(unittest.TestCase):
                 return seal_capture(kwargs["spool_dir"], [frame(i) for i in range(15)], 900001)
             result = run_live_research_one_shot(
                 spool_dir=root / "spool", store_path=root / "store.sqlite",
-                authorization=AUTHORIZATION, interval="15m", frame_limit=15,
+                interval="15m", frame_limit=15,
                 wall_seconds=1800, capture=capture)
             self.assertEqual(result["status"], "CAPTURE_TO_DURABLE_RESEARCH_PASS")
             self.assertEqual(result["durability"]["durability"]["interval"], "15m")
@@ -76,16 +78,17 @@ class LiveOneShotTest(unittest.TestCase):
             self.assertEqual(result["core_scanner_factory_e2e"], "NOT_ATTESTED")
 
     def test_refuse_unapproved_capture(self):
+        os.environ.pop("AQL_CAPTURE_AUTHORIZATION")
         with tempfile.TemporaryDirectory() as tmp:
             with self.assertRaisesRegex(ValueError, "ORIGINAL_CAPTURE_AUTHORIZATION_REQUIRED"):
                 run_live_research_one_shot(spool_dir=tmp, store_path=Path(tmp) / "db",
-                    authorization="", capture=lambda **kw: self.fail("must not capture"))
+                    capture=lambda **kw: self.fail("must not capture"))
 
     def test_refuse_incomplete_timeframe_before_network(self):
         with tempfile.TemporaryDirectory() as tmp:
             with self.assertRaisesRegex(ValueError, "CAPTURE_TOO_SHORT_FOR_INTERVAL"):
                 run_live_research_one_shot(spool_dir=tmp, store_path=Path(tmp) / "db",
-                    authorization=AUTHORIZATION, interval="15m", frame_limit=5,
+                    interval="15m", frame_limit=5,
                     capture=lambda **kw: self.fail("must not capture"))
 
 

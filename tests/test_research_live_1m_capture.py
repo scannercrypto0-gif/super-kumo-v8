@@ -1,11 +1,13 @@
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+from unittest.mock import patch
 
 from aql.research_live_1m_capture import (
-    AUTHORIZATION, ENDPOINT, capture_live,
+    ENDPOINT, capture_live, main,
 )
 
 
@@ -34,11 +36,25 @@ class FakeConnection:
         self.closed = True
 
 
+@patch.dict(os.environ, {"AQL_CAPTURE_AUTHORIZATION": "synthetic-approval"})
 class LiveAdapterTest(unittest.TestCase):
     def test_no_network_without_explicit_authority(self):
+        os.environ.pop("AQL_CAPTURE_AUTHORIZATION")
         with self.assertRaisesRegex(ValueError, "ORIGINAL_CAPTURE_AUTHORIZATION_REQUIRED"):
-            capture_live(spool_dir="unused", authorization="",
+            capture_live(spool_dir="unused",
                          connection_factory=lambda *a, **kw: self.fail("network opened"))
+
+    def test_cli_intent_does_not_authorize_capture(self):
+        args = ["--spool-dir", "unused", "--authorize-original-1m-research-capture"]
+        with patch("websocket.create_connection", side_effect=AssertionError("network opened")):
+            for value in (None, "", "   "):
+                with self.subTest(value=value):
+                    if value is None:
+                        os.environ.pop("AQL_CAPTURE_AUTHORIZATION")
+                    else:
+                        os.environ["AQL_CAPTURE_AUTHORIZATION"] = value
+                    with self.assertRaisesRegex(ValueError, "ORIGINAL_CAPTURE_AUTHORIZATION_REQUIRED"):
+                        main(args)
 
     def test_injected_transport_seals_source_without_network(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -49,7 +65,7 @@ class LiveAdapterTest(unittest.TestCase):
                 return conn
             with patch("websocket.ABNF.OPCODE_TEXT", 1):
                 result = capture_live(
-                    spool_dir=Path(tmp), authorization=AUTHORIZATION,
+                    spool_dir=Path(tmp),
                     frame_limit=5, connection_factory=connect,
                     monotonic=lambda: 0.0, clock_ms=lambda: 300001)
             self.assertEqual(result["frames"], 5)
@@ -61,7 +77,7 @@ class LiveAdapterTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             conn = FakeConnection([])
             with self.assertRaises(StopIteration):
-                capture_live(spool_dir=Path(tmp), authorization=AUTHORIZATION,
+                capture_live(spool_dir=Path(tmp),
                     frame_limit=1, connection_factory=lambda *a, **kw: conn,
                     monotonic=lambda: 0.0, clock_ms=lambda: 60001)
             self.assertTrue(conn.closed)

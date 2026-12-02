@@ -9,21 +9,21 @@ import argparse
 import json
 from pathlib import Path
 
-from aql.research_live_1m_capture import AUTHORIZATION, capture_live
+from aql.research_1m_collector import require_capture_authorization
+from aql.research_live_1m_capture import capture_live
 from aql.research_offline_one_shot import run_one_shot
 
 
-def run_live_research_one_shot(*, spool_dir, store_path, authorization,
+def run_live_research_one_shot(*, spool_dir, store_path,
                                frame_limit=5, wall_seconds=900,
                                interval="5m", capture=capture_live):
-    if authorization != AUTHORIZATION:
-        raise ValueError("ORIGINAL_CAPTURE_AUTHORIZATION_REQUIRED")
+    require_capture_authorization()
     if interval not in ("5m", "15m"):
         raise ValueError("LIVE_RESEARCH_INTERVAL_UNSUPPORTED")
     width = {"5m": 5, "15m": 15}[interval]
     if frame_limit < width:
         raise ValueError("CAPTURE_TOO_SHORT_FOR_INTERVAL")
-    sealed = capture(spool_dir=spool_dir, authorization=authorization,
+    sealed = capture(spool_dir=spool_dir,
                      frame_limit=frame_limit, wall_seconds=wall_seconds,
                      alignment_minutes=width)
     if (sealed.get("status") != "OFFLINE_CAPTURE_SEALED"
@@ -50,11 +50,11 @@ def main(argv=None):
     parser.add_argument("--wall-seconds", type=int, default=900)
     parser.add_argument("--interval", choices=("5m", "15m"), default="5m")
     parser.add_argument("--authorize-original-1m-research-capture",
-                        action="store_true", required=True)
+                        action="store_true", required=True,
+                        help="Declare capture intent and require AQL_CAPTURE_AUTHORIZATION.")
     args = parser.parse_args(argv)
     print(json.dumps(run_live_research_one_shot(
         spool_dir=args.spool_dir, store_path=args.store,
-        authorization=AUTHORIZATION if args.authorize_original_1m_research_capture else "",
         frame_limit=args.frame_limit, wall_seconds=args.wall_seconds,
         interval=args.interval), sort_keys=True))
     return 0

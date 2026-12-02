@@ -9,16 +9,14 @@ import json
 import time
 from pathlib import Path
 
-from aql.research_1m_collector import collect_authorized_1m
+from aql.research_1m_collector import collect_authorized_1m, require_capture_authorization
 
 ENDPOINT = "wss://data-stream.binance.vision/ws/btcusdt@kline_1m"
-AUTHORIZATION = "OWNER_AUTHORIZED_ORIGINAL_1M_RESEARCH_CAPTURE"
 
 
-def capture_live(*, spool_dir, authorization, frame_limit=5, wall_seconds=900, alignment_minutes=5,
+def capture_live(*, spool_dir, frame_limit=5, wall_seconds=900, alignment_minutes=5,
                  connection_factory=None, monotonic=None, clock_ms=None):
-    if authorization != AUTHORIZATION:
-        raise ValueError("ORIGINAL_CAPTURE_AUTHORIZATION_REQUIRED")
+    require_capture_authorization()
     if (type(alignment_minutes) is not int or alignment_minutes not in (1, 5, 15, 30)):
         raise ValueError("LIVE_CAPTURE_ALIGNMENT_INVALID")
     if (type(frame_limit) is not int or not 1 <= frame_limit <= 30
@@ -53,7 +51,7 @@ def capture_live(*, spool_dir, authorization, frame_limit=5, wall_seconds=900, a
 
         return collect_authorized_1m(
             reader=reader, clock_ms=clock_ms, spool_dir=spool_dir,
-            authorization=authorization, frame_limit=frame_limit,
+            frame_limit=frame_limit,
             event_limit=frame_limit * 300, alignment_minutes=alignment_minutes)
     finally:
         connection.close()
@@ -65,11 +63,11 @@ def main(argv=None):
     parser.add_argument("--frame-limit", type=int, default=5)
     parser.add_argument("--wall-seconds", type=int, default=900)
     parser.add_argument("--authorize-original-1m-research-capture",
-                        action="store_true", required=True)
+                        action="store_true", required=True,
+                        help="Declare capture intent and require AQL_CAPTURE_AUTHORIZATION.")
     args = parser.parse_args(argv)
     receipt = capture_live(
         spool_dir=args.spool_dir,
-        authorization=AUTHORIZATION if args.authorize_original_1m_research_capture else "",
         frame_limit=args.frame_limit, wall_seconds=args.wall_seconds, alignment_minutes=5)
     print(json.dumps(receipt, sort_keys=True))
     return 0
