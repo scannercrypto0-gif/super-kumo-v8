@@ -16,13 +16,20 @@ def test_rest_parser_assigns_finality_independent_of_observation(monkeypatch, ob
     assert bar.checksum == bar.compute_checksum()
 
 
+@pytest.mark.parametrize(("row", "message"), [
+    ([0, "-10", "12", "9", "11", "0", 59_999], "open must be finite and positive"),
+    ([0, "10", "8", "9", "11", "-1", 59_999], "volume must be finite and nonnegative"),
+])
+def test_rest_parser_rejects_invalid_ohlcv(row, message):
+    with pytest.raises(ValueError, match=message):
+        MarketBar.from_binance_rest_kline(row, "BTCUSDT", "1m")
+
+
 @pytest.mark.parametrize("row", [
-    [0, "-10", "12", "9", "11", "0", 59_999],
-    [0, "10", "8", "9", "11", "-1", 59_999],
     [60_000, "10", "12", "9", "11", "0", 59_999],
     [0, "10", "12", "9", "11", "0", 60_001],
 ])
-def test_rest_parser_fingerprints_values_without_ohlcv_or_timestamp_validation(row):
+def test_rest_parser_preserves_raw_timestamps_in_fingerprint(row):
     bar = MarketBar.from_binance_rest_kline(row, "BTCUSDT", "1m")
     assert (bar.bar_open, bar.bar_close) == (row[0], row[6])
     assert (bar.open, bar.high, bar.low, bar.close, bar.volume) == tuple(map(float, row[1:6]))

@@ -441,7 +441,7 @@ class TestT7_CorruptTruncatedJournal(unittest.TestCase):
         bar = _make_bar()
         expected = bar.compute_checksum()
         # Mutate close price — checksum must differ
-        bar2 = _make_bar(close=99999.0)
+        bar2 = _make_bar(close=42001.0)
         self.assertNotEqual(bar.checksum, bar2.checksum)
         self.assertEqual(bar.checksum, expected)
 

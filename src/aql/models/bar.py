@@ -9,10 +9,15 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import time
 from dataclasses import dataclass, asdict
 from enum import Enum
 from typing import Optional
+
+
+class BarValidationError(ValueError):
+    """Invalid OHLCV values for a market bar."""
 
 
 class BarState(str, Enum):
@@ -29,6 +34,7 @@ class MarketBar:
     Canonical G1 MarketBar.
     Only bars with is_final=True and bar_close <= decision_cutoff are usable
     for decision-making (G0-TIME-01 / 09_DATA_SCHEMAS.md).
+    Construction raises ValueError for invalid OHLCV values.
     """
     # Identity
     symbol: str          # e.g. "BTCUSDT"
@@ -55,6 +61,18 @@ class MarketBar:
 
     # Integrity
     checksum: Optional[str] = None  # SHA-256 of canonical fields
+
+    def __post_init__(self) -> None:
+        for name in ("open", "high", "low", "close"):
+            value = getattr(self, name)
+            if not math.isfinite(value) or value <= 0:
+                raise BarValidationError(f"Bar {name} must be finite and positive")
+        if not math.isfinite(self.volume) or self.volume < 0:
+            raise BarValidationError("Bar volume must be finite and nonnegative")
+        if self.high < max(self.open, self.close):
+            raise BarValidationError("Bar high must be at least max(open, close)")
+        if self.low > min(self.open, self.close):
+            raise BarValidationError("Bar low must be at most min(open, close)")
 
     def stable_key(self) -> str:
         """Stable idempotency key: symbol + interval + bar_open (unique per bar)."""
