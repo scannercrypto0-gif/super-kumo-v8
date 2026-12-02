@@ -1,4 +1,12 @@
-# Current state — 1 December 2026
+# Current governance ruling — 2 December 2026
+
+G0 = CLOSED (ممنوع أي تجربة على بيانات حقيقية لحد قفل بوابات البيانات والأمان)
+
+Aziz’s WhatsApp approval on 2 December 2026 at 11:06 Asia/Riyadh is recorded in the [decision register](03_DECISIONS.md#g0-closure--2026-12-02). This ruling and [R09-01](03_DECISIONS.md#r09-01--permanent-prohibition-on-v7-reuse) supersede conflicting status and reuse statements in earlier records, including the work log, handoff register and dated evidence. R09 remains OPEN — CRITICAL/UNRESOLVED pending issuer-side revocation evidence.
+
+## Historical snapshot — 1 December 2026
+
+> Preserved as evidence from its original date. Use the ruling above for current governance status.
 
 This snapshot supersedes earlier status headings below. The historical entries remain dated records. The reviewed `main` is [`8418969e707891792018c3c1862653b9e5a6007c`](https://github.com/scannercrypto0-gif/super-kumo-v8/commit/8418969e707891792018c3c1862653b9e5a6007c).
 

@@ -1,4 +1,8 @@
 # ATLAS Quant Lab Architecture & Engineering Contract v1.0 — DRAFT
+
+G0 = CLOSED (ممنوع أي تجربة على بيانات حقيقية لحد قفل بوابات البيانات والأمان)
+
+Owner decision (Aziz), 2026-12-02. Experiments may use synthetic data only until the data and security gates are closed.
 Project ID: `AQL-CRYPTO-RESEARCH-001`. Former project name: SUPER KUMO V8. Historical ATLAS-001 updated identity only; the provisional TIME/DATA addendum below now explicitly refines temporal eligibility.
 Goal: Binance Spot USDT research platform, momentum first, then pre-run and accumulation; independent paper traders; news/event intelligence; controlled shadow experiments.
 Architecture: Python modular monolith, shared market-data adapter/cache, point-in-time feature engine, observation and outcome tracker, versioned trader plug-ins, deterministic paper fill engine, event adapters, research lab, scheduler, Supabase operational storage, durable local offline spool. Bulk historical datasets may live in object storage.
@@ -13,8 +17,8 @@ Known unknowns: API budgets, Supabase retention/cost, provider rights, PC restar
 
 ## Provisional paper-trading invariants — G0-PAPER-01–08
 
-**Status: PROVISIONALLY OWNER-APPROVED — NOT FINAL G0 APPROVAL.**
-The detailed owner-selected rules, rationale, extensions and unresolved parameters are canonical in [03_DECISIONS.md](03_DECISIONS.md#g0-paper-trading-decisions--owner-selected-provisional-rules). This addendum refines the draft only; no functionality is implemented or final G0 approval granted.
+**Status: SUBSTANTIVE RULES PROVISIONALLY OWNER-APPROVED.**
+The detailed owner-selected rules, rationale, extensions and unresolved parameters are canonical in [03_DECISIONS.md](03_DECISIONS.md#g0-paper-trading-decisions--owner-selected-provisional-rules). This addendum defines the proposed paper-trading rules.
 
 - G0-PAPER-01: conditional fills only; immediate entry uses the first eligible observable price after signal availability. No-fill, expiry and rejection remain distinguishable; no look-ahead.
 - G0-PAPER-02: legitimately available finer data may resolve ordering. Otherwise factual AMBIGUOUS persists; separate worst-stop-first/best-target-first research scenarios propagate to aggregate performance. Best case is not verified realized performance; ordering and cost uncertainty stay separate.
@@ -27,7 +31,7 @@ Exact execution parameters, strategy TP/SL values, stop timing, partial quantiti
 
 ## Provisional TIME and DATA invariants
 
-**PROVISIONALLY OWNER-APPROVED — NOT FINAL G0 APPROVAL.**
+**SUBSTANTIVE RULES PROVISIONALLY OWNER-APPROVED.**
 Canonical details: [G0 TIME and DATA decisions](03_DECISIONS.md#g0-time-and-data-provisional-decisions) and [mandatory clarifications A–F](03_DECISIONS.md#time-and-data-mandatory-owner-clarifications). No implementation is claimed.
 
 ### Time eligibility and immutable context — TIME-01–04,07–09
@@ -46,10 +50,10 @@ A separately scheduled pre-operational initial backfill aims for broad trustwort
 Core Live Run (live monitoring, open paper positions and eligible decisions) has highest priority; context, archive-maintenance and research/report jobs have independent schedules/queues and bounded concurrency within the modular monolith. No archive downloads, historical repairs, news enrichment, backtests or heavy reports may be synchronous prerequisites of core completion. Shared request dedup/API budgets and CPU/memory/I/O/DB/network reservations or equivalent controls prevent starvation; background work yields first. Bound overlapping core cycles/backlog; monitor duration, deadline misses, freshness, queue depth and budgets. Essential gaps mean honest degraded/unknown status, never fictional fills; historical repair must not fabricate live decisions. Incremental repairs are resumable/idempotent and validate missing ranges before publication.
 Minimize avoidable cost and reuse data; never guarantee zero cost. Monitor provider/storage/transfer/compute budgets and require owner approval BEFORE any new paid source, storage upgrade, compute resource or chargeable service. Research growth cannot silently incur expenses. Thirty seconds is illustrative only; measured load benchmarks establish objectives later.
 
-This remains paper-only G0, compatible with pending [PAPER decisions in PR #7](https://github.com/scannercrypto0-gif/super-kumo-v8/pull/7); no merge, code, infrastructure, strategy promotion or final architecture approval is authorized.
+This specification remains paper-only, compatible with pending [PAPER decisions in PR #7](https://github.com/scannercrypto0-gif/super-kumo-v8/pull/7); no merge, code, infrastructure, strategy promotion or final architecture approval is authorized.
 
 ## Provisional live-data operations — G0-DATA-05–08
-**PROVISIONALLY OWNER-APPROVED — NOT FINAL G0 APPROVAL.**
+**SUBSTANTIVE RULES PROVISIONALLY OWNER-APPROVED.**
 [Canonical decisions](03_DECISIONS.md#g0-live-data-operations-decisions--data-0508); pending TIME/DATA foundations in PR #8 and PAPER rules in PR #7 remain provisional, not merged. No application implementation.
 
 - DATA-05: centralized Binance Spot WebSocket observations where suitable, REST initialization/reconciliation/validation/bounded gap repair; shared cache/request dedup and one budget authority for REST weights AND connection/subscription limits. Controlled reconnect/backoff prevents storms. Event/receipt/availability/processing/decision/source evidence distinguishes live-observed from later REST recovery. No retroactive live signals or fake fresh prices. Existing closed-bar feature defaults do not preclude a distinct exact-availability-verified live observation under proposed TIME-01/02; later finalized OHLCV is never earlier live evidence.
@@ -63,7 +67,7 @@ Initial Research Library preparation and maintenance stay outside the critical c
 Closed completed-candle values require completion AND demonstrated availability to the trader by decision time. Live trades/prices and provisional intrabar indicators are separate observation classes; record candle completion state, source, calculation/data version, market event time, system receipt time, effective availability time and decision time. Never use final candle high/low/close before completion and availability, or backdate later-recovered/revised values. Fallback to a qualifying completed candle is permitted ONLY when the trader's predeclared policy explicitly allows it; otherwise block the affected decision and record the reason. All essential inputs must also meet trader-specific freshness policy (TIME-09).
 
 ## Provisional secretarial data-service invariants — G1-ARCH-01–11
-Canonical complete requirements are in [the G1 secretarial decisions](03_DECISIONS.md#g1-secretarial-data-architecture--provisional-owner-clarifications). This is documentation only, inside the existing Python modular monolith; G0 and G0-001 remain OPEN.
+Canonical complete requirements are in [the G1 secretarial decisions](03_DECISIONS.md#g1-secretarial-data-architecture--provisional-owner-clarifications). This is documentation only, inside the existing Python modular monolith.
 
 - One shared Binance Spot USDT acquisition/cache/WS-REST/provider-budget authority feeds a durable Data Inbox once. Minimal safety, timing, provenance, quality/finality and eligibility checks remain mandatory. Fast Lane routing does not wait for Slow Lane deep review/archive; neither lane decides strategies.
 - Inbox records successfully committed to durable storage survive process restart/power loss subject to integrity validation. After the necessary receipt/commit boundary, Fast Lane and Slow Lane consume independently; Fast Lane consumption never removes Slow Lane's copy. Reclaim only after confirmed durable raw archival plus quality/provenance references and crash-safe acknowledgment; recovery is idempotent. Specify bounded capacity, disk-full/backpressure, corruption checks, checkpoints and alerts before implementation. Paused heavy Slow Lane work cannot itself disable lightweight reception while capacity permits. Messages never received or never committed are not guaranteed preserved.
@@ -75,17 +79,17 @@ Canonical complete requirements are in [the G1 secretarial decisions](03_DECISIO
 - Restart restores Inbox/archival acknowledgments/checkpoints and open-position state idempotently, reconciles authoritative execution state where applicable before dependent actions, validates current feeds and resumes eligible live service without historical backlog catch-up. Slow Lane's gap ledger attempts every identifiable recoverable gap through bounded shared acquisition; record irrecoverable ranges and verify declared coverage before clearing gaps. Stable source/event identity is not equality of price.
 - A recovered paper TP/SL crossing is a fact plus uncertainty/gap, not proof of a fill or old live decision. Deliver historical/current evidence separately to the owning trader's recovery policy; retain AMBIGUOUS and separate best/worst scenarios. Future exchange-side protective orders plus monitoring, where supported, require actual orders/trades/fills/partial-fill reconciliation; historical touch alone is never execution proof. No real trading permission is granted.
 
-Owner merge-deferral instruction: PRs #6–#11 and their branches remain unmodified and unmerged. This new documentation proposal grants no merge, final G0, deployment, paid-service, runtime configuration or application implementation authority.
+Owner merge-deferral instruction: PRs #6–#11 and their branches remain unmodified and unmerged. This new documentation proposal grants no merge, deployment, paid-service, runtime configuration or application implementation authority.
 
 ## Provisional central screening and progressive evidence — G1-ARCH-12–20
-Canonical owner requirements: [G1-ARCH-12–20](03_DECISIONS.md#g1-central-screening-progressive-evidence-and-computation-reuse--arch-1220). Documentation only; all G0/G1 approvals remain provisional.
+Canonical owner requirements: [G1-ARCH-12–20](03_DECISIONS.md#g1-central-screening-progressive-evidence-and-computation-reuse--arch-1220). Documentation only; the listed G1 architecture choices remain provisional.
 - One central Scanner evaluates each trader's versioned preliminary filters, routes candidates and maintains independent (trader, symbol) candidate stages while sharing truly identical computations. Stages/edges/qualification are trader-defined, can be non-linear and may skip BUILDING; Scanner state never replaces trade lifecycle or entry authority.
 - Two declared lists cover mandatory Scanner screening filters and further secretary-provided decision inputs. Additional inputs may be mandatory for entry. Track completeness/readiness/freshness/quality/finality/availability per trader/symbol/decision and policy version. Progressive delivery is allowed; READY is neither proof of complete mandatory evidence nor permission to trade. Only the owning trader decides under its frozen/versioned strategy; missing/stale/invalid mandatory evidence cannot pass.
 - Start live-data preparation and Slow Lane historical precomputation at the earliest relevant qualifying stage, including WATCH when applicable, not only READY. Increase/decrease preparation with actual transitions, reuse eligible shared work and preserve other consumers/archive/history on demotion/exit. Cooldown can suppress unnecessary heavy scheduling only; never delay genuine stage transitions, live delivery or position protection.
 - Fast Lane/live fan-out and open-position service keep priority. Slow Lane handles heavy historical analysis/archive/recovery/performance work under adaptive all-resource/provider pressure controls. Eligible already-computed historical cache results may return promptly without a heavy queue. Secretaries coordinate without blocking fan-out; current eligible service does not await archival catch-up or prefetch.
 - Share computation results only on matching symbol/timeframe/calculation definition/parameters/version/input provenance/candle finality/temporal context, with consumer eligibility checked. LIVE/HISTORICAL classification for planning retains timestamps/validity/input range/provenance/completeness/version; historical can be fast and classification is not freshness or actual live-observation proof. No cross-strategy mutable decision state.
 - Attribute ingestion/delivery, history-request service, mandatory-evidence readiness, strategy waiting and actual trader processing separately using correlated evidence and clock quality. Upstream delays are not trader processing. No numeric latency, TTL, capacity or threshold is selected. See conceptual measurement specification in DATA_SCHEMAS and future negative cases in TEST_POLICY.
-Durable Inbox/independent consumers/crash-safe replay, strict point-in-time availability, strategy-specific fallback, gaps/ambiguity and no fabricated fills remain unchanged. No provider/storage/runtime/deployment choice, paid action, real trading, merge or final G0 approval is authorized.
+Durable Inbox/independent consumers/crash-safe replay, strict point-in-time availability, strategy-specific fallback, gaps/ambiguity and no fabricated fills remain unchanged. No provider/storage/runtime/deployment choice, paid action, real trading or merge is authorized.
 
 ## Provisional shared active indicator box — G1-ARCH-21–28
 Canonical complete rules: [G1 shared indicator box](03_DECISIONS.md#g1-shared-indicator-box--arch-2128). All approvals remain provisional; no application implementation selected.
@@ -100,4 +104,4 @@ Canonical complete rules: [G1 shared indicator box](03_DECISIONS.md#g1-shared-in
 
 ## Provisional G1-ARCH-29–44 indicator quality and observability contract
 
-Central versioned indicator catalog, dependency graph, demand-aware subscriptions and computation scheduling (29–34); quality, warm-up, correction, per-trader readiness and safe recovery (35–39); correlated latency, box health, adaptive resource pressure, secretary attribution and impact-aware alerts (40–44). See canonical `03_DECISIONS.md` definitions and matrix. Manager owns technical validity; secretary owns strategy-manifest eligibility; owning trader alone makes decisions. Protect Fast/open positions, durable Inbox, immutable PIT historical evidence and independent bounded Slow work. No universal TTL, chosen physical technology, benchmark/SLA, live execution, paid action or G0 closure.
+Central versioned indicator catalog, dependency graph, demand-aware subscriptions and computation scheduling (29–34); quality, warm-up, correction, per-trader readiness and safe recovery (35–39); correlated latency, box health, adaptive resource pressure, secretary attribution and impact-aware alerts (40–44). See canonical `03_DECISIONS.md` definitions and matrix. Manager owns technical validity; secretary owns strategy-manifest eligibility; owning trader alone makes decisions. Protect Fast/open positions, durable Inbox, immutable PIT historical evidence and independent bounded Slow work. No universal TTL, chosen physical technology, benchmark/SLA, live execution or paid action.

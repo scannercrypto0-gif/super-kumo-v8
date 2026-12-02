@@ -3,6 +3,10 @@ Read `GITHUB_OPERATING_MODEL.md`, `COMMUNICATION_PROTOCOL.md`, and `GITHUB_SETUP
 
 # ATLAS Quant Lab
 
+G0 = CLOSED (ممنوع أي تجربة على بيانات حقيقية لحد قفل بوابات البيانات والأمان)
+
+Owner decision (Aziz), 2026-12-02. Experiments may use synthetic data only until the data and security gates are closed.
+
 ## Canonical project identity
 
 - Project name: **ATLAS Quant Lab** (owner-approved provisional name).
@@ -10,7 +14,6 @@ Read `GITHUB_OPERATING_MODEL.md`, `COMMUNICATION_PROTOCOL.md`, and `GITHUB_SETUP
 - Official repository: [scannercrypto0-gif/super-kumo-v8](https://github.com/scannercrypto0-gif/super-kumo-v8).
 - Former name: SUPER KUMO V8.
 - Owner: `scannercrypto0-gif`.
-- Current phase: **G0 OPEN**; G0-001 remains OPEN.
 - Operational V8 implementation: **not yet verified or started** in this project. Legacy V8 terminology identifies technical/history context, not implementation evidence.
 
 ## Context isolation
@@ -20,7 +23,6 @@ Every new ChatGPT, Work or Claude session must verify Project ID `AQL-CRYPTO-RES
 Unrelated conversations describing V7 step 311, `gate_spot_cvd.py`, or other projects are not authoritative evidence of ATLAS Quant Lab implementation. Preserve legitimate repository history and legacy references; use them only with traceable evidence tied to this Project ID and repository.
 
 
-**Status:** G0 OPEN — design contract DRAFT, no trading code or cloud integration.
 
 ## First read (every session)
 1. `00_START_HERE.md`
@@ -56,4 +58,4 @@ git switch main
 Do not share a Supabase service-role key or exchange secret in chat.
 
 ## Current next step
-Claude performs an independent architecture review using `07_CLAUDE_HANDOFF.md`. The owner resolves or explicitly defers critical questions with rationale and approves the final contract before authorizing G0 closure and G1 work. The five unresolved areas are paper execution, temporal integrity, recovery/idempotency, research methodology, and operational budgets; see [current state](04_STATE.md). G0 and G0-001 remain OPEN; this review does not authorize production implementation.
+The owner closed G0 on 2026-12-02. See the [current state](04_STATE.md) for the remaining gates.
