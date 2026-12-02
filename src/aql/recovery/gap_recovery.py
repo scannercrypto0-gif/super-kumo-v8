@@ -205,6 +205,7 @@ def recover_gap(
             )
             break
 
+        request_started_ms = int(time.time() * 1000)
         try:
             rows, window_weight = _fetch_klines(
                 symbol, interval, cursor, aligned_end
@@ -220,7 +221,12 @@ def recover_gap(
             break
 
         for row in rows:
-            bar = MarketBar.from_binance_rest_kline(row, symbol, interval)
+            bar = MarketBar.from_binance_rest_kline(
+                row, symbol, interval, request_started_ms=request_started_ms,
+            )
+            if not bar.is_final or bar.bar_close >= gap_end_ms:
+                logger.debug("Skipping REST bar outside finality cutoff: close=%d", bar.bar_close)
+                continue
             # Filter 1: open time must be within aligned gap boundaries.
             if bar.bar_open < aligned_start or bar.bar_open > aligned_end:
                 logger.debug(

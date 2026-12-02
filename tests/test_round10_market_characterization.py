@@ -4,14 +4,16 @@ import pytest
 from aql.models.bar import MarketBar
 
 
-@pytest.mark.parametrize("observation_ms", [59_998, 59_999, 60_000])
-def test_rest_parser_assigns_finality_independent_of_observation(monkeypatch, observation_ms):
+@pytest.mark.parametrize(("observation_ms", "is_final"), [
+    (59_998, False), (59_999, False), (60_000, True),
+])
+def test_rest_parser_finality_depends_on_observation(monkeypatch, observation_ms, is_final):
     monkeypatch.setattr("aql.models.bar.time.time", lambda: observation_ms / 1000)
     bar = MarketBar.from_binance_rest_kline(
         [0, "10", "12", "9", "11", "0", 59_999], "BTCUSDT", "1m"
     )
     assert bar.ingested_at == observation_ms
-    assert bar.is_final is True
+    assert bar.is_final is is_final
     assert bar.stable_key() == "BTCUSDT:1m:0"
     assert bar.checksum == bar.compute_checksum()
 

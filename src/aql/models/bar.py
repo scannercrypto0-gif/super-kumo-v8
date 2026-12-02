@@ -137,25 +137,32 @@ class MarketBar:
         return bar.with_checksum()
 
     @classmethod
-    def from_binance_rest_kline(cls, row: list, symbol: str, interval: str) -> "MarketBar":
+    def from_binance_rest_kline(
+        cls, row: list, symbol: str, interval: str, *, request_started_ms: int | None = None,
+    ) -> "MarketBar":
         """
         Parse from Binance REST /api/v3/klines row.
         Row format: [open_time, open, high, low, close, volume, close_time, ...]
+        REST reports a scheduled close, with no finality flag. When known,
+        use the pre-request clock so an in-flight snapshot cannot age into finality.
         """
         now_ms = int(time.time() * 1000)
+        finality_cutoff_ms = now_ms if request_started_ms is None else min(now_ms, request_started_ms)
+        bar_close = int(row[6])
+        is_final = bar_close < finality_cutoff_ms
         bar = cls(
             symbol=symbol,
             interval=interval,
             bar_open=int(row[0]),
-            bar_close=int(row[6]),
+            bar_close=bar_close,
             open=float(row[1]),
             high=float(row[2]),
             low=float(row[3]),
             close=float(row[4]),
             volume=float(row[5]),
-            is_final=True,   # REST returns completed bars only
+            is_final=is_final,
             source="binance_rest_recovery",
             ingested_at=now_ms,
-            state=BarState.RECOVERED,
+            state=BarState.RECOVERED if is_final else BarState.RECEIVED,
         )
         return bar.with_checksum()
