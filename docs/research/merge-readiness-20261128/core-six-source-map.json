@@ -105,8 +105,8 @@
     },
     {
       "path": "src/aql/recovery/gap_recovery.py",
-      "git_blob": "31b212c114be301b2a5e8797ad78496e8ce4c5ac",
-      "sha256": "af384bccd6b6bda4229a5b29af2d7be90eea4765b809594fc340ad942df4af58"
+      "git_blob": "6876b245ffc1be043a3f5df4e24b994af331c86c",
+      "sha256": "5c802f07d4e81725196135082e76f8d24c96718a7196a08a31839ecc40b6644f"
     },
     {
       "path": "tests/paper_sim/test_engine.py",
