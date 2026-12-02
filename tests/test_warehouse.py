@@ -406,6 +406,45 @@ def test_symbol_namespace_windows_junction_is_rejected(tmp_path):
         namespace.rmdir()
 
 
+@pytest.mark.parametrize(("name", "is_file"), [
+    ("legacy-backup.zip", True), ("ETHUSDT", True), ("legacy", False),
+    ("BTCUSDT", False), ("ethusdt", False),
+])
+def test_symbol_namespace_unmanaged_entry_is_rejected_without_writes(tmp_path, name, is_file):
+    eth = warehouse(tmp_path, symbol="ETHUSDT")
+    namespace = tmp_path / "by-symbol"
+    namespace.mkdir()
+    entry = namespace / name
+    if is_file:
+        entry.write_bytes(b"original data")
+    else:
+        entry.mkdir()
+
+    error = "WAREHOUSE_SYMBOL_NAMESPACE_UNMANAGED_ENTRY"
+    _assert_namespace_rejected(tmp_path, error)
+    with pytest.raises(ValueError, match=error), eth.writer():
+        pytest.fail("invalid namespace reached writer")
+
+    assert list(tmp_path.iterdir()) == [namespace]
+    assert list(namespace.iterdir()) == [entry]
+    if is_file:
+        assert entry.read_bytes() == b"original data"
+    else:
+        assert list(entry.iterdir()) == []
+
+
+def test_symbol_namespace_accepts_empty_approved_directory(tmp_path):
+    root = tmp_path / "by-symbol" / "ETHUSDT"
+    root.mkdir(parents=True)
+    btc = warehouse(tmp_path)
+    assert btc.used() == 0
+    with btc.writer():
+        assert list(root.iterdir()) == []
+    eth = warehouse(tmp_path, symbol="ETHUSDT")
+    with eth.writer():
+        assert eth.path("catalog/warehouse-policy.json").is_file()
+
+
 def test_preexisting_unmanaged_symbol_child_is_never_adopted(tmp_path):
     payload = tmp_path / "by-symbol" / "ETHUSDT" / "unmanaged.zip"
     payload.parent.mkdir(parents=True)

@@ -14,7 +14,7 @@ import shutil
 import stat
 
 from aql.research_warehouse_plan import CAP_BYTES, RESERVE_BYTES
-from .symbols import DEFAULT_SYMBOL, require_symbol
+from .symbols import DEFAULT_SYMBOL, SPOT_SYMBOLS, require_symbol
 
 _SYMBOL_DIRECTORY = "by-symbol"
 LAYOUT = ('raw', 'catalog', 'bars', 'receipts', 'quarantine')
@@ -93,7 +93,17 @@ class Warehouse:
 
     def _symbol_namespace(self):
         path = safe(self.base_root / _SYMBOL_DIRECTORY)
-        need(not path.exists() or path.is_dir(), 'WAREHOUSE_SYMBOL_NAMESPACE_NOT_DIRECTORY')
+        if not path.exists():
+            return path
+        need(path.is_dir(), 'WAREHOUSE_SYMBOL_NAMESPACE_NOT_DIRECTORY')
+        for entry in path.iterdir():
+            error = 'WAREHOUSE_SYMBOL_NAMESPACE_UNMANAGED_ENTRY'
+            try:
+                checked = safe(entry)
+            except ValueError as exc:
+                raise ValueError(error) from exc
+            need(entry.name in SPOT_SYMBOLS and entry.name != DEFAULT_SYMBOL
+                 and checked.is_dir(), error)
         return path
 
     def path(self, relative):
