@@ -6,7 +6,7 @@ import time
 import sqlite3
 
 from .engine import HistoricalWarehouse, DAY
-from .source import VisionHTTP, archive_window
+from .source import AUTHORIZATION_FIELDS, VisionHTTP, archive_urls, archive_window, ordered_listing
 from .symbols import DEFAULT_SYMBOL, SPOT_SYMBOLS
 from .storage import canonical, need, seal
 
@@ -72,6 +72,65 @@ def period_covered(warehouse, start, end, *, inception=None, permitted_gaps=()):
     return True
 
 
+def first_monthly_batch(monthly, archive_limit):
+    need(type(archive_limit) is int and 1 <= archive_limit <= 10000, 'ARCHIVE_RUN_BOUND')
+    return monthly[:archive_limit]
+
+
+def monthly_archives(listing):
+    return [row for row in listing if '/monthly/' in row['key']]
+
+
+def plan(root, symbol, archive_limit, *, listing=None):
+    # Reuse checkout path and namespace validation without opening a writer.
+    warehouse = HistoricalWarehouse(root, symbol=symbol, test_root=True)
+    exists = warehouse.root.exists()
+    monthly = []
+    if listing is not None:
+        need(isinstance(listing, dict) and
+             listing.get('schema') == 'aql.warehouse.source-listing.v1' and
+             type(listing.get('observed_ms')) is int and
+             isinstance(listing.get('archives'), list), 'PLAN_LISTING_INVALID')
+        keys = set()
+        for item in listing['archives']:
+            need(isinstance(item, dict) and isinstance(item.get('key'), str),
+                 'PLAN_LISTING_INVALID')
+            key = item['key']
+            start, end = archive_window(key, symbol=symbol)
+            need(key not in keys and start == item.get('start_ms') and
+                 end == item.get('end_ms') and end <= listing['observed_ms'],
+                 'PLAN_LISTING_INVALID')
+            keys.add(key)
+        monthly = monthly_archives(ordered_listing(listing['archives']))
+    batch = first_monthly_batch(monthly, archive_limit)
+    archives = []
+    for row in batch:
+        key = row['key']
+        zip_url, checksum_url = archive_urls(key)
+        archives.append(dict(name=key.rsplit('/', 1)[1], zip_url=zip_url,
+                             checksum_url=checksum_url))
+    start = archives[0]['name'].removesuffix('.zip').rsplit('-1m-', 1)[1] if archives else 'start unknown'
+    state = 'refused: trial directory already exists' if exists else 'trial directory absent'
+    if exists:
+        status = 'refused'
+    elif not batch:
+        status = 'start unknown'
+    elif len(batch) < archive_limit:
+        status = 'refused: monthly listing cannot fill archive limit'
+    else:
+        status = 'planned'
+    return dict(symbol=symbol, warehouse_directory=str(warehouse.root),
+                warehouse_directory_exists=exists, existing_state_check=state,
+                archive_limit=archive_limit, archive_limit_unit='archive files (ZIPs)',
+                authorization_fields=AUTHORIZATION_FIELDS, archives=archives,
+                start=start, listing_observed_ms=listing['observed_ms'] if listing else None,
+                selection_rule=('Backfill discovers published closed archives, orders by start '
+                                'time then key, and tries monthly archives first. It can then '
+                                'fetch daily archives depending on coverage. The offline trial '
+                                'uses the supplied listing and requires the full limit in monthly ZIPs.'),
+                status=status)
+
+
 def run(warehouse, source, *, now_ms, archive_limit=12, daily_only=False, recheck_publisher=False, progress=None, clock_ms=None, continue_on_source_error=False, source_plan=None, recheck_rejected=False):
     need(getattr(source, 'symbol', DEFAULT_SYMBOL) == warehouse.symbol,
          'WAREHOUSE_SOURCE_SYMBOL_MISMATCH')
@@ -93,7 +152,7 @@ def run(warehouse, source, *, now_ms, archive_limit=12, daily_only=False, rechec
         if progress: progress(dict(event='SOURCE_LISTING_READY',archive_objects=len(listing),
             first_period_ms=min(r['start_ms'] for r in listing),
             latest_complete_period_end_ms=max(r['end_ms'] for r in listing)))
-        monthly = [r for r in listing if '/monthly/' in r['key']]
+        monthly = monthly_archives(listing)
         latest_month = max((r['end_ms'] for r in monthly), default=0)
         daily = [r for r in listing if '/daily/' in r['key']]
         index = catalog_index(warehouse)
@@ -109,7 +168,11 @@ def run(warehouse, source, *, now_ms, archive_limit=12, daily_only=False, rechec
                 candidates.append(row)
         results, failures = [], []
         examined = 0
-        for item in candidates:
+        # With no receipts, the first full monthly batch consumes all slots.
+        # Retained archives can be skipped without consuming a download slot.
+        batch = first_monthly_batch(monthly, archive_limit)
+        acquisition = batch if not index and not daily_only and len(batch) == archive_limit else candidates
+        for item in acquisition:
             # Monthly ingestion earlier in this run may already cover a daily
             # candidate. Recheck now to avoid downloading duplicate originals.
             if ('/daily/' in item['key'] and not recheck_publisher
@@ -211,13 +274,27 @@ def run(warehouse, source, *, now_ms, archive_limit=12, daily_only=False, rechec
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('mode', choices=('backfill', 'daily', 'report'))
+    p.add_argument('mode', choices=('backfill', 'daily', 'report', 'plan'))
     p.add_argument('--root', type=Path, default=Path('E:/ATLAS/DataWarehouse'))
     p.add_argument('--symbol', choices=sorted(SPOT_SYMBOLS), default=DEFAULT_SYMBOL)
     p.add_argument('--authorization', type=Path)
     p.add_argument('--recheck-publisher', action='store_true')
     p.add_argument('--archive-limit', type=int, default=12)
+    p.add_argument('--listing', type=Path,
+                   help='plan only: saved publisher source-listing JSON snapshot')
     a = p.parse_args()
+    if a.mode == 'plan':
+        try:
+            listing = json.loads(a.listing.read_bytes()) if a.listing else None
+            result = plan(a.root, a.symbol, a.archive_limit, listing=listing)
+        except (ValueError, OSError) as exc:
+            result = dict(status='refused', reason=str(exc))
+        print(json.dumps(result, sort_keys=True, indent=2))
+        if result['status'] != 'planned':
+            raise SystemExit(2)
+        return
+    if a.listing is not None:
+        p.error('--listing is plan only')
     warehouse = HistoricalWarehouse(a.root, symbol=a.symbol)
     if a.mode == 'report':
         result = warehouse.report()
