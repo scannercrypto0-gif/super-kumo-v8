@@ -387,7 +387,7 @@ def test_detached_snapshot_requires_all_minutes_by_cutoff_and_replays(tmp_path, 
     run_generated_close(tmp_path, monkeypatch, rolling=rolling)
 
 
-def run_generated_close(tmp_path, monkeypatch, *, rolling=True, continuous=False):
+def run_generated_close(tmp_path, monkeypatch, *, rolling=True, continuous=False, automatic=False, jump=False):
     """Drive the real WebSocket callback and native close with generated clocks."""
     from tools.realtime_market_feed import service
     from tools.realtime_market_feed.close_snapshot import publish_close_snapshot
@@ -503,6 +503,11 @@ def run_generated_close(tmp_path, monkeypatch, *, rolling=True, continuous=False
             "trading_authority": "NONE", "continuity_root": str(evidence_root),
             "clock_measurement": str(measurement), "clock_measurement_sha256": measurement_pin,
         }
+        if automatic:
+            body["schema"] = "aql.continuous-ws-owner-grant.v2"
+            body["clock_measurement_sha256"] = sealed(measurement, {
+                "method": "HTTPS_NONCE_TIME_V1", "url": "https://time.example.test/utc",
+            })
         grant_pin = sealed(grant, body)
     drive = """
 import json,sys
@@ -523,7 +528,7 @@ print(json.dumps(close_pilot.run_close_tick(sys.argv[1],sys.argv[2]),sort_keys=T
         config_path, config_pin = policy, policy_pin
         if rolling:
             active_pin = grant_pin
-            if not continuous and at > end + 3000:
+            if not continuous and not automatic and at > end + 3000:
                 fresh = measure(measurement, at - 1000, 2500)
                 active_pin = sealed(grant, {**body, "clock_measurement_sha256": fresh})
             entry = """
@@ -532,13 +537,33 @@ from tools.realtime_market_feed import close_pilot
 import time
 from tools.realtime_market_feed.continuous_authority import authorized_close_tick
 now = int(sys.argv[3])
-close_pilot.time_ns=lambda: now*1000000
-time.time_ns=lambda: now*1000000
+if sys.argv[5] == "1":
+    from tools.realtime_market_feed import clock_receipt, continuous_authority
+    anchor = time.monotonic_ns()
+    wall = lambda: now * 1000000 + time.monotonic_ns() - anchor
+    time.time_ns = clock_receipt.time_ns = continuous_authority.time_ns = wall
+    clock_receipt.fetch = lambda url, nonce: {"nonce": nonce, "unix_time_us": wall() // 1000}
+    close_pilot.time_ns = wall
+    if sys.argv[6] == "1":
+        original = continuous_authority.authorize
+        def jump_after_receipt(*args, **kwargs):
+            result = original(*args, **kwargs)
+            if kwargs.get("clock_evidence"):
+                close_pilot.time_ns = lambda: wall() + 5_000_000
+            return result
+        continuous_authority.authorize = jump_after_receipt
+else:
+    close_pilot.time_ns=lambda: now*1000000
+    time.time_ns=lambda: now*1000000
 print(json.dumps(authorized_close_tick(sys.argv[1],sys.argv[2], now_ms=now, preflight=sys.argv[4]=="1"),sort_keys=True))
 """
             config_path, config_pin = grant, active_pin
-        run = subprocess.run([sys.executable, "-B", "-c", entry, str(config_path), config_pin, str(at), str(int(at <= end+3000))],
+        run = subprocess.run([sys.executable, "-B", "-c", entry, str(config_path), config_pin, str(at), str(int(at <= end+3000)), str(int(automatic)), str(int(jump))],
                              cwd=ROOT, text=True, capture_output=True, timeout=90)
+        if jump:
+            assert run.returncode != 0 and "CONTINUOUS_CLOCK_HANDOFF_DRIFT" in run.stderr, run.stderr
+            assert not outputs.exists()
+            return None
         assert run.returncode == 0, run.stdout + run.stderr
         return json.loads(run.stdout.splitlines()[-1])
 
@@ -553,6 +578,8 @@ print(json.dumps(authorized_close_tick(sys.argv[1],sys.argv[2], now_ms=now, pref
         assert cli.returncode == 2 and "CLOSE_PILOT_ROLLING_GRANT_REQUIRED" in cli.stderr
         assert not outputs.exists()
     first = tick()
+    if jump:
+        return
     assert first == tick()
     assert first["status"] == "FORWARD_CLOSE_RESEARCH_COMPLETED"
     assert first["secretary_status"] == "WAIT_AUTHENTICATED_PARENTS_AND_RESEARCH_REVIEW"
@@ -607,6 +634,9 @@ authorized_close_tick(sys.argv[1], sys.argv[2], now_ms=int(sys.argv[3]), preflig
             result = json.loads(Path(second["dispatch_file"]).read_text())
             assert result["slot"]["close_exclusive_ms"] == end + 900000
         assert result["holdout_start_ms"] == start
+        if automatic:
+            receipts = [json.loads(path.read_bytes()) for path in evidence_root.glob("clock-receipt-*.json")]
+            assert {row["close_ms"] for row in receipts if row["close_ms"] is not None} == {end, end + 900000}
         assert result["context_basis"] == "15_COMMIT_WITNESSED_FORWARD_WAREHOUSE_BARS"
         assert result["warehouse_context_query_sha256"] is None
         if continuous:
@@ -874,3 +904,160 @@ def test_continuous_clock_age_boundary(monkeypatch, age_ms, reason):
     else:
         with pytest.raises(ValueError, match=reason):
             continuous_authority.check_clock(grant, now, require_fresh=True)
+
+
+def test_automatic_clock_receipt_requires_fresh_bound_low_uncertainty(monkeypatch):
+    from tools.realtime_market_feed import clock_receipt as clock
+
+    close = 1800000
+    wall = close * 1000000
+    wall_times = iter((wall, wall + 4_000_000))
+    mono_times = iter((0, 4_000_001))
+    monkeypatch.setattr(clock, "time_ns", lambda: next(wall_times))
+    monkeypatch.setattr(clock, "monotonic_ns", lambda: next(mono_times))
+    monkeypatch.setattr(clock, "fetch", lambda url, nonce: {
+        "nonce": nonce, "unix_time_us": close * 1000 + 2100,
+    })
+    source = {"method": clock.METHOD, "url": "https://time.example.test/utc"}
+    receipt = clock.acquire(source, "grant", "source", close)
+    scope = dict(grant_pin="grant", source_pin="source", close_ms=close, issued_ms=0,
+                 now_ms=close + 60004)
+    clock.verify(receipt, **scope)
+    with pytest.raises(ValueError, match="UNBOUND"):
+        clock.verify(None, **scope)
+    with pytest.raises(ValueError, match="UNBOUND"):
+        clock.verify({**receipt, "nonce": "malformed"}, **scope)
+    for change in ({"grant_pin": "other"}, {"source_pin": "other"}, {"close_ms": close + 900000}):
+        with pytest.raises(ValueError, match="UNBOUND"):
+            clock.verify(receipt, **{**scope, **change})
+    with pytest.raises(ValueError, match="STALE"):
+        clock.verify(receipt, **{**scope, "now_ms": close + 60005})
+    with pytest.raises(ValueError, match="OFFSET_TOO_HIGH"):
+        clock.verify({**receipt, "offset_us": 9999}, **scope)
+
+
+def test_v2_authorization_acquires_two_distinct_durable_close_receipts(tmp_path, monkeypatch):
+    from tools.realtime_market_feed import clock_receipt, continuous_authority as authority
+    from tools.realtime_market_feed.forward_research import _canonical, _sha
+    from tools.realtime_market_feed.close_io import write_immutable
+
+    source, controls, evidence = (tmp_path / name for name in ("source", "controls", "evidence"))
+    for path in (source, controls, evidence):
+        path.mkdir()
+    end = 1800000
+    policy = {
+        "schema": "aql.forward.close-pilot-policy.v1", "trading_authority": "NONE",
+        "valid_until_ms": 5 * 900000, "source_database": str(source / "market-feed.sqlite"),
+        "staging_root": str(tmp_path / "staging"), "forward_partition": {},
+        "job": {"output_root": str(tmp_path / "output"),
+                "research_database": str(tmp_path / "research" / "scratch.sqlite")},
+        "analysis": {"symbol": "BTCUSDT", "bar_count": 15,
+                     "expected_ws_producer_code_sha256": PRODUCER_CODE_SHA256,
+                     "expected_rest_producer_code_sha256": None},
+    }
+    config = {"method": clock_receipt.METHOD, "url": "https://time.example.test/utc"}
+    grant = {
+        "schema": "aql.continuous-ws-owner-grant.v2", "symbols": ["BTCUSDT"],
+        "producer_sha256": PRODUCER_CODE_SHA256, "source_root": str(source),
+        "continuity_root": str(evidence), "stop_file": str(controls / "stop"),
+        "close_policy": str(controls / "policy.json"), "close_policy_sha256": _sha(policy),
+        "clock_measurement": str(controls / "source.json"), "clock_measurement_sha256": _sha(config),
+        "issued_ms": 0, "expires_ms": policy["valid_until_ms"], "previous_sha256": None,
+        "owner_reference": "GENERATED", "stop_authority_reference": "GENERATED",
+        "trading_authority": "NONE",
+    }
+    grant_path = controls / "grant.json"
+    for path, document in ((grant_path, grant), (Path(grant["close_policy"]), policy),
+                           (Path(grant["clock_measurement"]), config)):
+        write_immutable(path, _canonical(document))
+
+    def authorize_close(close):
+        walls = iter((close * 1000000, close * 1000000 + 4000000))
+        monotonic = iter((0, 4000001))
+        monkeypatch.setattr(clock_receipt, "time_ns", lambda: next(walls))
+        monkeypatch.setattr(clock_receipt, "monotonic_ns", lambda: next(monotonic))
+        monkeypatch.setattr(authority, "time_ns", lambda: (close + 5) * 1000000)
+        monkeypatch.setattr(clock_receipt, "fetch", lambda url, nonce: {
+            "nonce": nonce, "unix_time_us": close * 1000 + 2000,
+        })
+        return authority.authorize(grant_path, _sha(grant), now_ms=close, preflight=False,
+                                   require_fresh=True, close_ms=close)
+
+    assert authorize_close(end) == grant
+    assert authorize_close(end + 900000) == grant
+    receipts = [json.loads(path.read_bytes()) for path in evidence.glob("clock-receipt-*.json")]
+    assert {row["close_ms"] for row in receipts} == {end, end + 900000}
+    assert all(row["grant_sha256"] == _sha(grant) for row in receipts)
+    assert len({row["nonce"] for row in receipts}) == 2
+
+    monkeypatch.setattr(authority, "write_immutable", lambda *args: None)
+    with pytest.raises(OSError):
+        authorize_close(end + 1800000)
+
+
+@pytest.mark.parametrize("jump", [False, True])
+def test_clock_v2_close_execution_and_cutoff_handoff(tmp_path, monkeypatch, jump):
+    run_generated_close(tmp_path, monkeypatch, automatic=True, jump=jump)
+
+
+def test_clock_https_transport_boundaries(tmp_path, monkeypatch):
+    import ssl
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from threading import Thread
+    from urllib.error import HTTPError, URLError
+    from tools.pit_oos_readiness.proof import openssl_path
+    from tools.realtime_market_feed import clock_receipt as clock
+
+    key, cert = tmp_path / "key.pem", tmp_path / "cert.pem"
+    subprocess.run([openssl_path(), "req", "-x509", "-newkey", "rsa:2048", "-nodes",
+                    "-keyout", str(key), "-out", str(cert), "-days", "1",
+                    "-subj", "/CN=localhost", "-addext", "subjectAltName=IP:127.0.0.1"],
+                   check=True, capture_output=True)
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            route = self.path.split("?", 1)[0]
+            if route == "/redirect":
+                self.send_response(302)
+                self.send_header("Location", "/valid")
+                self.end_headers()
+                return
+            if route == "/timeout":
+                time.sleep(1.2)
+                return
+            raw = b"x" * 513 if route == "/large" else b'{"unix_time_us":1}'
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def log_message(self, *args):
+            pass
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(cert, key)
+        server.socket = context.wrap_socket(server.socket, server_side=True)
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        base = f"https://127.0.0.1:{server.server_port}"
+        try:
+            with pytest.raises(URLError) as rejected:
+                clock.fetch(base + "/valid", "nonce")
+            assert isinstance(rejected.value.reason, ssl.SSLCertVerificationError)
+            monkeypatch.setenv("SSL_CERT_FILE", str(cert))
+            # Explicitly use a trusted local cert on hosts whose store ignores SSL_CERT_FILE.
+            trusted = ssl.create_default_context(cafile=str(cert))
+            monkeypatch.setattr(ssl, "_create_default_https_context", lambda: trusted)
+            monkeypatch.setenv("https_proxy", "http://127.0.0.1:1")
+            monkeypatch.setenv("no_proxy", "")
+            assert clock.fetch(base + "/valid", "nonce") == {"unix_time_us": 1}
+            with pytest.raises(HTTPError, match="302"):
+                clock.fetch(base + "/redirect", "nonce")
+            with pytest.raises(ValueError, match="RESPONSE_SCOPE"):
+                clock.fetch(base + "/large", "nonce")
+            with pytest.raises(TimeoutError):
+                clock.fetch(base + "/timeout", "nonce")
+        finally:
+            server.shutdown()
+            thread.join(timeout=3)
