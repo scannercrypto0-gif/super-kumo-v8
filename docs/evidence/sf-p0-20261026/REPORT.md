@@ -10,7 +10,7 @@ Accessible original owner messages in `ATLAS Factory Codex Review` include the P
 
 Reviewed accessible text in: Strategy Factory Manager; ATLAS Factory Codex Review (both available conversations); ATLAS Strategy Factory (both available conversations); مراجعة التسليم الفني; WORK; and the current 🏗️ ATLAS | مدير الكور discussion. The last contains separate Core #92 authorization, which does not authorize any Factory use of operational feeds. GitHub #77 body and all 76 returned comments, #120 body/comments, #117 reviews/conversation, open PR inventory, #108 and #46 metadata were retrieved. Original attachments marked “file contents were not included” and content-reference-only messages are **inaccessible**; no review of their missing contents is claimed. Unlisted/archived conversations and external sessions were not reviewed. No new essential authorization is inferred from those gaps.
 
-Reconciled binding decisions: Fast Research, Strict Validation; reuse existing Factory; retrospective data never CONFIRMED; per-opportunity immutable technical/context snapshot; predeclared regimes with separate target/off-target results; missing context explicit; dev/OOS/forward separate; no COMPLETE or independent-custody assertion. The architecture choices described in this report were provisional at the time.
+Reconciled binding decisions: Fast Research, Strict Validation; reuse existing Factory; retrospective data never CONFIRMED; per-opportunity immutable technical/context snapshot; predeclared regimes with separate target/off-target results; missing context explicit; dev/OOS/forward separate; no COMPLETE or independent-custody assertion. All architectural approvals remain provisional until G0.
 
 ## Source and dependency status
 

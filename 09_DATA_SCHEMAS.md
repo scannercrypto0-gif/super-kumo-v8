@@ -11,7 +11,7 @@ Keep forward outcomes separate from decision snapshots. UTC timestamps, schema v
 
 ## Proposed paper/research state requirements — no implementation
 
-**Status: SCHEMA REQUIREMENTS PROVISIONALLY OWNER-APPROVED.**
+**Status: PROVISIONALLY OWNER-APPROVED — NOT FINAL G0 APPROVAL.**
 References: [G0-PAPER-01–08](03_DECISIONS.md#g0-paper-trading-decisions--owner-selected-provisional-rules). The following are conceptual record/event requirements, not SQL tables, migrations or finalized new enum contracts. Existing state/order_resolution/maturity enums above are preserved; future enum mapping requires interface review.
 
 - Opportunity/entry context: trader_id, strategy_version, signal_id, opportunity identity/dedup policy version, symbol, signal availability time, entry conditions, first eligible observable price/time/source, validity window, early-invalidation rule/version, expires_at and terminal reason. Distinguish NO_FILL, expiration, rejection and data errors without conflating signal lifecycle with accounting outcomes.
@@ -25,7 +25,7 @@ References: [G0-PAPER-01–08](03_DECISIONS.md#g0-paper-trading-decisions--owner
 Exact field types, physical storage, identity keys, retention and policy parameters remain deferred to later reviewed specifications. Existing conceptual event timestamps/IDs and trader independence remain intact.
 
 ## Proposed TIME/DATA conceptual requirements
-**SCHEMA REQUIREMENTS PROVISIONALLY OWNER-APPROVED.**
+**PROVISIONALLY OWNER-APPROVED — NOT FINAL G0 APPROVAL.**
 [Canonical decisions and owner clarifications](03_DECISIONS.md#g0-time-and-data-provisional-decisions). Descriptive requirements only: no physical tables, executable schemas, migrations or finalized field types/enum additions.
 
 ### Temporal provenance and immutable context
@@ -48,7 +48,7 @@ Budget ledger: provider/data, storage, transfer, compute usage/limits/forecasts,
 Pending G0-PAPER IDs are external proposal references in PR #7, not declared merged schemas. Existing enums/IDs are preserved; finalized physical keys, access policies, thresholds and storage choices require later review.
 
 ## Proposed governance and live-data records — GOV-01 / DATA-05–08
-**SCHEMA REQUIREMENTS PROVISIONALLY OWNER-APPROVED.**
+**PROVISIONALLY OWNER-APPROVED — NOT FINAL G0 APPROVAL.**
 Conceptual fields/relationships only, no database tables/migrations/operational constants. [Canonical decisions](03_DECISIONS.md#g0-live-data-operations-decisions--data-0508). Existing enums and base conceptual definitions preserved; physical types/interfaces remain deferred.
 
 - Handoff metadata: unique handoff_id, date, project ID/repository, scope/covered_decision_range, owner-confirmed submitted baseline and confirmation evidence, direct receipt separately, addendum IDs/precedence/source, accessed/unavailable records, audit outcome, resulting PR/head, review/merge status and dated update evidence.

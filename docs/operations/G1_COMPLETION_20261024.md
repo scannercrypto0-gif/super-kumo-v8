@@ -128,7 +128,7 @@ Owner-only actions:
    timestamp, affected deployments and verification that old authorization fails.
    Do not paste old/new secrets or run legacy code as a shortcut.
 6. R09 may be closed only after this actual verification; G0 approval and this PR
-   do not close it. [R09-01](../../03_DECISIONS.md#r09-01--permanent-prohibition-on-v7-reuse) permanently prohibits V7 code and data reuse.
+   do not close it. No legacy code/key reuse before closure evidence.
 
 ## Windows coverage and verification
 

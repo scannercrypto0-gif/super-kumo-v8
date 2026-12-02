@@ -52,7 +52,7 @@ Update 04_STATE.md and append 05_WORK_LOG.md with evidence links; preserve histo
 Owner approval required for: <scope expansion, gated decisions, merge, promotions or closure as applicable>.
 No implicit architecture/trading approval, no secrets, no unapproved merge or gate closure.
 Return actual changed files, validation results, commit/PR links and pending items.
-Do not claim saved/merged until confirmed by tools. Use the current gate ruling in [04_STATE.md](04_STATE.md) and verify the GitHub issue state before reporting it.
+Do not claim saved/merged until confirmed by tools. Keep G0 and Issue #1 OPEN unless explicitly authorized otherwise.
 ```
 
 ## Evidence snapshot fields — INT-06

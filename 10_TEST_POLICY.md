@@ -167,7 +167,7 @@ Documentation checks: 16 unique canonical decisions numbered 29–44, all C and 
 
 ## G0-REV-01 / C — Documentary acceptance and negative-scenario specification (PROVISIONAL)
 
-**Authority:** owner provisionally approved documentary-only remediation of PR #15. This section specifies future acceptance evidence; it does **not** claim executable verification, choose technology, establish a numerical SLA or authorize a merge. The gate was then awaiting sign-off.
+**Authority:** owner provisionally approved documentary-only remediation of PR #15. This section specifies future acceptance evidence; it does **not** claim executable verification, choose technology, establish a numerical SLA or authorize a merge. G0 OPEN.
 
 **Common test protocol:** for each future scenario record fixture/input identity and versions, initial authoritative state, triggering event and its observed order, expected ACTIVE/result/secretary eligibility, forbidden outcome, durable historical/audit evidence, trace IDs and pass/fail observation. All scenarios below are **SPECIFIED / NOT EXECUTED**.
 

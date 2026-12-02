@@ -7,7 +7,7 @@ R05 Supabase growth/outage: measure costs, local spool, recovery (HIGH).
 R06 event licensing/coverage: source provenance, rights checks (HIGH).
 R07 optimistic paper fills: conservative explicit model, ambiguity (CRITICAL).
 R08 correlated observations: grouping and effective sample size (HIGH).
-R09 legacy credential exposure (CRITICAL/UNRESOLVED). [R09-01](03_DECISIONS.md#r09-01--permanent-prohibition-on-v7-reuse) permanently prohibits reuse of V7 code and data. Issuer-side revocation evidence is pending from Aziz and has a dedicated evidence field in the decision record.
+R09 legacy credential exposure (OPEN — CRITICAL/UNRESOLVED). [R09-01](03_DECISIONS.md#r09-01--permanent-prohibition-on-v7-reuse) permanently prohibits reuse of V7 code and data. Issuer-side revocation evidence is pending from Aziz and has a dedicated evidence field in the decision record.
 R10 PC power/network failure: durable queue and idempotency (HIGH).
 
 ## Provisional paper-decision risk follow-up

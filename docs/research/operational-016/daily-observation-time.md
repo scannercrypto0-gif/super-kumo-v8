@@ -99,7 +99,7 @@ simulated import, stale v1 rejection, real sampled completion observation,
 read-only old-proof revalidation, chronology/future/pin/chain failures, hardlinks,
 bounds, create-only output, no healthy-worker promotion and prevention of replay.
 No owner data, active capture, original archive, live DB/WAL, task, trading,
-or holdout access is part of this evidence. Governance status is recorded in [current state](../../../04_STATE.md). Existing Realtime/History limitations remain separate.
+Holdout or G0 is opened. Existing Realtime/History limitations remain separate.
 CI and engineering review are not two real Windows MCP cycles or operational
 Audit acceptance.
 
