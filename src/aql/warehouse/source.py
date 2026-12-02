@@ -39,6 +39,12 @@ class TransferBudget:
 
 HOST = 'https://data.binance.vision/'
 LIST_HOST = 'https://s3-ap-northeast-1.amazonaws.com/data.binance.vision'
+AUTHORIZATION_FIELDS = ('bulk_download_ref', 'source_rights_ref', 'network_permission_ref')
+
+
+def archive_urls(key):
+    zip_url = HOST + key
+    return zip_url, zip_url + '.CHECKSUM'
 
 
 def archive_key_pattern(symbol=DEFAULT_SYMBOL):
@@ -63,8 +69,7 @@ class VisionHTTP:
         self._symbol = require_symbol(symbol)
         self._key_pattern = archive_key_pattern(self.symbol)
         need(type(authority) is dict and all(type(authority.get(k)) is str
-             and authority[k].strip() for k in ('bulk_download_ref', 'source_rights_ref',
-                                               'network_permission_ref')), 'SOURCE_AUTHORIZATION_REQUIRED')
+             and authority[k].strip() for k in AUTHORIZATION_FIELDS), 'SOURCE_AUTHORIZATION_REQUIRED')
         self.authority = dict(authority)
         self.opener = opener or build_opener(NoRedirect()).open
         self.last = 0.0
@@ -94,7 +99,7 @@ class VisionHTTP:
         match = self._key_pattern.fullmatch(key)
         need(match is not None, "ARCHIVE_KEY_INVALID")
         name = match.group(2)
-        checksum = self.small(HOST + key + ".CHECKSUM", 512)
+        checksum = self.small(archive_urls(key)[1], 512)
         matched = re.fullmatch(rb"([a-fA-F0-9]{64})[ \t]+\*?" + re.escape(name.encode()) + rb"\s*", checksum)
         need(matched is not None, "PUBLISHER_CHECKSUM_SCHEMA")
         self.checksums[key] = checksum
@@ -147,7 +152,7 @@ class VisionHTTP:
             else:
                 raise ValueError('LIST_PAGE_BOUND')
         need(out and len({r['key'] for r in out}) == len(out), 'LIST_EMPTY_OR_DUPLICATE')
-        return sorted(out, key=lambda r: (r['start_ms'], r['key']))
+        return ordered_listing(out)
 
     def acquire(self, warehouse, key, *, expected_size=None):
         need(warehouse.symbol == self.symbol, 'WAREHOUSE_SOURCE_SYMBOL_MISMATCH')
@@ -169,7 +174,7 @@ class VisionHTTP:
             need(offset <= MAX_ZIP, 'PART_BOUND')
             headers = {'Range': f'bytes={offset}-'} if offset else {}
             try:
-                response = self.open(HOST + key, headers)
+                response = self.open(archive_urls(key)[0], headers)
             except HTTPError as exc:
                 if exc.code == 416 and offset and seal(part.read_bytes()) == pin:
                     response = None
@@ -209,6 +214,10 @@ class VisionHTTP:
             os.replace(part, final)
         warehouse.write_once(f'raw/{seal(checksum)}.CHECKSUM', checksum)
         return final, checksum
+
+
+def ordered_listing(items):
+    return sorted(items, key=lambda row: (row['start_ms'], row['key']))
 
 
 def archive_window(key, *, symbol=DEFAULT_SYMBOL):

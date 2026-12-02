@@ -497,3 +497,103 @@ def test_existing_legacy_btc_policy_and_usage_survive_eth_creation(tmp_path):
         assert btc.used() == baseline
         assert policy.read_bytes() == legacy_policy
         assert btc.path("raw/legacy").read_bytes() == b"original BTC data"
+
+
+@pytest.fixture
+def socket_denied(monkeypatch):
+    import socket
+
+    def fail(*args, **kwargs):
+        pytest.fail("warehouse plan attempted network access")
+
+    monkeypatch.setattr(socket, 'socket', fail)
+    monkeypatch.setattr(socket, 'getaddrinfo', fail)
+
+
+def test_plan_matches_fresh_backfill_with_fake_fetcher(tmp_path, monkeypatch, capsys, socket_denied):
+    from aql.warehouse.runner import main, plan, run
+    from aql.warehouse.source import archive_window
+
+    root = tmp_path / 'warehouse'
+    symbol = 'ETHUSDT'
+    keys = [f'data/spot/monthly/klines/{symbol}/1m/{symbol}-1m-2024-{month}.zip'
+            for month in ('01', '02')]
+    raw, checksum = fixture(key=keys[0])
+    archives = []
+    for key in keys:
+        start, end = archive_window(key, symbol=symbol)
+        archives.append(dict(key=key, start_ms=start, end_ms=end, size=len(raw)))
+    now = archives[-1]['end_ms']
+    listing = tmp_path / 'listing.json'
+    payload = json.dumps(dict(schema='aql.warehouse.source-listing.v1',
+                              observed_ms=now, archives=archives[::-1]))
+    listing.write_text(payload, encoding='utf-8')
+    monkeypatch.setattr('sys.argv', ['runner', 'plan', '--root', str(root), '--symbol',
+                                   symbol, '--archive-limit', '1', '--listing', str(listing)])
+    main()
+    report = json.loads(capsys.readouterr().out)
+    assert report['status'] == 'planned'
+    assert report['warehouse_directory'] == str(root / 'by-symbol' / symbol)
+    assert report['start'] == '2024-01'
+    assert not report['warehouse_directory_exists']
+    assert set(report['authorization_fields']) == set(AUTH)
+    short = plan(root, symbol, 3, listing=json.loads(payload))
+    assert short['status'] == 'refused: monthly listing cannot fill archive limit'
+    assert len(short['archives']) == 2
+    assert list(tmp_path.iterdir()) == [listing]
+    assert listing.read_text(encoding='utf-8') == payload
+
+    requested = []
+
+    class FakeFetcher:
+        authority = AUTH
+
+        def discover(self, *, now_ms):
+            assert now_ms == now
+            return archives
+
+        def acquire(self, target, key, *, expected_size):
+            requested.append(key)
+            assert expected_size == len(raw)
+            return target.write_once(f'raw/{seal(raw)}.zip', raw), checksum
+
+    fetcher = FakeFetcher()
+    fetcher.symbol = symbol
+    result = run(warehouse(root, symbol=symbol), fetcher, now_ms=now, archive_limit=1)
+    assert result['failures'] == []
+    assert requested == keys[:1]
+    assert report['archives'] == [
+        dict(name=key.rsplit('/', 1)[1], zip_url=HOST+key, checksum_url=HOST+key+'.CHECKSUM')
+        for key in requested
+    ]
+
+
+@pytest.mark.parametrize(('symbol', 'existing', 'status'), [
+    ('BTCUSDT', False, 'start unknown'),
+    ('BTCUSDT', True, 'refused'),
+    ('ETHUSDT', True, 'refused'),
+    ('FAKEUSDT', False, None),
+])
+def test_plan_refusal_is_read_only(tmp_path, monkeypatch, capsys, socket_denied,
+                                   symbol, existing, status):
+    from aql.warehouse.runner import main
+
+    root = tmp_path / 'warehouse'
+    directory = root if symbol == 'BTCUSDT' else root / 'by-symbol' / symbol
+    if existing:
+        directory.mkdir(parents=True)
+    before = list(tmp_path.rglob('*'))
+    monkeypatch.setattr('sys.argv', ['runner', 'plan', '--root', str(root), '--symbol', symbol])
+    with pytest.raises(SystemExit) as exc:
+        main()
+    assert exc.value.code == 2
+    output = capsys.readouterr()
+    if status is None:
+        assert 'invalid choice' in output.err
+    else:
+        report = json.loads(output.out)
+        assert report['status'] == status
+        assert report['warehouse_directory_exists'] is existing
+        assert report['warehouse_directory'] == str(directory)
+        assert report['archives'] == []
+    assert list(tmp_path.rglob('*')) == before
