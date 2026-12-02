@@ -1,0 +1,5 @@
+/.gitleaksignore @drazezsebaey-art
+/.github/workflows/secret-scanning.yml @drazezsebaey-art
+/docs/security/round-19-gitleaks-findings.json @drazezsebaey-art
+/tools/security/verify_gitleaks_ignore.py @drazezsebaey-art
+/.github/tests/test_gitleaks_ignore.py @drazezsebaey-art
