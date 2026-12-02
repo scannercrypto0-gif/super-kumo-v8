@@ -7,7 +7,7 @@ R05 Supabase growth/outage: measure costs, local spool, recovery (HIGH).
 R06 event licensing/coverage: source provenance, rights checks (HIGH).
 R07 optimistic paper fills: conservative explicit model, ambiguity (CRITICAL).
 R08 correlated observations: grouping and effective sample size (HIGH).
-R09 legacy credential exposure (CRITICAL/UNRESOLVED). **OPEN — UNREMEDIATED — CRITICAL/UNRESOLVED**. **OWNER-REPORTED LEGACY DISPOSITION - OWNER-ACCEPTED, NOT REMEDIATED**. Aziz believes it belongs to an old version and suggested ignoring it. Security-risk acceptance and credential safety are unconfirmed. The credential identity remains uncertain. Issuer-side revocation, rotation and technical remediation are unverified. See the [decision log](03_DECISIONS.md).
+R09 legacy credential exposure (OPEN — CRITICAL/UNRESOLVED). [R09-01](03_DECISIONS.md#r09-01--permanent-prohibition-on-v7-reuse) permanently prohibits reuse of V7 code and data. Issuer-side revocation evidence is pending from Aziz and has a dedicated evidence field in the decision record.
 R10 PC power/network failure: durable queue and idempotency (HIGH).
 
 ## Provisional paper-decision risk follow-up
@@ -83,11 +83,11 @@ Remaining implementation parameters include technical dependency/rule catalogs, 
 - Inadequate warm-up, source correction and stale quality: definition-specific sufficiency, scoped invalidation, explicit UNAVAILABLE and no retroactive paper fills.
 - Latency misattribution, metric cardinality and clock skew: scoped correlation, distinguish queue/wait/compute and clock uncertainty; numerical objectives unselected.
 - Alert flooding or operational misprioritization: impact-aware dedupe and escalation, protect Fast/open positions, Telegram notification only; dashboard remains deferred.
-- No runtime, recovery, notification, load, CI or performance tests have been run by this documentation task. G0 OPEN.
+- No runtime, recovery, notification, load, CI or performance tests have been run by this documentation task. The gate was then awaiting sign-off.
 
 ## G0-REV-01 / C — Review remediation boundaries
 
 - Revision/snapshot gap, old epoch, stale computation: fail closed for affected eligibility, record rejection and reconcile authoritative state; future race tests T33/T39 required, NOT TESTED.
 - Measurement clock skew, trace gaps and overlapping wait: explicitly report UNKNOWN/unattributed spans and avoid numerical SLA claims; future trace test T40 required, NOT TESTED.
 - Optional work starvation or resource oscillation: measured hysteresis and protected Fast/open-position service, future T32/T42; thresholds UNSELECTED.
-- Documentary specification is not evidence of correct runtime behavior. Owner-approved G0-REV-01/C closes only documentation clarity concerns; G0 remains OPEN and PR #15 remains review-only.
+- Documentary specification is not evidence of correct runtime behavior. Owner-approved G0-REV-01/C closes only documentation clarity concerns; the gate was then awaiting sign-off and PR #15 remains review-only.

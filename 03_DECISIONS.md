@@ -1150,3 +1150,22 @@ At 16:26, Aziz said: «بالتهيالي ده تبع نسخه قديمه من �
 | CI and Ruff/Mypy status | Workflow inventory and scope evidence are needed before enforcing new checks. | Keep checks advisory during evaluation (recommended), or explicitly approve a required check. |
 | Authorization, clock, witness and Holdout | Existing protections remain in force. External trust, exact-head approvals, and clock evidence remain separate. | Preserve current boundaries (recommended), or send a scoped change to Aziz and Audit before implementation. |
 | Original-data execution, scientific acceptance, Continuous and G0 | December 1 is owner-reported. Independent original evidence and scientific PIT/OOS are missing. | Keep authorizations pending (recommended). Each activation requires its own evidence and explicit approval. |
+
+
+## G0 closure — 2026-12-02
+
+G0 = CLOSED (ممنوع أي تجربة على بيانات حقيقية لحد قفل بوابات البيانات والأمان)
+
+Decision source: Aziz’s WhatsApp message, 2 December 2026 at 11:06 Asia/Riyadh, approving G0 closure and the permanent V7 reuse prohibition. Experiments must use synthetic data until the data and security gates are closed. Earlier approval and review entries describe their original scope and date.
+
+## R09-01 — Permanent prohibition on V7 reuse
+
+**Owner:** Aziz
+
+**Decision reference:** Aziz’s WhatsApp message, 2 December 2026 at 11:06 Asia/Riyadh.
+
+**Status:** Binding
+
+V7 code and V7 data must never be reused in ATLAS Quant Lab. This prohibits importing, copying, porting or adapting V7 code and ingesting, replaying or using V7 data or derivatives as fixtures, development inputs or evaluation inputs. Reject work that depends on either. Credential revocation, rotation or closure of the R09 incident never lifts this prohibition.
+
+**Issuer-side revocation evidence:** Pending owner-provided evidence from the original issuer. Record the non-secret issuer confirmation, timestamp and verification here when Aziz supplies them. R09 remains OPEN — CRITICAL/UNRESOLVED. The reuse ban supplies no issuer revocation evidence.
