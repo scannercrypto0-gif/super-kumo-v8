@@ -10,7 +10,8 @@ from aql.models.bar import MarketBar
 def test_rest_parser_finality_depends_on_observation(monkeypatch, observation_ms, is_final):
     monkeypatch.setattr("aql.models.bar.time.time", lambda: observation_ms / 1000)
     bar = MarketBar.from_binance_rest_kline(
-        [0, "10", "12", "9", "11", "0", 59_999], "BTCUSDT", "1m"
+        [0, "10", "12", "9", "11", "0", 59_999], "BTCUSDT", "1m",
+        request_started_ms=observation_ms,
     )
     assert bar.ingested_at == observation_ms
     assert bar.is_final is is_final
@@ -24,24 +25,22 @@ def test_rest_parser_finality_depends_on_observation(monkeypatch, observation_ms
 ])
 def test_rest_parser_rejects_invalid_ohlcv(row, message):
     with pytest.raises(ValueError, match=message):
-        MarketBar.from_binance_rest_kline(row, "BTCUSDT", "1m")
+        MarketBar.from_binance_rest_kline(row, "BTCUSDT", "1m", request_started_ms=120_000)
 
 
 @pytest.mark.parametrize("row", [
     [60_000, "10", "12", "9", "11", "0", 59_999],
     [0, "10", "12", "9", "11", "0", 60_001],
 ])
-def test_rest_parser_preserves_raw_timestamps_in_fingerprint(row):
-    bar = MarketBar.from_binance_rest_kline(row, "BTCUSDT", "1m")
-    assert (bar.bar_open, bar.bar_close) == (row[0], row[6])
-    assert (bar.open, bar.high, bar.low, bar.close, bar.volume) == tuple(map(float, row[1:6]))
-    assert bar.checksum == bar.compute_checksum()
+def test_rest_parser_rejects_invalid_scheduled_timestamps(row):
+    with pytest.raises(ValueError):
+        MarketBar.from_binance_rest_kline(row, "BTCUSDT", "1m", request_started_ms=120_000)
 
 
 def test_malformed_market_source_fields_fail_in_parser():
-    with pytest.raises(IndexError):
-        MarketBar.from_binance_rest_kline([0, "10"], "BTCUSDT", "1m")
+    with pytest.raises(ValueError, match="Malformed Binance REST kline row"):
+        MarketBar.from_binance_rest_kline([0, "10"], "BTCUSDT", "1m", request_started_ms=120_000)
     with pytest.raises(ValueError):
-        MarketBar.from_binance_rest_kline([0, "bad", "12", "9", "11", "0", 59_999], "BTCUSDT", "1m")
+        MarketBar.from_binance_rest_kline([0, "bad", "12", "9", "11", "0", 59_999], "BTCUSDT", "1m", request_started_ms=120_000)
     with pytest.raises(KeyError):
         MarketBar.from_binance_ws_kline({"s": "BTCUSDT", "i": "1m"})

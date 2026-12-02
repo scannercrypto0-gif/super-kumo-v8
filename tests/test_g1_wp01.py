@@ -523,7 +523,7 @@ class TestModelIntegrity(unittest.TestCase):
     def test_checksum_changes_on_payload_mutation(self):
         bar = _make_bar(close=42000.0)
         original = bar.checksum
-        bar.close = 43000.0
+        bar.close = 42001.0
         new_cs = bar.compute_checksum()
         self.assertNotEqual(original, new_cs)
 
@@ -856,7 +856,7 @@ class TestT12_WeightAccounting(unittest.TestCase):
         """
         from aql.recovery.gap_recovery import KLINES_WEIGHT_PER_REQUEST, MAX_KLINES_PER_REQUEST
 
-        base = 1_700_000_000_000
+        base = 1_700_000_040_000  # Aligned Binance 1m openings.
         interval_ms = 60_000
 
         # First page: MAX_KLINES_PER_REQUEST bars (triggers pagination)
