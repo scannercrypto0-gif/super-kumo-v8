@@ -6,6 +6,7 @@ import json
 import sqlite3
 from pathlib import Path
 
+from aql.g1_integrity import ContentConflictError
 from aql.research_timeframes import project_finalized_1m, WIDTHS, MINUTE
 
 
@@ -48,7 +49,7 @@ class ResearchBarStore:
             self.insert_batch([projected])
 
     def insert_batch(self, projected_rows):
-        """Atomically append a validated batch; reject any conflicting key."""
+        """Atomically append a batch using the contract in ContentConflictError."""
         if not isinstance(projected_rows, list) or not projected_rows:
             raise ValueError("BATCH_REQUIRED")
         with self.db:
@@ -64,7 +65,10 @@ class ResearchBarStore:
             "SELECT sha256,payload FROM finalized_bars WHERE symbol=? AND interval=? AND open_ms=?",
             key).fetchone()
         if row != (projected["sha256"], payload):
-            raise ValueError("SOURCE_REWRITE_DENIED")
+            raise ContentConflictError(
+                {"stable_key": f"{key[0]}:{key[1]}:{key[2]}"},
+                message="SOURCE_REWRITE_DENIED",
+            )
 
     def read(self, symbol, interval, open_ms):
         row = self.db.execute(

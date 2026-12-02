@@ -125,6 +125,7 @@ class DurableJournal(IntegrityAccess):
             conn.close()
 
     def commit(self, bar: MarketBar, *, background: bool = False) -> bool:
+        """Append a bar using the duplicate contract in ContentConflictError."""
         with self.write_priority.hold(background):
             return self._commit(bar)
 
