@@ -17,14 +17,48 @@ def _unique_fields(pairs):
     return fields
 
 
+class CaptureAuthorizationExpired(ValueError):
+    def __init__(self):
+        super().__init__("ORIGINAL_CAPTURE_AUTHORIZATION_EXPIRED")
+        self.partial_capture = None
+
+
+def _authorization_now():
+    return datetime.now(timezone.utc)
+
+
+def capture_authorization_remaining(expires_at):
+    remaining = (expires_at - _authorization_now()).total_seconds()
+    if remaining <= 0:
+        raise CaptureAuthorizationExpired()
+    return remaining
+
+
 def _capture_release_sha():
     root = Path(__file__).resolve().parents[2]
-    try:
+    # Resolve the source checkout rather than an inherited Git index/worktree.
+    git_env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    git = ["git", "--no-optional-locks", "-C", str(root)]
+
+    def read(*args):
         return subprocess.check_output(
-            ["git", "-C", str(root), "rev-parse", "--verify", "HEAD^{commit}"],
-            text=True, stderr=subprocess.DEVNULL, timeout=5,
-        ).strip()
-    except (OSError, subprocess.SubprocessError):
+            [*git, *args], env=git_env, stderr=subprocess.DEVNULL, timeout=5,
+        )
+
+    try:
+        top = Path(os.fsdecode(read("rev-parse", "--show-toplevel").rstrip(b"\r\n")))
+        if top.resolve() != root:
+            raise ValueError("ORIGINAL_CAPTURE_RELEASE_UNVERIFIED")
+        head = read("rev-parse", "--verify", "HEAD^{commit}")
+        # Git-ignored outputs are excluded. Tracked edits, unignored files,
+        # and dirty submodules all appear in this porcelain status.
+        if read("status", "--porcelain=v1", "-z", "--untracked-files=all",
+                "--ignore-submodules=none"):
+            raise ValueError("ORIGINAL_CAPTURE_RELEASE_TREE_DIRTY")
+        if read("rev-parse", "--verify", "HEAD^{commit}") != head:
+            raise ValueError("ORIGINAL_CAPTURE_RELEASE_UNVERIFIED")
+        return head.decode("ascii").strip()
+    except (OSError, subprocess.SubprocessError, UnicodeError):
         raise ValueError("ORIGINAL_CAPTURE_RELEASE_UNVERIFIED") from None
 
 
@@ -51,7 +85,9 @@ def require_capture_authorization():
         raise ValueError("ORIGINAL_CAPTURE_AUTHORIZATION_FORMAT_INVALID") from None
     if fields["scope"] != CAPTURE_SCOPE:
         raise ValueError("ORIGINAL_CAPTURE_AUTHORIZATION_SCOPE_MISMATCH")
-    if expires.replace(tzinfo=timezone.utc) <= datetime.now(timezone.utc):
-        raise ValueError("ORIGINAL_CAPTURE_AUTHORIZATION_EXPIRED")
+    expires = expires.replace(tzinfo=timezone.utc)
+    capture_authorization_remaining(expires)
     if fields["release_sha"] != _capture_release_sha():
         raise ValueError("ORIGINAL_CAPTURE_AUTHORIZATION_RELEASE_MISMATCH")
+    capture_authorization_remaining(expires)
+    return expires

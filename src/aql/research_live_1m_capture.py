@@ -10,14 +10,16 @@ import time
 from pathlib import Path
 
 from aql.research_1m_collector import collect_authorized_1m
-from aql.research_capture_authorization import require_capture_authorization
+from aql.research_capture_authorization import (
+    capture_authorization_remaining, require_capture_authorization,
+)
 
 ENDPOINT = "wss://data-stream.binance.vision/ws/btcusdt@kline_1m"
 
 
 def capture_live(*, spool_dir, frame_limit=5, wall_seconds=900, alignment_minutes=5,
                  connection_factory=None, monotonic=None, clock_ms=None):
-    require_capture_authorization()
+    expires_at = require_capture_authorization()
     if (type(alignment_minutes) is not int or alignment_minutes not in (1, 5, 15, 30)):
         raise ValueError("LIVE_CAPTURE_ALIGNMENT_INVALID")
     if (type(frame_limit) is not int or not 1 <= frame_limit <= 30
@@ -32,15 +34,19 @@ def capture_live(*, spool_dir, frame_limit=5, wall_seconds=900, alignment_minute
         connection_factory = websocket.create_connection
     started = monotonic()
     # A hard deadline is checked before each blocking receive.
-    connection = connection_factory(ENDPOINT, timeout=5, enable_multithread=True)
+    connection = connection_factory(
+        ENDPOINT, timeout=min(5, capture_authorization_remaining(expires_at)),
+        enable_multithread=True,
+    )
     try:
         def reader():
             from websocket import ABNF
             remaining = wall_seconds - (monotonic() - started)
             if remaining <= 0:
                 raise ValueError("LIVE_CAPTURE_DEADLINE")
-            connection.settimeout(min(5, remaining))
+            connection.settimeout(min(5, remaining, capture_authorization_remaining(expires_at)))
             opcode, raw = connection.recv_data(control_frame=True)
+            capture_authorization_remaining(expires_at)
             if opcode == ABNF.OPCODE_PING:
                 connection.pong(raw)
                 return ("ping", raw)
