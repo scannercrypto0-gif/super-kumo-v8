@@ -3,6 +3,8 @@ from datetime import datetime, timezone
 from io import BytesIO
 from pathlib import Path
 import json
+import os
+import subprocess
 from zipfile import ZipFile, ZIP_DEFLATED
 
 import pytest
@@ -350,3 +352,109 @@ def test_lost_daily_shard_recovers_from_retained_partial_month_without_network(t
     report = run(warehouse(tmp_path),Source(),now_ms=START+31*DAY)
     assert len(calls) == 1 and report['one_minute_rows'] == 1440
     assert report['this_run'][0]['inserted_rows'] == 1440
+
+
+def _assert_namespace_rejected(root, error):
+    btc = warehouse(root)
+    with pytest.raises(ValueError, match=error):
+        btc.used()
+    with pytest.raises(ValueError, match=error), btc.writer():
+        pytest.fail("invalid namespace reached writer")
+    with pytest.raises(ValueError, match=error):
+        warehouse(root, symbol="ETHUSDT")
+
+
+def test_symbol_namespace_regular_file_is_rejected(tmp_path):
+    namespace = tmp_path / "by-symbol"
+    namespace.write_bytes(b"not a directory")
+    _assert_namespace_rejected(tmp_path, "WAREHOUSE_SYMBOL_NAMESPACE_NOT_DIRECTORY")
+    assert namespace.read_bytes() == b"not a directory"
+    assert not (tmp_path / "catalog").exists()
+
+
+@pytest.mark.parametrize("dangling", [False, True])
+def test_symbol_namespace_symlink_is_rejected(tmp_path, dangling):
+    outside = tmp_path / "outside"
+    if not dangling:
+        outside.mkdir()
+    namespace = tmp_path / "by-symbol"
+    try:
+        namespace.symlink_to(outside, target_is_directory=True)
+    except (NotImplementedError, OSError) as exc:
+        pytest.skip(f"Directory symlinks unavailable for this user: {exc}")
+    _assert_namespace_rejected(tmp_path, "REPARSE_PATH_DENIED")
+    assert namespace.is_symlink()
+    if dangling:
+        assert not outside.exists()
+    else:
+        assert list(outside.iterdir()) == []
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows directory junction test")
+def test_symbol_namespace_windows_junction_is_rejected(tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    namespace = tmp_path / "by-symbol"
+    result = subprocess.run(["cmd", "/c", "mklink", "/J", str(namespace), str(outside)],
+                            capture_output=True, text=True)
+    if result.returncode:
+        pytest.skip(f"Windows directory junction unavailable: {result.stderr.strip()}")
+    try:
+        _assert_namespace_rejected(tmp_path, "REPARSE_PATH_DENIED")
+        assert list(outside.iterdir()) == []
+    finally:
+        namespace.rmdir()
+
+
+def test_preexisting_unmanaged_symbol_child_is_never_adopted(tmp_path):
+    payload = tmp_path / "by-symbol" / "ETHUSDT" / "unmanaged.zip"
+    payload.parent.mkdir(parents=True)
+    payload.write_bytes(b"legacy unmanaged data")
+    btc = warehouse(tmp_path)
+    assert btc.used() == 0
+    with btc.writer():
+        assert btc.path("catalog/warehouse-policy.json").is_file()
+    eth = warehouse(tmp_path, symbol="ETHUSDT")
+    with pytest.raises(ValueError, match="UNMANAGED_EXISTING_WAREHOUSE_REQUIRES_ADOPTION"), eth.writer():
+        pytest.fail("unmanaged symbol root was adopted")
+    assert not eth.path("catalog/warehouse-policy.json").exists()
+    assert payload.read_bytes() == b"legacy unmanaged data"
+
+
+@pytest.mark.parametrize(("first_symbol", "second_symbol"), [
+    ("BTCUSDT", "ETHUSDT"), ("ETHUSDT", "BTCUSDT"), ("ETHUSDT", "SOLUSDT"),
+])
+def test_writers_sharing_a_base_root_serialize_across_symbols(tmp_path, first_symbol, second_symbol):
+    first = warehouse(tmp_path, symbol=first_symbol)
+    second = warehouse(tmp_path, symbol=second_symbol)
+    with first.writer():
+        with pytest.raises(ValueError, match="WAREHOUSE_WRITER_BUSY"), second.writer():
+            pytest.fail("writers overlapped across symbols")
+        assert not second.locked
+        assert not second.path("catalog/warehouse-policy.json").exists()
+    with second.writer():
+        assert second.locked
+
+
+def test_existing_legacy_btc_policy_and_usage_survive_eth_creation(tmp_path):
+    btc = warehouse(tmp_path)
+    # Simulate the on-disk legacy layout before any symbol namespace exists.
+    policy = btc.path("catalog/warehouse-policy.json")
+    policy.parent.mkdir()
+    legacy_policy = (
+        f'{{"cap":{btc.cap},"reserve":0,"root":{json.dumps(str(tmp_path))},'
+        '"schema":"aql.warehouse.policy.v1"}'
+    ).encode()
+    policy.write_bytes(legacy_policy)
+    (policy.parent / "writer.lock").touch()
+    with btc.writer():
+        btc.write_once("raw/legacy", b"original BTC data")
+    baseline = btc.used()
+    assert not (tmp_path / "by-symbol").exists()
+    eth = warehouse(tmp_path, symbol="ETHUSDT")
+    with eth.writer():
+        eth.write_once("raw/synthetic", b"ETH data")
+    with btc.writer():
+        assert btc.used() == baseline
+        assert policy.read_bytes() == legacy_policy
+        assert btc.path("raw/legacy").read_bytes() == b"original BTC data"
