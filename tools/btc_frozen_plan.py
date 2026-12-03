@@ -192,7 +192,8 @@ def evaluate(root, plan, digest, out, *, preflight, test_root=False, test_experi
     return result
 
 
-def main():
+def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest='command', required=True)
     frozen = commands.add_parser('freeze')
@@ -216,10 +217,9 @@ def main():
         # No verified E: preflight destination is available.
         preflight = None
     try:
-        args = parser.parse_args()
+        args = parser.parse_args(argv)
     except SystemExit as exc:
         if exc.code != 0 and preflight is not None:
-            argv = sys.argv[1:]
             for index, value in enumerate(argv):
                 if value.startswith('--plan-sha256='):
                     digest = value.split('=', 1)[1]
