@@ -1,4 +1,4 @@
-"""One owner-authorized derived correction, never a general timestamp exception."""
+"""Exact September 2017 close-time derivations for scoped original archives."""
 import argparse
 from datetime import datetime, timezone
 from io import BytesIO
@@ -11,6 +11,7 @@ from zipfile import ZipFile, ZipInfo, ZIP_STORED
 from .diagnose import SEPT_KEY, SEPT_PIN, CHECKSUM_PIN, AUGUST_PIN, _august_snapshot
 from .engine import HistoricalWarehouse, parse_archive
 from .storage import canonical, need, seal
+from .symbols import DEFAULT_SYMBOL
 
 DECISION = 'https://github.com/scannercrypto0-gif/super-kumo-v8/pull/330#issuecomment-7058751093'
 POLICY = 'AQL-2017-09-CLOSE-8160-v1'
@@ -18,6 +19,12 @@ CSV_PIN = 'd103edb024d391f67713e2e9377a9b2f3101ac02700b5e0637c20cea7fe7a149'
 GAP = [1504713600000, 1504738800000]
 START, END = 1504224000000, 1506816000000
 NAME = 'BTCUSDT-1m-2017-09.zip'
+ETH_SYMBOL = 'ETHUSDT'
+ETH_NAME = 'ETHUSDT-1m-2017-09.zip'
+ETH_KEY = 'data/spot/monthly/klines/ETHUSDT/1m/' + ETH_NAME
+ETH_ZIP_PIN = '6b3e1f5b06de675e502583b3fb9b41c52453767dd02905a3af844be334b28eb0'
+ETH_CHECKSUM_PIN = '69495e83b6f587c32441256de7a93518699e331d7315c865cdb2dfb21e0b202a'
+ETH_DECISION = 'PENDING'
 AUGUST_SHARDS = {
  '2017-08-17.sqlite':'c1c7acd9dcf10478f183a122931213075026b897cd0d5b4c43812e40c1becaee',
  '2017-08-18.sqlite':'df1039822deb07cb42888a92012d9ae12c77e7d66b24bb56f66741c8323b1e1c',
@@ -38,15 +45,30 @@ AUGUST_SHARDS = {
 
 
 def derive(raw, checksum):
-    """Pure deterministic transformation of three exact original-byte pins."""
-    need(seal(raw) == SEPT_PIN and seal(checksum) == CHECKSUM_PIN, 'CORRECTION_ORIGINAL_PIN_MISMATCH')
-    need(checksum.split() == [SEPT_PIN.encode(), NAME.encode()], 'CORRECTION_CHECKSUM_BINDING')
+    """Pure deterministic transformation of three exact BTC original-byte pins."""
+    return _derive(raw, checksum, key=SEPT_KEY, name=NAME, symbol=DEFAULT_SYMBOL,
+                   zip_pin=SEPT_PIN, checksum_pin=CHECKSUM_PIN, csv_pin=CSV_PIN,
+                   decision=DECISION)
+
+
+def derive_eth(raw, checksum):
+    """Build a candidate; admission separately requires the ETH owner decision."""
+    return _derive(raw, checksum, key=ETH_KEY, name=ETH_NAME, symbol=ETH_SYMBOL,
+                   zip_pin=ETH_ZIP_PIN, checksum_pin=ETH_CHECKSUM_PIN, csv_pin=None,
+                   decision=ETH_DECISION)
+
+
+def _derive(raw, checksum, *, key, name, symbol, zip_pin, checksum_pin, csv_pin, decision):
+    need(seal(raw) == zip_pin and seal(checksum) == checksum_pin, 'CORRECTION_ORIGINAL_PIN_MISMATCH')
+    need(checksum.split() == [zip_pin.encode(), name.encode()], 'CORRECTION_CHECKSUM_BINDING')
     with ZipFile(BytesIO(raw)) as z:
         entries = z.infolist()
-        need(len(entries) == 1 and entries[0].filename == NAME[:-4]+'.csv', 'CORRECTION_MEMBER_IDENTITY')
+        need(len(entries) == 1 and entries[0].filename == name[:-4]+'.csv', 'CORRECTION_MEMBER_IDENTITY')
         need(entries[0].file_size <= 32*1024*1024, 'CORRECTION_MEMBER_BOUND')
         original_csv = z.read(entries[0])
-    need(seal(original_csv) == CSV_PIN, 'CORRECTION_CSV_PIN_MISMATCH')
+    original_csv_hash = seal(original_csv)
+    if csv_pin is not None:
+        need(original_csv_hash == csv_pin, 'CORRECTION_CSV_PIN_MISMATCH')
     lines = original_csv.splitlines(keepends=True)
     need(len(lines) == 42780, 'CORRECTION_ROW_CENSUS')
     fields = lines[8159].split(b',')
@@ -57,41 +79,75 @@ def derive(raw, checksum):
     derived_csv = b''.join(lines)
     # No parsing/re-serialization of the original: all other bytes survive.
     output = BytesIO()
-    info = ZipInfo(NAME[:-4]+'.csv', date_time=(1980,1,1,0,0,0))
+    info = ZipInfo(name[:-4]+'.csv', date_time=(1980,1,1,0,0,0))
     info.create_system, info.external_attr = 0, 0x20
     with ZipFile(output, 'w', compression=ZIP_STORED) as z:
         z.writestr(info, derived_csv, compress_type=ZIP_STORED)
     derived_zip = output.getvalue()
-    local_checksum = (seal(derived_zip)+'  '+NAME).encode('ascii')
-    rows, _ = parse_archive(derived_zip, local_checksum, SEPT_KEY, END)
+    local_checksum = (seal(derived_zip)+'  '+name).encode('ascii')
+    rows, _ = parse_archive(derived_zip, local_checksum, key, END, symbol=symbol)
     opens = [r['open_ms'] for r in rows]
     gaps = [[a+60000,b] for a,b in zip(opens,opens[1:]) if b != a+60000]
     need(len(rows) == 42780 and opens[0] == START and opens[-1] == END-60000
          and gaps == [GAP], 'CORRECTION_UNEXPECTED_CENSUS_OR_GAP')
     lineage = dict(schema='aql.warehouse.authorized-derivation.v1', policy=POLICY, version=1,
-        authorizing_decision=DECISION, provisional_pending_final_g0=True,
-        source_key=SEPT_KEY, source_class='RETROSPECTIVE_NON_PIT',
-        original_zip_sha256=SEPT_PIN, original_checksum_sha256=CHECKSUM_PIN,
-        original_csv_sha256=CSV_PIN, derived_zip_sha256=seal(derived_zip),
+        authorizing_decision=decision, provisional_pending_final_g0=True,
+        source_key=key, source_class='RETROSPECTIVE_NON_PIT',
+        original_zip_sha256=zip_pin, original_checksum_sha256=checksum_pin,
+        original_csv_sha256=original_csv_hash, derived_zip_sha256=seal(derived_zip),
         derived_csv_sha256=seal(derived_csv), derived_local_checksum_sha256=seal(local_checksum),
         checksum_kind='LOCAL_DERIVATIVE_DIGEST_NOT_PUBLISHER_CHECKSUM',
         transform=dict(native_csv_line=8160, field_zero_indexed=6,
                        old='1504713600000', new='1504713599999', all_other_bytes_unchanged=True),
         source_rows=42780, missing_open_time_ranges=[GAP], missing_minutes=420,
         full_history_verified=False, trading_authority='NONE', pit_oos='NOT_ATTESTED')
+    if symbol == ETH_SYMBOL:
+        lineage['symbol'] = symbol
     return derived_zip, local_checksum, lineage
 
 
 def verify_derivative(warehouse, raw, checksum, key, lineage):
-    need(key == SEPT_KEY and type(lineage) is dict, 'DERIVATION_SCOPE_REQUIRED')
-    source = warehouse.path(f'raw/{SEPT_PIN}.zip')
-    check = warehouse.path(f'raw/{CHECKSUM_PIN}.CHECKSUM')
-    need(source.is_file() and check.is_file() and source.stat().st_size <= 64*1024*1024
-         and check.stat().st_size <= 512, 'DERIVATION_ORIGINALS_REQUIRED')
-    expected_raw, expected_checksum, expected_lineage = derive(source.read_bytes(),check.read_bytes())
+    need(type(lineage) is dict, 'DERIVATION_SCOPE_REQUIRED')
+    if warehouse.symbol == ETH_SYMBOL:
+        need(key == ETH_KEY, 'DERIVATION_SCOPE_REQUIRED')
+        _require_eth_decision()
+        original, original_checksum = _retained_originals(warehouse, ETH_ZIP_PIN, ETH_CHECKSUM_PIN)
+        expected_raw, expected_checksum, expected_lineage = derive_eth(original, original_checksum)
+    else:
+        need(key == SEPT_KEY and warehouse.symbol == DEFAULT_SYMBOL, 'DERIVATION_SCOPE_REQUIRED')
+        original, original_checksum = _retained_originals(warehouse, SEPT_PIN, CHECKSUM_PIN)
+        expected_raw, expected_checksum, expected_lineage = derive(original, original_checksum)
     need(raw == expected_raw and checksum == expected_checksum and lineage == expected_lineage,
          'DERIVATION_BYTES_OR_LINEAGE_MISMATCH')
     return expected_lineage
+
+
+def _retained_originals(warehouse, zip_pin, checksum_pin):
+    source = warehouse.path(f'raw/{zip_pin}.zip')
+    check = warehouse.path(f'raw/{checksum_pin}.CHECKSUM')
+    need(source.is_file() and check.is_file() and source.stat().st_size <= 64*1024*1024
+         and check.stat().st_size <= 512, 'DERIVATION_ORIGINALS_REQUIRED')
+    return source.read_bytes(), check.read_bytes()
+
+
+def _require_eth_decision():
+    need(ETH_DECISION and ETH_DECISION != 'PENDING', 'ETH_CORRECTION_OWNER_DECISION_PENDING')
+
+
+def apply_eth_correction(warehouse, *, observed_ms):
+    need(warehouse.symbol == ETH_SYMBOL, 'DERIVATION_SCOPE_REQUIRED')
+    _require_eth_decision()
+    need(warehouse.root.is_dir() and warehouse.path('catalog/warehouse-policy.json').is_file(),
+         'EXISTING_WAREHOUSE_REQUIRED_NO_REBUILD')
+    with warehouse.writer():
+        original, checksum = _retained_originals(warehouse, ETH_ZIP_PIN, ETH_CHECKSUM_PIN)
+        derived, local_check, lineage = derive_eth(original, checksum)
+        parse_archive(derived, local_check, ETH_KEY, observed_ms, symbol=ETH_SYMBOL)
+        manifest = warehouse.write_once(f"catalog/{seal(canonical(lineage))}.derivation.json",
+                                        canonical(lineage))
+        result = warehouse.import_archive(derived, local_check, ETH_KEY,
+                                          observed_ms=observed_ms, derivation=lineage)
+        return dict(lineage=lineage, derivation_manifest=manifest.name, import_result=result)
 
 
 def apply_correction(warehouse, *, observed_ms, task_inspection=None):
@@ -151,7 +207,14 @@ def apply_correction(warehouse, *, observed_ms, task_inspection=None):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--root',type=Path,default=Path('E:/ATLAS/DataWarehouse'))
+    p.add_argument('--symbol', choices=(DEFAULT_SYMBOL, ETH_SYMBOL), default=DEFAULT_SYMBOL)
     a = p.parse_args()
+    if a.symbol == ETH_SYMBOL:
+        _require_eth_decision()
+        report = apply_eth_correction(HistoricalWarehouse(a.root, symbol=a.symbol),
+                                      observed_ms=time.time_ns() // 1000000)
+        print(json.dumps(report, sort_keys=True, indent=2))
+        return
     inspection = os.environ.get('ATLAS_WAREHOUSE_RECOVERY_TASK_INSPECTION')
     need(inspection is None or len(inspection.encode()) <= 65536,'TASK_INSPECTION_BOUND')
     report = apply_correction(HistoricalWarehouse(a.root),observed_ms=time.time_ns()//1000000,
