@@ -1,7 +1,13 @@
 """Generate readiness inputs from an internally generated frozen-plan replay."""
 
 import json
+from pathlib import Path
 import sys
+
+if __name__ == '__main__':
+    sys.dont_write_bytecode = True
+    repo = Path(__file__).resolve().parents[1]
+    sys.path[:0] = [str(repo / 'src'), str(repo)]
 
 from aql.warehouse.research_inventory import deny_socket
 from aql.warehouse.storage import canonical, seal
