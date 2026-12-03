@@ -86,17 +86,19 @@ def retained_minutes_covered(warehouse, minutes):
     return all(period_covered(warehouse, start, end) for start, end in ranges)
 
 
-def run(warehouse, source, *, now_ms, archive_limit=12, daily_only=False, recheck_publisher=False, progress=None, clock_ms=None, continue_on_source_error=False, source_plan=None, recheck_rejected=False, trial=False):
+def run(warehouse, source, *, now_ms, archive_limit=12, daily_only=False, recheck_publisher=False, progress=None, clock_ms=None, continue_on_source_error=False, source_plan=None, recheck_rejected=False, trial=False, admission_check=None):
     need(getattr(source, 'symbol', DEFAULT_SYMBOL) == warehouse.symbol,
          'WAREHOUSE_SOURCE_SYMBOL_MISMATCH')
     if continue_on_source_error:
+        need(admission_check is None, 'ADMISSION_CHECK_REQUIRES_STRICT_RUNNER')
         from .resilient import run as resilient_run
         return resilient_run(warehouse, source, now_ms=now_ms, archive_limit=archive_limit,
             daily_only=daily_only, recheck_publisher=recheck_publisher,
             progress=progress, clock_ms=clock_ms, source_plan=source_plan, recheck_rejected=recheck_rejected, trial=trial)
     need(source_plan is None, 'EXACT_PLAN_REQUIRES_RESILIENT_RUNNER')
     need(type(archive_limit) is int and 1 <= archive_limit <= 10000, 'ARCHIVE_RUN_BOUND')
-    with backfill_writer(warehouse, catalog_index, trial=trial) as (checkpoint, index):
+    with backfill_writer(warehouse, catalog_index, trial=trial,
+                         admission_check=admission_check) as (checkpoint, index):
         listing = source.discover(now_ms=now_ms)
         for item in listing:
             archive_window(item["key"], symbol=warehouse.symbol)
