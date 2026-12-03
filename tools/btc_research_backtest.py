@@ -24,8 +24,8 @@ from tools.atlas_holdout import HOLDOUT_START_MS
 FRACTION = 0.10
 
 
-def simulate(bars, fee_bps, slippage_bps):
-    decisions = ema_crossover_decisions(bars, interval_ms=MINUTE)
+def simulate(bars, fee_bps, slippage_bps, *, slow=21, include_daily=False):
+    decisions = ema_crossover_decisions(bars, slow=slow, interval_ms=MINUTE)
     signals = {d.decision_cutoff_ms: d.signal for d in decisions}
     fee, slip = fee_bps / 10000, slippage_bps / 10000
     cash = gross_cash = peak = 1.0
@@ -81,9 +81,19 @@ def simulate(bars, fee_bps, slippage_bps):
                     net_return=m['end_net'] / m['start_net'] - 1,
                     gross_return=m['end_gross'] / m['start_gross'] - 1,
                     exposure=m['exposed_bars'] / m['bar_count']) for month, m in months.items()]
-    return dict(trades=trades, trade_count=len(trades), equity_curve_sha256=seal(canonical(curve)),
+    result = dict(trades=trades, trade_count=len(trades), equity_curve_sha256=seal(canonical(curve)),
                 net_return=previous_net - 1, gross_return=previous_gross - 1, max_drawdown=drawdown,
                 exposure=exposure_bars / len(bars), per_month=monthly, open_position=position)
+
+    if include_daily:
+        previous_equity = 1.0
+        daily_returns = []
+        for closed, net, _ in curve:
+            if (closed + 1) % (1440 * MINUTE) == 0:
+                daily_returns.append([closed + 1, format(net / previous_equity - 1, '.17g')])
+                previous_equity = net
+        result['daily_returns'] = daily_returns
+    return result
 
 
 def run(warehouse, *, start=START, end=END, fee_bps=FEE_BPS, slippage_bps=SLIPPAGE_BPS):
