@@ -98,15 +98,25 @@ def build(store, report, *, complete):
     records, source_sha = sources(store, verify=False)
     first, last = report['stored_first_open_ms'], report['stored_last_open_ms']
     rows = report['one_minute_rows']
-    need(records and rows and first is not None and last is not None, 'GAP_REGISTRY_EMPTY')
-    start = report['source_listing_first_ms'] if complete else min(row['start_ms'] for row in records)
-    end = report['source_listing_last_complete_end_ms'] if complete else max(row['end_ms'] for row in records)
-    need(0 <= start <= first <= last < end <= HOLDOUT_START_MS, 'GAP_REGISTRY_WINDOW')
-    ranges = list(report['internal_gaps'])
-    if start < first:
-        ranges.insert(0, [start, first])
-    if last + MINUTE < end:
-        ranges.append([last + MINUTE, end])
+    if complete or not records:
+        start = report['source_listing_first_ms']
+        end = report['source_listing_last_complete_end_ms']
+    else:
+        start = min(row['start_ms'] for row in records)
+        end = max(row['end_ms'] for row in records)
+    need(0 <= start < end <= HOLDOUT_START_MS and start % MINUTE == end % MINUTE == 0,
+         'GAP_REGISTRY_WINDOW')
+    if rows:
+        need(first is not None and last is not None and start <= first <= last < end,
+             'GAP_REGISTRY_WINDOW')
+        ranges = list(report['internal_gaps'])
+        if start < first:
+            ranges.insert(0, [start, first])
+        if last + MINUTE < end:
+            ranges.append([last + MINUTE, end])
+    else:
+        need(not records and first is None and last is None and not complete, 'GAP_REGISTRY_EMPTY')
+        ranges = [[start, end]]
     gaps, sections = [], []
     cursor = start
     for left, right in ranges:
@@ -133,7 +143,8 @@ def build(store, report, *, complete):
                 known_problems=[item for item in KNOWN_PROBLEMS if item['coin'] == store.symbol],
                 interval='1m', start_ms=start, end_ms=end,
                 first_open_ms=first, last_open_ms=last, rows=rows, missing_candles=missing,
-                status=('ACQUIRED_WITH_GAPS' if gaps else 'ACQUIRED_NO_GAPS') if complete else 'PARTIAL',
+                status=(('ACQUIRED_WITH_GAPS' if gaps else 'ACQUIRED_NO_GAPS') if complete
+                        else 'PARTIAL' if rows else 'NO_VERIFIED_ROWS'),
                 gap_ratio_bps=missing * 10_000 // ((end-start)//MINUTE),
                 warning_threshold_bps=WARNING_BPS, warning=warning(missing, (end-start)//MINUTE),
                 source_inventory_sha256=source_sha, source_archives=records, sections=sections,
@@ -148,8 +159,9 @@ def publish(store, report, *, complete):
     store.write_once(f'catalog/{pin}.gap-registry.json', raw)
     lines = [f"{store.symbol} {ledger['status']} | rows={ledger['rows']} | "
              f"missing={ledger['missing_candles']} | {ledger['warning'] or 'ratio below threshold'}",
-             f"Registry SHA-256 {pin}", f"Source inventory SHA-256 {ledger['source_inventory_sha256']}",
-             f"Observed range [{ledger['first_open_ms']}, {ledger['last_open_ms'] + MINUTE})"]
+             f"Registry SHA-256 {pin}", f"Source inventory SHA-256 {ledger['source_inventory_sha256']}"]
+    if ledger['rows']:
+        lines.append(f"Observed range [{ledger['first_open_ms']}, {ledger['last_open_ms'] + MINUTE})")
     lines += [f"[{gap['start_ms']}, {gap['end_ms']}) {gap['missing_candles']} missing "
               f"minutes | {', '.join(gap['sources'])}" for gap in ledger['gaps']]
     for incident in ledger['incidents']:

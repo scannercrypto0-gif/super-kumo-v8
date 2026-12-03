@@ -32,7 +32,8 @@ acquisition. Publisher checksum, schema and conflict errors still stop it.
   `repair_status` and `fill_source` are empty. This release adds no
   second source, interpolation, gap repair, or candle-filling job.
 - `ACQUIRED_WITH_GAPS` and `ACQUIRED_NO_GAPS` describe exhaustion of
-  the eligible publisher listing. `PARTIAL` covers only committed
+  the eligible publisher listing. `NO_VERIFIED_ROWS` marks a failed acquisition
+  with zero committed input. `PARTIAL` covers only committed
   archive bounds. `full_history_verified` retains the strict contiguous
   coverage definition. Gaps at or above 1% of the coin's registered
   range or a requested window generate `WARNING_GAP_RATIO`.

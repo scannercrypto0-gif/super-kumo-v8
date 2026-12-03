@@ -64,3 +64,16 @@ def test_reader_rejects_digest_mismatch(gapped, target):
     path.write_bytes(path.read_bytes() + b'fixture corrupted')
     with pytest.raises(ValueError, match='GAP_REGISTRY_(RAW_)?HASH_MISMATCH'):
         gap_registry.read(store)
+
+
+def test_zero_row_acquisition_still_records_listing_and_status(tmp_path):
+    store = warehouse(tmp_path, symbol='ETHUSDT')
+    report = dict(stored_first_open_ms=None, stored_last_open_ms=None, one_minute_rows=0,
+                  source_listing_first_ms=START, source_listing_last_complete_end_ms=START+DAY)
+    with store.writer():
+        gap_registry.publish(store, report, complete=False)
+    ledger = gap_registry.read(store)
+    assert ledger['status'] == 'NO_VERIFIED_ROWS'
+    assert ledger['warning'] == 'WARNING_GAP_RATIO'
+    assert ledger['gaps'][0]['missing_candles'] == 1440
+    assert ledger['gaps'][0]['sources'] == ['NO_COMMITTED_SOURCE']

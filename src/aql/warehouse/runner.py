@@ -235,7 +235,7 @@ def run(warehouse, source, *, now_ms, archive_limit=12, daily_only=False, rechec
                       full_history_verified=full,
                       history_scope='FIRST_ROW_OF_EARLIEST_LISTED_ARCHIVE_TO_LAST_PUBLISHED_CLOSED_PERIOD',
                       daily_scheduler='NOT_MODIFIED_BY_RUNNER')
-        if document_gaps and report['one_minute_rows']:
+        if document_gaps:
             from .gap_registry import publish
             report['gap_registry_sha256'] = publish(warehouse, report, complete=exhausted)
         warehouse.document('receipts', report)
