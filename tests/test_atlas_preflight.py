@@ -55,3 +55,8 @@ def test_offline_head_guard_compares_actual_local_refs(tmp_path):
 def test_missing_atlas_stops_without_touching_files(tmp_path):
     assert preflight.run(tmp_path / 'absent') == 2
     assert not list(tmp_path.iterdir())
+
+
+def test_empty_macro_store_refuses(tmp_path):
+    with pytest.raises(ValueError, match='PREFLIGHT_MACRO_STORE_EMPTY'):
+        preflight.macro_store(tmp_path)

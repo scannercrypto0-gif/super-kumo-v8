@@ -75,9 +75,9 @@ def collector_evidence(parameters):
 
 def macro_store(path):
     need(safe(path).is_dir(), 'PREFLIGHT_MACRO_STORE_MISSING')
-    points = read_points(path)
-    need(points, 'PREFLIGHT_MACRO_STORE_EMPTY')
-    return 'PASS', f'{len(points)} validated public observations'
+    count = sum(1 for _ in read_points(path))
+    need(count > 0, 'PREFLIGHT_MACRO_STORE_EMPTY')
+    return 'PASS', f'{count} validated public observations'
 
 
 def entrypoints(repo=REPO):
