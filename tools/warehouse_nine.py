@@ -186,6 +186,8 @@ def writer_lock(root):
 def guard_existing(store):
     """Inspect metadata before report reads and before writer recovery."""
     need(not store.path(INTENT).exists(), 'NINE_PENDING_COMMIT_RECOVERY_BLOCKED')
+    # Quarantine ZIP names are digest pairs and carry no independently known period.
+    need(not any(store.path('quarantine').glob('*.zip')), 'NINE_QUARANTINE_ZIP_WINDOW_UNKNOWN')
     need(all(archive_window(key, symbol=store.symbol)[1] <= HOLDOUT_START_MS
              for key in catalog_index(store)), 'NINE_ARCHIVE_HOLDOUT')
     for shard in store.path('bars').glob('????-??-??.sqlite'):
