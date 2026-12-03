@@ -93,3 +93,21 @@ retrospective statistical result at the frozen costs and risk limit. It carries
 no independent timing, custody, prospective evidence, or promotion authority.
 The signed readiness and Paper registration contracts continue to govern those
 decisions.
+
+### Synthetic qualification packaging rehearsal
+
+```powershell
+python -B -m tools.btc_qualification_rehearsal
+```
+
+The command uses its own generated candles. It builds a frozen-plan paired
+result, forwards matched BASE/SHADOW returns to the existing statistics
+helper, and exercises the readiness Lab's paired census with UNKNOWN horizon
+observations. Modeled returns are never relabeled as observed Factory outcomes.
+The output is SYNTHETIC_TESTED and retains REAL_PIT_OOS_BLOCKED.
+
+Real Paper registration still requires independently pinned owner trust
+approval, independent Audit approval for the exact strategy and prospective
+cohort, actual PIT/OOS collection with independently verifiable timing and
+custody, the resulting Factory lineage, and separate owner authorization to
+register that exact qualified result.

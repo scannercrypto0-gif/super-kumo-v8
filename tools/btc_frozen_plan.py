@@ -89,15 +89,23 @@ def compare(warehouse, plan):
         refuse_pending_commit(warehouse)
         bars, _ = read_slice(warehouse, start, end)
         refuse_pending_commit(warehouse)
-        models = [
-            simulate(bars, FEE_BPS, SLIPPAGE_BPS, slow=plan[arm]['slow'], include_daily=True)
-            for arm in ('base', 'shadow')
-        ]
     finally:
         refuse_pending_commit(warehouse)
         need(before == inventory(warehouse), 'PIPELINE_WAREHOUSE_CHANGED')
 
     refuse_pending_commit(warehouse)
+    return dict(compare_bars(plan, bars), warehouse_inventory_sha256=before,
+                inventory_scope=INVENTORY_SCOPE)
+
+
+def compare_bars(plan, bars):
+    start, end = plan['windows']['evaluation']
+    need(len(bars) == (end - start) // 60_000 and bars[0][0] == start
+         and bars[-1][1] == end - 1, 'FROZEN_SYNTHETIC_OR_NATIVE_BAR_CENSUS')
+    models = [
+        simulate(bars, FEE_BPS, SLIPPAGE_BPS, slow=plan[arm]['slow'], include_daily=True)
+        for arm in ('base', 'shadow')
+    ]
     slots = list(range(start + DAY, end + DAY, DAY))
     base, shadow = [model['daily_returns'] for model in models]
     need([x[0] for x in base] == [x[0] for x in shadow] == slots, 'FROZEN_PAIRED_SLOT_MISMATCH')
@@ -109,7 +117,7 @@ def compare(warehouse, plan):
         verdict = 'FAIL'
     return dict(verdict=verdict, paired_statistics=statistics, risk_pass=risk_pass,
                 slots=[[slot, *pair] for slot, pair in zip(slots, paired)], input_sha256=seal(canonical(bars)),
-                bar_count=len(bars), warehouse_inventory_sha256=before, inventory_scope=INVENTORY_SCOPE, coverage='1',
+                bar_count=len(bars), coverage='1',
                 arms={arm: {field: model[field] for field in ('equity_curve_sha256', 'max_drawdown',
                                                              'trade_count', 'net_return')}
                       for arm, model in zip(('base', 'shadow'), models)})
