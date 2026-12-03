@@ -1,9 +1,11 @@
 """Inspect the owner launcher and exercise its step handling offline."""
 
+import os
 from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 
 import pytest
 
@@ -38,10 +40,11 @@ def test_real_powershell_step_propagates_exit_and_stops_later_steps():
     result = subprocess.run([shell, '-NoProfile', '-NonInteractive', '-Command',
                              text[begin:end] + """
 Invoke-Step 'skip' $true { throw 'unexpected' }
-Invoke-Step 'child' $false { Write-Output 'STOP fixture'; $global:LASTEXITCODE = 2 }
+Invoke-Step 'child' $false { & $env:ATLAS_FIXTURE_PYTHON -I -B -c "print('STOP fixture'); raise SystemExit(2)" }
 Invoke-Step 'next' $false { Write-Output 'unexpected' }
 if ($results['child'] -ne 'FAIL' -or $results['next'] -ne 'NOT_RUN_AFTER_FAILURE') { exit 3 }
-"""], capture_output=True, text=True, check=True)
+"""], capture_output=True, text=True, check=True,
+                            env=dict(os.environ, ATLAS_FIXTURE_PYTHON=sys.executable))
     assert 'STOP fixture' in result.stdout
     assert 'FAIL child CHILD_EXIT_2' in result.stdout
     assert 'unexpected' not in result.stdout
