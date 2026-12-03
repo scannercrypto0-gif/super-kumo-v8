@@ -16,7 +16,8 @@ host does not provide a compatible XML listing, the trial stops before
 downloading ZIPs. Same-host listing support is unverified.
 
 Report and acquisition reject any shard or catalog archive that reaches
-past the exclusive Holdout boundary. They also stop on a pending archive
+past the exclusive Holdout boundary and any quarantined ZIP whose period
+cannot be established from trusted metadata. They also stop on a pending archive
 commit before parsing the intent, source ZIP or staged shard. Preserve all
 pending files and leave that symbol stopped until a separately reviewed
 recovery verifies their eligibility. On an ordinary transport interruption

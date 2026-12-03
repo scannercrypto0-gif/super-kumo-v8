@@ -180,6 +180,8 @@ def run(warehouse, source, *, now_ms, archive_limit=12, daily_only=False, rechec
                 # download for retry. Never silently skip to a success claim.
                 break
         if progress: progress(dict(event='VERIFYING_FINAL_STORED_COVERAGE'))
+        if admission_check is not None:
+            admission_check(warehouse)
         report = warehouse.report()
         source_end = max(r['end_ms'] for r in listing)
         first_key = min(listing, key=lambda r: (r['start_ms'], -r['end_ms']))['key']

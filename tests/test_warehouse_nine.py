@@ -236,3 +236,14 @@ def test_report_refuses_retained_catalog_archive_before_raw_io(tmp_path, setup):
     with pytest.raises(ValueError, match='NINE_ARCHIVE_HOLDOUT'):
         nine.execute(tmp_path, mode='report', symbols=('ETHUSDT',), factory=warehouse,
                      free_space=lambda _: 2*nine.RESERVE_BYTES)
+
+
+def test_report_refuses_undated_quarantine_without_reading_payload(tmp_path, setup):
+    root, _ = setup
+    store = warehouse(root, symbol='ETHUSDT')
+    path = store.path('quarantine/undated.zip')
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b'fixture must not be opened')
+    with pytest.raises(ValueError, match='NINE_QUARANTINE_ZIP_WINDOW_UNKNOWN'):
+        nine.execute(tmp_path, mode='report', symbols=('ETHUSDT',), factory=warehouse,
+                     free_space=lambda _: 2*nine.RESERVE_BYTES)
