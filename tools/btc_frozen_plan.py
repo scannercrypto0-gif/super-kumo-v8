@@ -89,12 +89,12 @@ def compare(warehouse, plan):
         refuse_pending_commit(warehouse)
         bars, _ = read_slice(warehouse, start, end)
         refuse_pending_commit(warehouse)
+        result = compare_bars(plan, bars)
     finally:
         refuse_pending_commit(warehouse)
         need(before == inventory(warehouse), 'PIPELINE_WAREHOUSE_CHANGED')
 
-    refuse_pending_commit(warehouse)
-    return dict(compare_bars(plan, bars), warehouse_inventory_sha256=before,
+    return dict(result, warehouse_inventory_sha256=before,
                 inventory_scope=INVENTORY_SCOPE)
 
 
