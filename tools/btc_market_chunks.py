@@ -6,18 +6,20 @@ import hashlib
 import io
 import json
 import os
+import re
 from pathlib import Path, PureWindowsPath
 from tempfile import NamedTemporaryFile
 
 from aql.observation.contracts import canonical, digest
 from aql.observation.market_state import DAY_MS, EPOCH, SERIES, source_url, validate_point
-from aql.warehouse.storage import durable_replace, safe, sync_directory
+from aql.warehouse.storage import _writer_lock, durable_replace, safe, sync_directory
 from tools.atlas_holdout import HOLDOUT_START_MS
 
 MACRO_STORE = PureWindowsPath('E:/ATLAS/MacroStore')
 WAREHOUSE = PureWindowsPath('E:/ATLAS/DataWarehouse')
 CHUNK_SCHEMA = 'aql.market-state.capture.v1'
 MAX_RESPONSE_BYTES = 65536
+CAPTURE_SCRATCH = re.compile(r'\.atlas-market-(?:capture-)?[a-z0-9_]{8}')
 
 
 def _windows_path(value, *, store=False):
@@ -66,7 +68,8 @@ def publish_json(path, body, *, create_only=False):
     _directory(path.parent)
     scratch = None
     try:
-        with NamedTemporaryFile(dir=path.parent, prefix='.atlas-market-', delete=False) as handle:
+        prefix = '.atlas-market-capture-' if create_only else '.atlas-market-report-'
+        with NamedTemporaryFile(dir=path.parent, prefix=prefix, delete=False) as handle:
             scratch = Path(handle.name)
             handle.write((canonical(body) + '\n').encode('utf-8'))
             handle.flush()
@@ -127,24 +130,41 @@ def capture_days(store, start, end, *, fetch, now_ms):
     if day_ms(end) > now_ms():
         raise ValueError('MARKET_CAPTURE_INCOMPLETE_DAY')
     store = safe(store)
-    saved = reused = 0
-    for delta in range((end - start).days):
-        day = start + timedelta(days=delta)
-        for field in SERIES:
-            path = safe(store / field / (day.isoformat() + '.json'))
-            if path.exists():
-                read_capture(path, field, day)
-                reused += 1
-                continue
-            raw = fetch(source_url(field, day))
-            try:
+    _directory(store)
+    # Serialize capture and cleanup inside MacroStore. Offline readers only
+    # open published .json chunks; they do not need the writer lock.
+    with _writer_lock(safe(store / '.atlas-market-capture.lock')):
+        stale = _clean_capture_scratch(store)
+        saved = reused = 0
+        for delta in range((end - start).days):
+            day = start + timedelta(days=delta)
+            for field in SERIES:
+                path = safe(store / field / (day.isoformat() + '.json'))
+                if path.exists():
+                    read_capture(path, field, day)
+                    reused += 1
+                    continue
+                raw = fetch(source_url(field, day))
                 publish_json(path, make_capture(field, day, raw, now_ms()), create_only=True)
-            except FileExistsError:
-                read_capture(path, field, day)
-                reused += 1
-            else:
                 saved += 1
-    return dict(saved=saved, reused=reused, orders=0, trading_authority='NONE')
+    return dict(saved=saved, reused=reused, stale_scratch_removed=stale, orders=0,
+                trading_authority='NONE',
+                directory_durability='DEGRADED' if os.name == 'nt' else 'FSYNC')
+
+
+def _clean_capture_scratch(store):
+    removed = 0
+    for field in SERIES:
+        directory = safe(store / field)
+        changed = False
+        for candidate in directory.glob('.atlas-market-*'):
+            if CAPTURE_SCRATCH.fullmatch(candidate.name) and safe(candidate).is_file():
+                candidate.unlink()
+                changed = True
+                removed += 1
+        if changed:
+            sync_directory(directory)
+    return removed
 
 
 def read_points(store):

@@ -59,8 +59,7 @@ def main():
     result = capture_days(store, args.start, args.end,
                           fetch=lambda source: _fetch(opener, source, next_request=next_request),
                           now_ms=lambda: time.time_ns() // 1_000_000)
-    print(canonical(dict(result, capture_mode='OPT_IN_PUBLIC_FRED',
-                         directory_durability='DEGRADED' if sys.platform == 'win32' else 'FSYNC')))
+    print(canonical(dict(result, capture_mode='OPT_IN_PUBLIC_FRED')))
 
 
 if __name__ == '__main__':

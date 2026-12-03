@@ -29,7 +29,8 @@ def source_url(field, day):
 
 def validate_point(point):
     if (not isinstance(point, dict) or set(point) != POINT_KEYS
-            or point['field'] not in FIELDS or not isinstance(point['source'], str)
+            or not isinstance(point['field'], str) or point['field'] not in FIELDS
+            or not isinstance(point['source'], str)
             or not point['source'] or not isinstance(point['value'], str)):
         raise ValueError('MARKET_POINT_SHAPE')
     observed, published, ingested, available = (
@@ -80,19 +81,20 @@ def snapshot(points, decision_ms):
     """
     if type(decision_ms) is not int or decision_ms < 0:
         raise ValueError('MARKET_DECISION_CLOCK')
-    candidates = {field: {} for field in FIELDS}
+    identities = {}
     for point in points:
         validate_point(point)
-        if point['available_at_ms'] > decision_ms:
+        identity = (point['field'], point['observation_ms'], point['available_at_ms'])
+        if identities.setdefault(identity, point) != point:
+            raise ValueError('MARKET_POINT_CONFLICT')
+
+    candidates = {field: {} for field in FIELDS}
+    for (field, observed, available), point in identities.items():
+        if available > decision_ms:
             continue
-        history = candidates[point['field']]
-        observed = point['observation_ms']
-        captured = history.get(observed)
-        if captured is not None and captured['available_at_ms'] == point['available_at_ms']:
-            if captured != point:
-                raise ValueError('MARKET_POINT_CONFLICT')
-        if captured is None or point['available_at_ms'] > captured['available_at_ms']:
-            history[observed] = point
+        captured = candidates[field].get(observed)
+        if captured is None or available > captured['available_at_ms']:
+            candidates[field][observed] = point
 
     fields, previous = {}, {}
     for field, history in candidates.items():
@@ -107,6 +109,12 @@ def snapshot(points, decision_ms):
         if len(observations) > 1:
             previous[field] = history[observations[1]]
 
+    body = dict(schema=SCHEMA, as_of_ms=decision_ms, fields=fields, state=_state(fields, previous),
+                context=_context(fields, decision_ms))
+    return dict(body, snapshot_sha256=digest(body))
+
+
+def _context(fields, decision_ms):
     context = {key: ContextValue(None, None, None, None, 'NOT_CAPTURED_BY_MARKET_CONTRACT')
                for key in CONTEXT_KEYS}
     dominance = fields['btc_dominance']
@@ -116,6 +124,47 @@ def snapshot(points, decision_ms):
     )
     for item in context.values():
         item.validate(decision_ms)
-    body = dict(schema=SCHEMA, as_of_ms=decision_ms, fields=fields, state=_state(fields, previous),
-                context={key: asdict(value) for key, value in context.items()})
-    return dict(body, snapshot_sha256=digest(body))
+    return {key: asdict(value) for key, value in context.items()}
+
+
+def validate_snapshot(doc):
+    """Validate the sealed v1 snapshot and admitted point/context binding."""
+    if (not isinstance(doc, dict)
+            or set(doc) != {'schema', 'as_of_ms', 'fields', 'state', 'context', 'snapshot_sha256'}
+            or doc['schema'] != SCHEMA):
+        raise ValueError('MARKET_SNAPSHOT_SHAPE')
+    decision_ms, fields = doc['as_of_ms'], doc['fields']
+    if type(decision_ms) is not int or decision_ms < 0:
+        raise ValueError('MARKET_DECISION_CLOCK')
+    if not isinstance(fields, dict) or set(fields) != set(FIELDS):
+        raise ValueError('MARKET_SNAPSHOT_FIELDS')
+    for field, item in fields.items():
+        if not isinstance(item, dict) or set(item) != (POINT_KEYS - {'field'}) | {'state', 'reason'}:
+            raise ValueError('MARKET_SNAPSHOT_FIELDS')
+        if item['state'] == 'UNAVAILABLE':
+            reason = 'NO_POINT_AVAILABLE_AT_DECISION' if field in SERIES else UNAVAILABLE
+            if item != _missing(reason):
+                raise ValueError('MARKET_SNAPSHOT_MISSING_FIELD')
+        elif item['state'] == 'AVAILABLE' and item['reason'] is None:
+            validate_point(dict(field=field, **{key: value for key, value in item.items()
+                                                if key not in ('state', 'reason')}))
+            if item['available_at_ms'] > decision_ms:
+                raise ValueError('MARKET_SNAPSHOT_FUTURE')
+        else:
+            raise ValueError('MARKET_SNAPSHOT_FIELDS')
+    # The snapshot omits the prior observations. Bind label shape and
+    # availability here; only the producer can calculate relative direction.
+    state = doc['state']
+    labels = state.split('|') if isinstance(state, str) else []
+    if len(labels) != 2:
+        raise ValueError('MARKET_SNAPSHOT_STATE')
+    for field, label in zip(('us_equity_index', 'dollar_index'), labels):
+        allowed = ('UNKNOWN', 'UP', 'DOWN', 'FLAT') if fields[field]['state'] == 'AVAILABLE' else ('UNKNOWN',)
+        if label not in {f'{field}={trend}' for trend in allowed}:
+            raise ValueError('MARKET_SNAPSHOT_STATE')
+    if doc['context'] != _context(fields, decision_ms):
+        raise ValueError('MARKET_SNAPSHOT_CONTEXT')
+    if doc['snapshot_sha256'] != digest({key: value for key, value in doc.items()
+                                         if key != 'snapshot_sha256'}):
+        raise ValueError('MARKET_SNAPSHOT_DIGEST')
+    return doc

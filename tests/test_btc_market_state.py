@@ -1,6 +1,8 @@
 """Offline snapshots and local interrupted-publication tests."""
 
+from copy import deepcopy
 from datetime import date, timedelta
+from itertools import permutations
 import json
 import os
 from pathlib import Path, PureWindowsPath
@@ -11,7 +13,7 @@ from urllib.parse import parse_qs, urlparse
 import pytest
 
 from aql.observation.contracts import CONTEXT_KEYS, digest
-from aql.observation.market_state import FIELDS, SERIES, snapshot, source_url
+from aql.observation.market_state import FIELDS, SERIES, snapshot, source_url, validate_snapshot
 from aql.warehouse.storage import canonical, seal
 from tools import btc_market_chunks as chunks
 from tools import btc_market_state as market
@@ -76,6 +78,40 @@ def test_snapshot_refuses_invalid_clock_conflict_and_unadmitted_provenance():
             snapshot([invalid], clock + 20)
 
 
+def test_older_conflicts_are_rejected_regardless_of_capture_order():
+    day = date(2023, 1, 1)
+    clock = chunks.day_ms(day)
+    first = point('dollar_index', day, clock + 10, 100)
+    latest = dict(first, ingested_ms=clock + 20, available_at_ms=clock + 20, value='120')
+    for ordering in permutations((first, dict(first, value='110'), latest)):
+        with pytest.raises(ValueError, match='MARKET_POINT_CONFLICT'):
+            snapshot(ordering, clock + 30)
+    identical = dict(first)
+    for ordering in permutations((first, identical, latest)):
+        assert snapshot(ordering, clock + 30) == snapshot([latest], clock + 30)
+
+
+def test_snapshot_consumer_checks_admission_clock_and_context_even_if_resealed():
+    day = date(2023, 1, 1)
+    clock = chunks.day_ms(day)
+    document = snapshot([point('dollar_index', day, clock + 10, 100)], clock + 20)
+    assert validate_snapshot(document) == document
+    assert validate_snapshot(snapshot([], clock + 20))['as_of_ms'] == clock + 20
+
+    for key, change, error in (
+        ('fields', ('dollar_index', 'source', 'not the admitted provider'), 'MARKET_POINT_SOURCE_NOT_ADMITTED'),
+        ('fields', ('dollar_index', 'available_at_ms', clock + 30), 'MARKET_SNAPSHOT_FUTURE'),
+        ('context', ('btc_dominance', 'missing_reason', 'other'), 'MARKET_SNAPSHOT_CONTEXT'),
+    ):
+        modified = deepcopy(document)
+        field, attribute, value = change
+        modified[key][field][attribute] = value
+        del modified['snapshot_sha256']
+        modified['snapshot_sha256'] = digest(modified)
+        with pytest.raises(ValueError, match=error):
+            validate_snapshot(modified)
+
+
 def fixture_bytes(source):
     url = urlparse(source)
     assert url.scheme == 'https' and url.hostname == 'fred.stlouisfed.org'
@@ -111,7 +147,8 @@ def test_capture_resume_integrity(tmp_path):
     assert not calls
 
 
-def test_process_exit_during_publish_resumes_only_completed_chunks(tmp_path):
+@pytest.mark.parametrize('phase', ('before-link', 'after-link'))
+def test_process_exit_during_publish_cleans_only_stale_scratch(tmp_path, phase):
     start = date(2023, 1, 3)
     end = start + timedelta(days=1)
     now = chunks.day_ms(end) + 100
@@ -122,31 +159,45 @@ def test_process_exit_during_publish_resumes_only_completed_chunks(tmp_path):
     chunks.publish_json(first_path, first_capture, create_only=True)
     original = first_path.read_bytes()
 
-    # Kill the child after the scratch file has been fsynced but before
-    # os.link publishes its completed chunk. Do not inherit pytest sys.path.
+    # Exit while holding the capture lock, after scratch has been fsynced.
+    # The next process acquires the lock before recovering the directory.
     repo = Path(__file__).resolve().parents[1]
-    child = """
-import json
+    child = r"""
+from datetime import date
 from pathlib import Path
 import sys
 from tools import btc_market_chunks as chunks
 
-def stop_before_publish(*args):
+original_link = chunks.os.link
+
+def stop_during_publish(*args):
+    if sys.argv[4] == 'after-link':
+        original_link(*args)
     chunks.os._exit(73)
 
-chunks.os.link = stop_before_publish
-chunks.publish_json(Path(sys.argv[1]), json.loads(sys.argv[2]), create_only=True)
+chunks.os.link = stop_during_publish
+start = date.fromisoformat(sys.argv[2])
+end = date.fromisoformat(sys.argv[3])
+raw = f'observation_date,DFEDTARU\n{start},100\n'.encode()
+chunks.capture_days(Path(sys.argv[1]), start, end, fetch=lambda _: raw,
+                    now_ms=lambda: chunks.day_ms(end) + 100)
 """
     destination = tmp_path / interrupted / date_name
-    data = chunks.make_capture(interrupted, start, fixture_bytes(source_url(interrupted, start)), now)
     run = subprocess.run(
-        [sys.executable, '-B', '-c', child, str(destination), json.dumps(data)],
+        [sys.executable, '-B', '-c', child, str(tmp_path), start.isoformat(), end.isoformat(), phase],
         cwd=repo, env=dict(os.environ, PYTHONPATH=str(repo / 'src')),
         timeout=15, capture_output=True, check=False,
     )
     assert run.returncode == 73, run.stderr
-    assert not destination.exists()
-    assert list(destination.parent.glob('.atlas-market-*'))
+    completed = phase == 'after-link'
+    assert destination.exists() == completed
+    completed_copy = destination.read_bytes() if completed else None
+    assert len(list(destination.parent.glob('.atlas-market-capture-*'))) == 1
+
+    legacy = destination.parent / '.atlas-market-abcd1234'
+    legacy.write_bytes(b'abandoned legacy scratch')
+    unrelated = destination.parent / '.atlas-market-report-keep1234'
+    unrelated.write_bytes(b'leave unrelated files alone')
     calls = []
 
     def fetch(source):
@@ -154,9 +205,15 @@ chunks.publish_json(Path(sys.argv[1]), json.loads(sys.argv[2]), create_only=True
         return fixture_bytes(source)
 
     result = chunks.capture_days(tmp_path, start, end, fetch=fetch, now_ms=lambda: now)
-    assert (result['saved'], result['reused']) == (2, 1)
-    assert calls == [source_url(field, start) for field in list(SERIES)[1:]]
+    assert (result['saved'], result['reused']) == (2 - completed, 1 + completed)
+    assert calls == [source_url(field, start) for field in list(SERIES)[1 + completed:]]
+    assert result['stale_scratch_removed'] == 2
+    assert result['directory_durability'] == ('DEGRADED' if os.name == 'nt' else 'FSYNC')
+    assert not list(destination.parent.glob('.atlas-market-capture-*')) and not legacy.exists()
+    assert unrelated.read_bytes() == b'leave unrelated files alone'
     assert first_path.read_bytes() == original
+    if completed:
+        assert destination.read_bytes() == completed_copy
     assert destination.exists() and len(list(chunks.read_points(tmp_path))) == 3
 
 
