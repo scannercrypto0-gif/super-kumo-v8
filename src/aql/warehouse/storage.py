@@ -178,7 +178,7 @@ class Warehouse:
             locks.enter_context(_writer_lock(shared))
             self._symbol_namespace()
             if admission is not None:
-                admission(self.root.exists())
+                admission(self.root.exists(), under_lock=True)
             target = self.path('catalog/writer.lock')
             if self.symbol != DEFAULT_SYMBOL:
                 target.parent.mkdir(parents=True, exist_ok=True)
@@ -201,8 +201,12 @@ class Warehouse:
                     self.write_once('catalog/warehouse-policy.json', expected)
                 else:
                     need(policy.read_bytes() == expected, 'WAREHOUSE_POLICY_DRIFT')
-                from .commit import recover_archive
-                recover_archive(self)
+                from .commit import recover_archive, stop_if_pending
+                try:
+                    recover_archive(self)
+                except (OSError, ValueError) as exc:
+                    stop_if_pending(self, exc)
+                    raise
                 yield self
             finally:
                 self.locked = False

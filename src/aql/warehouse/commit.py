@@ -20,9 +20,16 @@ def remove_scratch(path):
 
 def atomic_state(warehouse, relative, body):
     target = warehouse.path(relative)
-    raw = canonical(dict(body=body, sha256=seal(canonical(body))))
+    raw = state_bytes(body)
     warehouse.budget(len(raw))
-    temporary = warehouse.path(relative + '.tmp')
+    write_state(target, warehouse.path(relative + '.tmp'), raw)
+
+
+def state_bytes(body):
+    return canonical(dict(body=body, sha256=seal(canonical(body))))
+
+
+def write_state(target, temporary, raw):
     remove_scratch(temporary)
     with temporary.open('xb') as stream:
         stream.write(raw)
@@ -88,6 +95,12 @@ def recover_archive(warehouse):
         durable_replace(staged, target)
     warehouse.write_once(f'catalog/{pin}.json', canonical(receipt))
     warehouse.document('receipts', result)
-    warehouse.rebuild_registry()
+    from .registry import _snapshot
+    _snapshot(warehouse, synchronize=True)
     intent.unlink()
     sync_directory(intent.parent)
+
+
+def stop_if_pending(warehouse, cause):
+    if warehouse.path(INTENT).exists():
+        raise ValueError('ARCHIVE_COMMIT_RECOVERY_REQUIRED') from cause

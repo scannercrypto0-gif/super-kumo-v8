@@ -174,3 +174,99 @@ def test_trial_refuses_unmanaged_or_corrupted_progress(tmp_path, corrupt, error)
     with pytest.raises(ValueError, match=error):
         run(target, fetcher, now_ms=NOW, trial=True)
     assert files() == before
+
+
+@pytest.mark.parametrize('symbol', ['BTCUSDT', 'ETHUSDT'])
+def test_restart_after_trial_bootstrap_before_progress(tmp_path, monkeypatch, symbol):
+    from aql.warehouse import resume
+
+    target = warehouse(tmp_path / 'trial', symbol=symbol)
+    def interrupted(*args, **kwargs):
+        raise OSError('fixture stopped before first progress write')
+
+    with monkeypatch.context() as patch:
+        patch.setattr(resume, 'atomic_state', interrupted)
+        with pytest.raises(OSError, match='stopped before first progress'):
+            run(target, FakeFetcher(symbol), now_ms=NOW, trial=True)
+    assert target.root.is_dir()
+    assert not target.path(resume.PROGRESS).exists()
+    assert resume.bootstrap_paths(target)[0].exists()
+    assert not run(target, FakeFetcher(symbol), now_ms=NOW, trial=True, archive_limit=1)['failures']
+    assert target.path(resume.PROGRESS).is_file()
+    assert not resume.bootstrap_paths(target)[0].exists()
+
+
+def test_bootstrap_marker_does_not_adopt_other_contents(tmp_path):
+    from aql.warehouse import resume
+
+    target = warehouse(tmp_path / 'trial')
+    marker, body = resume.bootstrap_paths(target)
+    resume.prepare_bootstrap(marker, body)
+    target.root.mkdir()
+    unrelated = target.root / 'unmanaged'
+    unrelated.write_bytes(b'fixture')
+    with pytest.raises(ValueError, match='BACKFILL_TRIAL_PROGRESS_REQUIRED'):
+        run(target, FakeFetcher('BTCUSDT'), now_ms=NOW, trial=True)
+    assert list(target.root.iterdir()) == [unrelated]
+    assert unrelated.read_bytes() == b'fixture'
+
+
+def test_complete_unreceipted_zip_is_reused(tmp_path, monkeypatch):
+    source = FakeFetcher('BTCUSDT')
+    raw, checksum = source.payloads[source.keys[0]]
+    requests = []
+
+    def opener(request, timeout):
+        requests.append(request.full_url)
+        return Response(checksum if request.full_url.endswith('.CHECKSUM') else raw)
+
+    vision = VisionHTTP(authority=AUTH, opener=opener)
+    vision.discover = source.discover
+    root = tmp_path / 'trial'
+    target = warehouse(root)
+
+    def interrupted(*args, **kwargs):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(target, 'import_archive', interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        run(target, vision, now_ms=NOW, trial=True, archive_limit=1)
+    archive = target.path(f'raw/{seal(raw)}.zip')
+    stat = archive.stat()
+    assert not target.path(f'catalog/{seal(raw)}.json').exists()
+    target = warehouse(root)
+    assert not run(target, vision, now_ms=NOW, trial=True, archive_limit=1)['failures']
+    assert len(requests) == 3 and requests[0] == requests[2]
+    assert archive.read_bytes() == raw
+    assert archive.stat().st_mtime_ns == stat.st_mtime_ns
+    assert archive.stat().st_ino == stat.st_ino
+    assert target.path(f'catalog/{seal(raw)}.json').is_file()
+
+
+@pytest.mark.parametrize('resilient', [False, True])
+def test_publication_error_stops_without_quarantine_or_registry_sync(tmp_path, monkeypatch, resilient):
+    target = warehouse(tmp_path / 'trial')
+    replace = commit.durable_replace
+
+    def interrupted(source, path):
+        if path.name == '2024-01-02.sqlite':
+            from aql.warehouse.registry import snapshot
+            with pytest.raises(ValueError, match='REGISTRY_UNCOMMITTED_OR_MISSING_ROWS'):
+                snapshot(target, synchronize=True)
+            raise OSError('fixture publication failure')
+        return replace(source, path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(commit, 'durable_replace', interrupted)
+        with pytest.raises(ValueError, match='ARCHIVE_COMMIT_RECOVERY_REQUIRED'):
+            run(target, FakeFetcher('BTCUSDT'), now_ms=NOW, trial=True,
+                continue_on_source_error=resilient)
+    assert target.path(commit.INTENT).exists()
+    assert not list(target.path('quarantine').iterdir())
+    assert not target.path('catalog/registry').exists()
+    assert not list(target.path('receipts').iterdir())
+    restarted = FakeFetcher('BTCUSDT')
+    assert not run(target, restarted, now_ms=NOW, trial=True,
+                   continue_on_source_error=resilient)['failures']
+    assert restarted.requested == restarted.keys[1:]
+    assert not target.path(commit.INTENT).exists()

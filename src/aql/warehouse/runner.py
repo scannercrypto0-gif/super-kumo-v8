@@ -10,6 +10,7 @@ from .source import VisionHTTP, archive_window
 from .symbols import DEFAULT_SYMBOL, SPOT_SYMBOLS
 from .storage import canonical, need, seal
 from .resume import acquire_archive, backfill_writer
+from .commit import stop_if_pending
 
 
 def catalog_index(warehouse):
@@ -165,6 +166,7 @@ def run(warehouse, source, *, now_ms, archive_limit=12, daily_only=False, rechec
                 inception = min(inception,record['first_open_ms']) if inception is not None else record['first_open_ms']
                 if progress: progress(dict(event='ARCHIVE_IMPORTED',**result))
             except (ValueError, OSError) as exc:
+                stop_if_pending(warehouse, exc)
                 failure = dict(key=item['key'], error_type=type(exc).__name__, reason=str(exc))
                 if path is not None and str(exc) == 'NATIVE_TIME_OR_MARKET_FIELDS':
                     from .diagnose import diagnose_archive

@@ -175,7 +175,7 @@ def test_permanent_network_outage_is_bounded_and_does_not_claim_success(tmp_path
 
 
 @pytest.mark.parametrize('repair',[False,True])
-def test_interruption_after_final_shard_before_source_receipt_replays(tmp_path,monkeypatch,repair):
+def test_interruption_after_final_shard_before_source_receipt_rolls_forward(tmp_path,monkeypatch,repair):
     w=warehouse(tmp_path)
     if repair:
         partial,pc=fixture(START,MONTH,missing=(7,))
@@ -189,10 +189,13 @@ def test_interruption_after_final_shard_before_source_receipt_replays(tmp_path,m
         with pytest.raises(OSError,match='simulated power loss'):
             w.import_archive(raw,c,KEY,observed_ms=START+31*DAY)
     assert not w.path(f'catalog/{seal(raw)}.json').exists()
+    shard = w.path('bars/2024-01-01.sqlite')
+    shard_digest = seal(shard.read_bytes())
     monkeypatch.setattr(w,'write_once',original)
     listing=[source_object(raw=raw)];objects={KEY:(raw,c)}
     if repair:listing.insert(0,source_object(MONTH,START,START+31*DAY,partial))
     s=Source(listing,objects);r=invoke(w,s)
-    assert s.calls==[KEY] and not r['failures'] and r['one_minute_rows']==1440
+    assert s.calls==[] and not r['failures'] and r['one_minute_rows']==1440
     assert w.path(f'catalog/{seal(raw)}.json').is_file()
-    assert r['this_run'][0]['inserted_rows']==0
+    assert r['this_run']==[]
+    assert seal(shard.read_bytes())==shard_digest

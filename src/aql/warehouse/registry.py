@@ -195,7 +195,13 @@ def snapshot(warehouse, *, synchronize=False, physical_report=None):
     need(not synchronize or warehouse.locked, 'WRITER_LOCK_REQUIRED')
     from .commit import INTENT
     # An interrupted multi-shard publication is not eligible for reads.
-    need(synchronize or not warehouse.path(INTENT).exists(), 'REGISTRY_UNCOMMITTED_OR_MISSING_ROWS')
+    need(not warehouse.path(INTENT).exists(), 'REGISTRY_UNCOMMITTED_OR_MISSING_ROWS')
+    return _snapshot(warehouse, synchronize=synchronize, physical_report=physical_report)
+
+
+def _snapshot(warehouse, *, synchronize, physical_report=None):
+    # The archive publisher may call this after all intended files are in place.
+    need(not synchronize or warehouse.locked, 'WRITER_LOCK_REQUIRED')
     events = history(warehouse, recover=synchronize)
     candidates, sources = evidence(warehouse)
     present = {e['event_id'] for e in events}

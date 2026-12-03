@@ -16,6 +16,7 @@ from .engine import parse_archive
 from .runner import catalog_index, admitted_gap_ranges, period_covered, retained_minutes_covered
 from .storage import canonical, need, seal, safe
 from .resume import acquire_archive, backfill_writer
+from .commit import stop_if_pending
 from .symbols import DEFAULT_SYMBOL
 from .source import archive_window, MAX_ZIP
 
@@ -254,6 +255,7 @@ def run(warehouse, source, *, now_ms, archive_limit, daily_only=False,
                     inception = min(inception, c['first_open_ms']) if inception is not None else c['first_open_ms']
                 event(dict(event='ARCHIVE_IMPORTED', **result))
             except (OSError, ValueError, csv.Error, InvalidOperation, IncompleteRead) as exc:
+                stop_if_pending(warehouse, exc)
                 isolated = source_failure(exc, stage)
                 failure = dict(schema='aql.warehouse.source-obstacle.v1', key=item['key'],
                     period_start_ms=item['start_ms'], period_end_ms=item['end_ms'],

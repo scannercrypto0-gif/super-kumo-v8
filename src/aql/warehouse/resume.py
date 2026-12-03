@@ -1,10 +1,13 @@
 """Per-symbol checkpoints derived from committed source receipts."""
 
+import os
 from contextlib import contextmanager
+from pathlib import Path
+from tempfile import NamedTemporaryFile
 
-from .commit import atomic_state, read_state
+from .commit import atomic_state, read_state, remove_scratch, state_bytes
 from .source import VisionHTTP, archive_window
-from .storage import need
+from .storage import LAYOUT, durable_replace, need, safe, sync_directory
 
 PROGRESS = 'catalog/backfill-progress.json'
 
@@ -54,28 +57,71 @@ def position(point, symbol):
     return end, start, point['key'], point['receipt_sha256']
 
 
+def bootstrap_paths(warehouse):
+    base = warehouse.base_root
+    marker = safe(base.parent / f'.{base.name}.{warehouse.symbol}.backfill-bootstrap')
+    body = dict(version=1, symbol=warehouse.symbol, root=str(warehouse.root))
+    return marker, body
+
+
+def prepare_bootstrap(marker, body):
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    with NamedTemporaryFile(dir=marker.parent, prefix=marker.name + '.', delete=False) as stream:
+        temporary = Path(stream.name)
+        stream.write(state_bytes(body))
+        stream.flush()
+        os.fsync(stream.fileno())
+    durable_replace(temporary, marker)
+
+
+def validate_bootstrap_layout(warehouse):
+    permitted = {warehouse.path(name) for name in LAYOUT}
+    catalog = warehouse.path('catalog')
+    permitted_catalog = {warehouse.path('catalog/' + name) for name in (
+        'writer.lock', 'warehouse-policy.json', 'warehouse-policy.json.pending',
+        'backfill-progress.json.tmp',
+    )}
+    for directory in warehouse.root.iterdir():
+        directory = safe(directory)
+        need(directory in permitted and directory.is_dir(), 'BACKFILL_TRIAL_PROGRESS_REQUIRED')
+        for entry in directory.iterdir():
+            entry = safe(entry)
+            need(directory == catalog and entry in permitted_catalog and entry.is_file()
+                 and entry.stat().st_nlink == 1, 'BACKFILL_TRIAL_PROGRESS_REQUIRED')
+
+
 @contextmanager
 def backfill_writer(warehouse, catalog_index, *, trial=False):
-    initially_exists = warehouse.root.exists()
+    if trial:
+        marker, body = bootstrap_paths(warehouse)
 
-    def admit(exists):
-        if not exists:
-            return
+    def admit(exists, *, under_lock=False):
         if warehouse.path(PROGRESS).exists():
             BackfillProgress(warehouse).validate(catalog_index(warehouse))
             return
         if not trial:
             return
-        # On the initial BTC run, taking the shared lock creates its parent.
-        catalog = warehouse.path('catalog')
-        only_new_lock = not initially_exists and set(warehouse.root.iterdir()) == {catalog} and (
-            set(catalog.iterdir()) == {warehouse.path('catalog/writer.lock')})
-        need(only_new_lock, 'BACKFILL_TRIAL_PROGRESS_REQUIRED')
+        if marker.exists():
+            need(read_state(marker, 'BACKFILL_BOOTSTRAP_INVALID') == body,
+                 'BACKFILL_BOOTSTRAP_INVALID')
+        else:
+            need(not exists, 'BACKFILL_TRIAL_PROGRESS_REQUIRED')
+            prepare_bootstrap(marker, body)
+        if exists:
+            validate_bootstrap_layout(warehouse)
+            if under_lock:
+                remove_scratch(warehouse.path('catalog/warehouse-policy.json.pending'))
+                remove_scratch(warehouse.path(PROGRESS + '.tmp'))
 
     with warehouse.writer(admission=admit):
         checkpoint = BackfillProgress(warehouse)
         index = catalog_index(warehouse)
         checkpoint.refresh(index)
+        if trial and marker.exists():
+            need(read_state(marker, 'BACKFILL_BOOTSTRAP_INVALID') == body,
+                 'BACKFILL_BOOTSTRAP_INVALID')
+            remove_scratch(marker)
+            sync_directory(marker.parent)
         yield checkpoint, index
 
 

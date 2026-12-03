@@ -167,7 +167,12 @@ class VisionHTTP:
             from .commit import remove_scratch
             remove_scratch(part)
             if not warehouse.path(f'catalog/{pin}.json').exists():
-                remove_scratch(final)
+                if final.exists() and (
+                    not 0 < final.stat().st_size <= MAX_ZIP
+                    or (expected_size is not None and final.stat().st_size != expected_size)
+                    or seal(final.read_bytes()) != pin
+                ):
+                    remove_scratch(final)
                 retained_checksum = warehouse.path(checksum_relative)
                 if retained_checksum.exists() and (
                     retained_checksum.stat().st_size != len(checksum)
