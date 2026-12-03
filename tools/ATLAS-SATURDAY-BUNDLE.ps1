@@ -83,6 +83,24 @@ try {
     $research = Assert-AtlasPath 'E:\ATLAS\reports\btc_backtest_1'
     $summaryName = 'saturday-summary-' + [Guid]::NewGuid().ToString('N') + '.json'
     $summaryPath = Assert-AtlasPath (Join-Path $reports $summaryName)
+    # GetFullPath only normalizes syntax. Resolve paths through the filesystem
+    # before writing so volume mappings and detectable short aliases refuse.
+    $pathCheck = @'
+from pathlib import Path
+import sys
+
+paths = [Path(value) for value in sys.argv[1:]]
+if paths[0] != Path(sys.executable) or any(
+    path.drive.upper() != 'E:' or not path.is_absolute() or path.resolve(strict=False) != path
+    for path in paths
+):
+    print('STOP ATLAS_REAL_PATH_REQUIRED')
+    raise SystemExit(2)
+'@
+    $macro = Assert-AtlasPath 'E:\ATLAS\MacroStore'
+    & $Python -I -B -c $pathCheck $Python $tools $root $reports $scratch $research $summaryPath $macro
+    if ($LASTEXITCODE -ne 0) { throw 'ATLAS_REAL_PATH_REQUIRED' }
+
     Invoke-Step 'preflight' $false {
         $arguments = @()
         if ($CollectorState) { $arguments += @('--collector-state', $CollectorState) }
@@ -114,7 +132,6 @@ try {
         & $Python -I -B (Join-Path $tools 'btc_research_backtest.py') --root $root --out $research
     }
     Invoke-Step 'fred-capture' (-not $CapturePublicFred) {
-        $macro = Assert-AtlasPath 'E:\ATLAS\MacroStore'
         & $Python -I -B (Join-Path $tools 'btc_market_capture.py') --capture-public-fred `
             --store $macro --start '2023-04-01' --end '2023-10-01'
     }

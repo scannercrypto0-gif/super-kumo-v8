@@ -23,6 +23,9 @@ def test_saturday_bundle_has_only_opt_in_network_steps():
     for name in ('NineTrial', 'NineFullEth', 'NineContinue', 'CapturePublicFred'):
         assert f'[switch]${name}' in text and f'(-not ${name})' in text
     assert '--capture-public-fred' in text
+    assert 'path.resolve(strict=False) != path' in text
+    assert text.index("throw 'ATLAS_REAL_PATH_REQUIRED'") < text.index('New-Item')
+
     assert text.index("throw 'PREFLIGHT_BASE_REQUIREMENTS'") < text.index('New-Item')
 
 
