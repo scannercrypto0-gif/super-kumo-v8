@@ -242,12 +242,8 @@ class HistoricalWarehouse(Warehouse):
         need((start_ms - origin) % width == 0 and (end_ms - start_ms) % width == 0
              and 0 < (end_ms - start_ms) // width <= max_bars <= 10080
              and end_ms <= cutoff_ms, 'QUERY_BOUND_OR_FUTURE')
-        gap_window = None
-        if self.symbol != DEFAULT_SYMBOL:
-            from .gap_registry import read, window
-            gap_window = window(read(self), start_ms, end_ms)
-            need(not gap_window['gaps'],
-                 f"SOURCE_GAP_REGISTERED {gap_window['gaps']} {gap_window['warning'] or ''}")
+        from .gap_registry import require_contiguous
+        gap_window = require_contiguous(self, start_ms, end_ms, strict_scope=True)
         from .registry import snapshot
         registry = snapshot(self)
         cache = {}
@@ -269,15 +265,14 @@ class HistoricalWarehouse(Warehouse):
             # Queries spanning years keep <=8 daily shards in memory.
             if len(cache) > 8:
                 cache = {k: v for k, v in cache.items() if k >= opened // DAY}
+        need(require_contiguous(self, start_ms, end_ms, strict_scope=True) == gap_window,
+             'GAP_REGISTRY_CHANGED')
         need(snapshot(self)['snapshot_sha256'] == registry['snapshot_sha256'],
              'REGISTRY_CHANGED_DURING_READ')
-        if gap_window is not None:
-            need(window(read(self), start_ms, end_ms) == gap_window, 'GAP_REGISTRY_CHANGED')
         if include_registry:
             response = dict(bars=result, registry=registry,
                             requested_window=[start_ms, end_ms], cutoff_ms=cutoff_ms)
-            if gap_window is not None:
-                response['gap_window'] = gap_window
+            response['gap_window'] = gap_window
             return response
         return result
 

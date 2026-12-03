@@ -3,15 +3,18 @@
 import json
 from hashlib import file_digest
 
+from .gap_census import coverage, request_window, scope
 from .gap_catalog import KNOWN_PROBLEMS, KNOWN_STORE_NOTES, SECTION_COINS
 from .commit import DIGEST, INTENT, atomic_state, read_state
 from .source import MAX_ZIP, archive_window
 from .storage import canonical, need, seal
+from .symbols import DEFAULT_SYMBOL
 from tools.atlas_holdout import HOLDOUT_START_MS
 
 MINUTE = 60_000
 WARNING_BPS = 100
 POINTER = 'catalog/gap-registry.current'
+ACQUISITION_POINTER = 'catalog/gap-acquisition.current'
 SCHEMA = 'aql.warehouse.gap-registry.v1'
 
 
@@ -29,13 +32,10 @@ def lock_contract(store):
     store.write_once(f'catalog/{pin}.gap-contract.json', raw)
     return pin
 
-def sources(store, *, verify):
-    from .runner import catalog_index
-
-    need(not store.path(INTENT).exists(), 'GAP_REGISTRY_PENDING_COMMIT')
+def sources(store, index, *, verify):
     records = []
     objects = {}
-    for key, receipts in sorted(catalog_index(store).items()):
+    for key, receipts in sorted(index.items()):
         start, end = archive_window(key, symbol=store.symbol)
         need(end <= HOLDOUT_START_MS, 'GAP_REGISTRY_HOLDOUT')
         for receipt in sorted(receipts, key=lambda row: row['receipt_sha256']):
@@ -71,7 +71,8 @@ def sources(store, *, verify):
 
 def recorded_incidents(store):
     incidents = []
-    for path in sorted(store.path('quarantine').glob('*.json')):
+    for candidate in sorted(store.path('quarantine').glob('*.json')):
+        path = store.path(f'quarantine/{candidate.name}')
         need(path.stat().st_nlink == 1 and path.stat().st_size <= 8 * 1024 * 1024,
              'GAP_REGISTRY_INCIDENT_BOUND')
         raw = path.read_bytes()
@@ -94,29 +95,120 @@ def gap_sources(start, end, records):
                    if row['start_ms'] < end and start < row['end_ms']}) or ['NO_COMMITTED_SOURCE']
 
 
-def build(store, report, *, complete):
-    records, source_sha = sources(store, verify=False)
-    first, last = report['stored_first_open_ms'], report['stored_last_open_ms']
-    rows = report['one_minute_rows']
-    if complete or not records:
-        start = report['source_listing_first_ms']
-        end = report['source_listing_last_complete_end_ms']
+def sealed_object(store, section, pin):
+    need(isinstance(pin, str) and DIGEST.fullmatch(pin), 'GAP_REGISTRY_EVIDENCE_PIN')
+    path = store.path(f'{section}/{pin}.json')
+    need(path.stat().st_nlink == 1 and path.stat().st_size <= 64 * 1024 * 1024,
+         'GAP_REGISTRY_EVIDENCE_BOUND')
+    raw = path.read_bytes()
+    need(seal(raw) == pin, 'GAP_REGISTRY_EVIDENCE_HASH_MISMATCH')
+    return json.loads(raw)
+
+
+def required_partitions(listing):
+    monthly = [item for item in listing if '/monthly/' in item['key']]
+    return {item['key'] for item in listing if '/monthly/' in item['key'] or not any(
+        month['start_ms'] <= item['start_ms'] and item['end_ms'] <= month['end_ms']
+        for month in monthly)}
+
+
+def acquisition(store, pin, records):
+    if pin is None:
+        return None
+    evidence = sealed_object(store, 'receipts', pin)
+    need(evidence['schema'] == 'aql.warehouse.gap-acquisition.v1'
+         and evidence['symbol'] == store.symbol
+         and evidence['phase'] in {'trial', 'backfill', 'continue'}, 'GAP_REGISTRY_ACQUISITION_IDENTITY')
+    listing_pin = evidence['listing_sha256']
+    listing = sealed_object(store, 'catalog', listing_pin)
+    need(listing['schema'] == 'aql.warehouse.source-listing.v1'
+         and isinstance(listing['authority'], dict)
+         and 0 < listing['observed_ms'] <= HOLDOUT_START_MS, 'GAP_REGISTRY_LISTING_IDENTITY')
+    archives = listing['archives']
+    bounds = {}
+    for item in archives:
+        key = item['key']
+        start, end = archive_window(key, symbol=store.symbol)
+        need(key not in bounds and (start, end) == (item['start_ms'], item['end_ms'])
+             and 0 <= start < end <= listing['observed_ms'], 'GAP_REGISTRY_LISTING_SCOPE')
+        bounds[key] = (start, end)
+    need(bounds, 'GAP_REGISTRY_LISTING_EMPTY')
+    receipts = sorted(row['receipt_sha256'] for row in records)
+    required = required_partitions(archives)
+    pending = sorted(required - {row['source'] for row in records})
+    failures = []
+    for failure_pin in evidence['failure_sha256s']:
+        failure = sealed_object(store, 'quarantine', failure_pin)
+        need(failure['key'] in pending, 'GAP_REGISTRY_FAILURE_SCOPE')
+        failures.append(failure['key'])
+    discovery_pin = evidence['discovery_failure_sha256']
+    if discovery_pin is not None:
+        event = sealed_object(store, 'receipts', discovery_pin)
+        need(event['schema'] == 'aql.warehouse.gap-discovery-failure.v1'
+             and event['symbol'] == store.symbol and event['listing_sha256'] == listing_pin,
+             'GAP_REGISTRY_DISCOVERY_FAILURE_SCOPE')
+    exhausted = not pending and not failures and discovery_pin is None
+    need(receipts == evidence['receipt_sha256s']
+         and pending == evidence['pending_source_partitions']
+         and exhausted == evidence['acquisition_plan_exhausted'],
+         'GAP_REGISTRY_EXHAUSTION_MISMATCH')
+    return dict(evidence_sha256=pin, listing_sha256=listing_pin, phase=evidence['phase'],
+                authority_sha256=seal(canonical(listing['authority'])),
+                required_source_partitions=sorted(required), pending_source_partitions=pending,
+                pending_ranges=[list(bounds[key]) for key in pending], failed_source_partitions=failures,
+                failure_sha256s=evidence['failure_sha256s'], discovery_failure_sha256=discovery_pin,
+                exhausted=exhausted,
+                start_ms=min(left for left, _ in bounds.values()),
+                end_ms=max(right for _, right in bounds.values()))
+
+
+def acquire_evidence(store, report, records):
+    body = dict(schema='aql.warehouse.gap-acquisition.v1', symbol=store.symbol,
+                listing_sha256=report['listing_snapshot_sha256'], phase=report['gap_phase'],
+                receipt_sha256s=sorted(row['receipt_sha256'] for row in records),
+                pending_source_partitions=report['pending_source_partitions'],
+                acquisition_plan_exhausted=report['acquisition_plan_exhausted'],
+                discovery_failure_sha256=report.get('discovery_failure_sha256'),
+                failure_sha256s=[seal(canonical(failure)) for failure in report['failures']])
+    return store.document('receipts', body).stem
+
+
+def union(ranges):
+    merged = []
+    for left, right in sorted(ranges):
+        if merged and left <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], right)
+        else:
+            merged.append([left, right])
+    return merged
+
+
+def build(store, physical, records, source_sha, proof, incidents, *, scoped_btc=False):
+    first, last = physical['stored_first_open_ms'], physical['stored_last_open_ms']
+    rows = physical['one_minute_rows']
+    complete = proof is not None and proof['exhausted']
+    if proof is not None:
+        start, end = proof['start_ms'], proof['end_ms']
+    elif scoped_btc:
+        need(rows > 0, 'GAP_REGISTRY_EMPTY')
+        start, end = first, last + MINUTE
     else:
+        need(records, 'GAP_REGISTRY_EVIDENCE_REQUIRED')
         start = min(row['start_ms'] for row in records)
         end = max(row['end_ms'] for row in records)
-    need(0 <= start < end <= HOLDOUT_START_MS and start % MINUTE == end % MINUTE == 0,
-         'GAP_REGISTRY_WINDOW')
+    request_window(start, end)
     if rows:
-        need(first is not None and last is not None and start <= first <= last < end,
-             'GAP_REGISTRY_WINDOW')
-        ranges = list(report['internal_gaps'])
+        need(start <= first <= last < end, 'GAP_REGISTRY_WINDOW')
+        ranges = list(physical['internal_gaps'])
         if start < first:
             ranges.insert(0, [start, first])
         if last + MINUTE < end:
             ranges.append([last + MINUTE, end])
     else:
-        need(not records and first is None and last is None and not complete, 'GAP_REGISTRY_EMPTY')
+        need(not records and not complete, 'GAP_REGISTRY_EMPTY')
         ranges = [[start, end]]
+    pending = union(proof['pending_ranges']) if proof else []
+    verified = union((row['start_ms'], row['end_ms']) for row in records)
     gaps, sections = [], []
     cursor = start
     for left, right in ranges:
@@ -125,35 +217,52 @@ def build(store, report, *, complete):
         if cursor < left:
             sections.append(dict(start_ms=cursor, end_ms=left, rows=(left-cursor)//MINUTE,
                                  status='STORED'))
-        gap = dict(start_ms=left, end_ms=right, missing_candles=(right-left)//MINUTE,
-                   sources=gap_sources(left, right, records), status='MISSING',
-                   repair_status=None, fill_source=None)
-        gaps.append(gap)
-        sections.append(dict(gap, rows=0))
+        cuts = sorted({left, right, *(point for span in pending + verified for point in span
+                                     if left < point < right)})
+        for begin, finish in zip(cuts, cuts[1:]):
+            unresolved = (not complete and proof is not None and
+                          (any(a <= begin < b for a, b in pending)
+                           or not any(a <= begin < b for a, b in verified)))
+            gap = dict(start_ms=begin, end_ms=finish,
+                       missing_candles=0 if unresolved else (finish-begin)//MINUTE,
+                       pending_candles=(finish-begin)//MINUTE if unresolved else 0,
+                       sources=gap_sources(begin, finish, records), rows=0,
+                       status='ACQUISITION_PENDING' if unresolved else 'MISSING',
+                       repair_status=None, fill_source=None)
+            gaps.append(gap)
+            sections.append(gap)
         cursor = right
     if cursor < end:
         sections.append(dict(start_ms=cursor, end_ms=end, rows=(end-cursor)//MINUTE,
                              status='STORED'))
-    need(sum(section['rows'] for section in sections) == rows, 'GAP_REGISTRY_ROW_CENSUS')
     missing = sum(gap['missing_candles'] for gap in gaps)
+    unacquired = sum(gap['pending_candles'] for gap in gaps)
+    need(sum(section['rows'] for section in sections) == rows
+         and rows + missing + unacquired == (end-start)//MINUTE, 'GAP_REGISTRY_ROW_CENSUS')
     classification = [name for name, coins in SECTION_COINS.items() if store.symbol in coins]
     need(classification, 'GAP_REGISTRY_SECTION_REQUIRED')
+    status = ('ACQUIRED_WITH_GAPS' if missing else 'ACQUIRED_NO_GAPS') if complete else (
+        'OBSERVED_CENSUS' if proof is None else 'PARTIAL' if rows else 'NO_VERIFIED_ROWS')
     return dict(schema=SCHEMA, symbol=store.symbol, section_keys=classification,
-                contract_sha256=seal(contract_bytes()),
+                contract_sha256=seal(contract_bytes()), acquisition=proof,
                 known_problems=[item for item in KNOWN_PROBLEMS if item['coin'] == store.symbol],
-                interval='1m', start_ms=start, end_ms=end,
-                first_open_ms=first, last_open_ms=last, rows=rows, missing_candles=missing,
-                status=(('ACQUIRED_WITH_GAPS' if gaps else 'ACQUIRED_NO_GAPS') if complete
-                        else 'PARTIAL' if rows else 'NO_VERIFIED_ROWS'),
+                interval='1m', start_ms=start, end_ms=end, first_open_ms=first, last_open_ms=last,
+                rows=rows, missing_candles=missing, pending_candles=unacquired, status=status,
                 gap_ratio_bps=missing * 10_000 // ((end-start)//MINUTE),
                 warning_threshold_bps=WARNING_BPS, warning=warning(missing, (end-start)//MINUTE),
+                shard_inventory_sha256=physical['shard_inventory_sha256'],
                 source_inventory_sha256=source_sha, source_archives=records, sections=sections,
-                gaps=gaps, incidents=recorded_incidents(store), orders=0, trading_authority='NONE')
+                gaps=gaps, incidents=incidents, orders=0, trading_authority='NONE')
 
 
-def publish(store, report, *, complete):
+def publish(store, report, *, complete=False):
     lock_contract(store)
-    ledger = build(store, report, complete=complete)
+    shards, index = scope(store)
+    records, source_sha = sources(store, index, verify=False)
+    pin = acquire_evidence(store, report, records) if 'listing_snapshot_sha256' in report else None
+    proof = acquisition(store, pin, records)
+    need(not complete or (proof is not None and proof['exhausted']), 'GAP_REGISTRY_EXHAUSTION_MISMATCH')
+    ledger = build(store, coverage(store, shards), records, source_sha, proof, recorded_incidents(store))
     raw = canonical(ledger)
     pin = seal(raw)
     store.write_once(f'catalog/{pin}.gap-registry.json', raw)
@@ -162,7 +271,7 @@ def publish(store, report, *, complete):
              f"Registry SHA-256 {pin}", f"Source inventory SHA-256 {ledger['source_inventory_sha256']}"]
     if ledger['rows']:
         lines.append(f"Observed range [{ledger['first_open_ms']}, {ledger['last_open_ms'] + MINUTE})")
-    lines += [f"[{gap['start_ms']}, {gap['end_ms']}) {gap['missing_candles']} missing "
+    lines += [f"[{gap['start_ms']}, {gap['end_ms']}) {gap['missing_candles']} missing, {gap['pending_candles']} pending "
               f"minutes | {', '.join(gap['sources'])}" for gap in ledger['gaps']]
     for incident in ledger['incidents']:
         lines.append(f"{incident['status']} {incident['source']} | {incident['reason']}")
@@ -170,18 +279,31 @@ def publish(store, report, *, complete):
         if row['anomaly']:
             lines.append(f"Source anomaly {row['source']} | {row['anomaly']}")
     store.write_once(f'receipts/{pin}.gap-registry.txt', ('\n'.join(lines) + '\n').encode())
+    atomic_state(store, ACQUISITION_POINTER, dict(sha256=proof['evidence_sha256'] if proof else None))
     atomic_state(store, POINTER, dict(schema=SCHEMA, sha256=pin))
     return pin
 
 
-def read(store):
-    need(not store.path(INTENT).exists(), 'GAP_REGISTRY_PENDING_COMMIT')
-    need(not any(store.path('quarantine').glob('*.zip')), 'GAP_REGISTRY_UNDATED_QUARANTINE')
-    need(store.path(POINTER).is_file(), 'GAP_REGISTRY_REQUIRED')
-    pointer = read_state(store.path(POINTER), 'GAP_REGISTRY_POINTER_HASH_MISMATCH')
-    pin = pointer.get('sha256')
-    need(pointer.get('schema') == SCHEMA and isinstance(pin, str) and DIGEST.fullmatch(pin),
-         'GAP_REGISTRY_POINTER_INVALID')
+
+def record_discovery_failure(store, phase, error):
+    previous_listing = None
+    if store.path(ACQUISITION_POINTER).exists():
+        state = read_state(store.path(ACQUISITION_POINTER), 'GAP_REGISTRY_EVIDENCE_POINTER_INVALID')
+        if state['sha256'] is not None:
+            previous_listing = sealed_object(store, 'receipts', state['sha256'])['listing_sha256']
+    event = store.document('receipts', dict(schema='aql.warehouse.gap-discovery-failure.v1',
+                           symbol=store.symbol, listing_sha256=previous_listing,
+                           error_type=type(error).__name__, orders=0, trading_authority='NONE'))
+    if previous_listing is not None:
+        listing = sealed_object(store, 'catalog', previous_listing)
+        _, index = scope(store)
+        pending = sorted(required_partitions(listing['archives']) - index.keys())
+        publish(store, dict(listing_snapshot_sha256=previous_listing, gap_phase=phase,
+                            acquisition_plan_exhausted=False, pending_source_partitions=pending,
+                            failures=[], discovery_failure_sha256=event.stem))
+
+def read_artifact(store, pin):
+    need(isinstance(pin, str) and DIGEST.fullmatch(pin), 'GAP_REGISTRY_POINTER_INVALID')
     path = store.path(f'catalog/{pin}.gap-registry.json')
     need(path.stat().st_nlink == 1 and path.stat().st_size <= 64 * 1024 * 1024,
          'GAP_REGISTRY_ARTIFACT_BOUND')
@@ -193,27 +315,95 @@ def read(store):
     need(ledger['contract_sha256'] == contract_pin and
          store.path(f'catalog/{contract_pin}.gap-contract.json').read_bytes() == contract_bytes(),
          'GAP_REGISTRY_SECTION_CATALOG_CHANGED')
-    records, source_sha = sources(store, verify=True)
-    need(ledger['source_inventory_sha256'] == source_sha and ledger['source_archives'] == records
-         and ledger['incidents'] == recorded_incidents(store),
-         'GAP_REGISTRY_STALE')
+    return ledger
+
+
+def read(store, *, strict_scope=False):
+    btc = store.symbol == DEFAULT_SYMBOL
+    shards, index = scope(store, allow_later=btc and not strict_scope)
+    if btc:
+        # Enumerate the owner's actual pre-Holdout shards without publishing
+        # into the legacy store or reading raw objects of ambiguous scope.
+        records, source_sha = sources(store, index, verify=False)
+        ledger = build(store, coverage(store, shards), records, source_sha, None, [],
+                       scoped_btc=True)
+        need(not store.path(INTENT).exists(), 'GAP_REGISTRY_CHANGED')
+        return dict(ledger, gap_registry_sha256=seal(canonical(ledger)))
+    need(store.path(POINTER).is_file(), 'GAP_REGISTRY_REQUIRED')
+    pointer = read_state(store.path(POINTER), 'GAP_REGISTRY_POINTER_HASH_MISMATCH')
+    need(pointer.get('schema') == SCHEMA, 'GAP_REGISTRY_POINTER_INVALID')
+    pin = pointer.get('sha256')
+    ledger = read_artifact(store, pin)
+    records, source_sha = sources(store, index, verify=True)
+    evidence_state = read_state(store.path(ACQUISITION_POINTER), 'GAP_REGISTRY_EVIDENCE_POINTER_INVALID')
+    proof = acquisition(store, evidence_state['sha256'], records)
+    expected = build(store, coverage(store, shards), records, source_sha, proof, recorded_incidents(store))
+    need(ledger == expected, 'GAP_REGISTRY_FACTS_MISMATCH')
     need(not store.path(INTENT).exists() and
-         read_state(store.path(POINTER), 'GAP_REGISTRY_POINTER_HASH_MISMATCH') == pointer,
+         read_state(store.path(POINTER), 'GAP_REGISTRY_POINTER_HASH_MISMATCH') == pointer
+         and read_state(store.path(ACQUISITION_POINTER), 'GAP_REGISTRY_EVIDENCE_POINTER_INVALID')
+             == evidence_state,
          'GAP_REGISTRY_CHANGED')
     return dict(ledger, gap_registry_sha256=pin)
 
 
+
+def require_contiguous(store, start, end, *, strict_scope=False):
+    request_window(start, end)
+    ledger = read(store, strict_scope=strict_scope)
+    result = window(ledger, start, end)
+    need(not result['gaps'], f"SOURCE_GAP_REGISTERED {result['gaps']} {result['warning'] or ''}")
+    return result
+
+
+def historical_trial(store, pin, current):
+    """Reconstruct a trial from its immutable publisher bytes after later runs."""
+    from .engine import parse_archive
+
+    ledger = read_artifact(store, pin)
+    catalog = {row['receipt_sha256']: row for row in current['source_archives']}
+    records = ledger['source_archives']
+    current_incidents = {item['evidence_sha256']: item for item in current['incidents']}
+    incidents = ledger['incidents']
+    need(records and all(catalog.get(row['receipt_sha256']) == row for row in records)
+         and all(current_incidents.get(item['evidence_sha256']) == item for item in incidents),
+         'GAP_REGISTRY_STALE_TRIAL')
+    source_sha = seal(canonical(records))
+    proof = acquisition(store, (ledger['acquisition'] or {}).get('evidence_sha256'), records)
+    need(proof is not None and proof['phase'] == 'trial' and not proof['failed_source_partitions'],
+         'GAP_REGISTRY_TRIAL_PROOF_REQUIRED')
+    opens = set()
+    for row in records:
+        raw = store.path(f"raw/{row['zip_sha256']}.zip").read_bytes()
+        check = store.path(f"raw/{row['checksum_sha256']}.CHECKSUM").read_bytes()
+        candles, _ = parse_archive(raw, check, row['source'], row['end_ms'], symbol=store.symbol)
+        opens.update(candle['open_ms'] for candle in candles)
+    times = sorted(opens)
+    physical = dict(stored_first_open_ms=times[0], stored_last_open_ms=times[-1],
+                    one_minute_rows=len(times),
+                    internal_gaps=[[left+MINUTE, right] for left, right in zip(times, times[1:])
+                                   if left + MINUTE < right],
+                    shard_inventory_sha256=ledger['shard_inventory_sha256'])
+    need(ledger == build(store, physical, records, source_sha, proof, incidents),
+         'GAP_REGISTRY_FACTS_MISMATCH')
+    return dict(ledger, gap_registry_sha256=pin)
+
 def window(ledger, start, end):
-    need(type(start) is int and type(end) is int and start % MINUTE == end % MINUTE == 0
-         and ledger['start_ms'] <= start < end <= min(ledger['end_ms'], HOLDOUT_START_MS),
+    request_window(start, end)
+    need(ledger['start_ms'] <= start < end <= ledger['end_ms'],
          'GAP_REGISTRY_WINDOW_UNVERIFIED')
     gaps = []
     for gap in ledger['gaps']:
         left, right = max(start, gap['start_ms']), min(end, gap['end_ms'])
         if left < right:
-            gaps.append(dict(gap, start_ms=left, end_ms=right, missing_candles=(right-left)//MINUTE))
+            count = (right-left)//MINUTE
+            pending = gap['status'] == 'ACQUISITION_PENDING'
+            gaps.append(dict(gap, start_ms=left, end_ms=right,
+                             missing_candles=0 if pending else count,
+                             pending_candles=count if pending else 0))
     missing = sum(gap['missing_candles'] for gap in gaps)
     return dict(start_ms=start, end_ms=end, gaps=gaps, missing_candles=missing,
+                pending_candles=sum(gap['pending_candles'] for gap in gaps),
                 gap_ratio_bps=missing * 10_000 // ((end-start)//MINUTE),
                 warning_threshold_bps=WARNING_BPS, warning=warning(missing, (end-start)//MINUTE),
                 gap_registry_sha256=ledger['gap_registry_sha256'])

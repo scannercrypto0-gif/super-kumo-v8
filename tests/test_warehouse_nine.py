@@ -83,6 +83,12 @@ def test_eth_trial_then_failure_on_third_symbol_stops_and_resumes(tmp_path, setu
     assert (lock.stat().st_ino, lock.stat().st_mtime_ns) == lock_before
     marker = tmp_path / 'reports' / 'warehouse-nine-eth-gap-trial.json'
     body = json.loads(marker.read_bytes())
+    original_marker = marker.read_bytes()
+    altered = dict(body, gap_registry_sha256=retry['symbol_reports'][0]['gap_registry_sha256'])
+    marker.write_bytes(nine.canonical(altered))
+    with pytest.raises((ValueError, FileNotFoundError)):
+        nine.execute(tmp_path, mode='continue', **kwargs)
+    marker.write_bytes(original_marker)
     body['authority_sha256'] = '0' * 64
     marker.write_bytes(nine.canonical(body))
     with pytest.raises(ValueError, match='ETH_TRIAL_REQUIRED'):
@@ -277,3 +283,11 @@ def test_monthly_gap_does_not_fetch_duplicate_daily_to_repair(tmp_path, setup):
     assert item['one_minute_rows'] == 11
     assert item['missing_candles'] == (end-START)//60_000 - 11
     assert item['gap_status'] == 'ACQUIRED_WITH_GAPS'
+
+
+def test_report_refuses_missing_gap_ledger(tmp_path, setup):
+    result = nine.execute(tmp_path, mode='report', symbols=('ETHUSDT',), factory=warehouse,
+                          free_space=lambda _: 2*nine.RESERVE_BYTES)
+    assert result['status'] == 'STOP'
+    assert result['reason'] == 'GAP_REGISTRY_REQUIRED'
+    assert not (setup[0] / 'by-symbol').exists()

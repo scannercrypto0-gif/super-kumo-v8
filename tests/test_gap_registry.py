@@ -68,12 +68,159 @@ def test_reader_rejects_digest_mismatch(gapped, target):
 
 def test_zero_row_acquisition_still_records_listing_and_status(tmp_path):
     store = warehouse(tmp_path, symbol='ETHUSDT')
-    report = dict(stored_first_open_ms=None, stored_last_open_ms=None, one_minute_rows=0,
-                  source_listing_first_ms=START, source_listing_last_complete_end_ms=START+DAY)
     with store.writer():
-        gap_registry.publish(store, report, complete=False)
+        listing = store.document('catalog', dict(schema='aql.warehouse.source-listing.v1',
+                                 authority={}, observed_ms=START+DAY,
+                                 archives=[dict(key=KEY, start_ms=START, end_ms=START+DAY)]))
+        gap_registry.publish(store, dict(listing_snapshot_sha256=listing.stem, gap_phase='trial',
+                                        pending_source_partitions=[KEY], acquisition_plan_exhausted=False,
+                                        failures=[]))
     ledger = gap_registry.read(store)
     assert ledger['status'] == 'NO_VERIFIED_ROWS'
-    assert ledger['warning'] == 'WARNING_GAP_RATIO'
-    assert ledger['gaps'][0]['missing_candles'] == 1440
-    assert ledger['gaps'][0]['sources'] == ['NO_COMMITTED_SOURCE']
+    assert ledger['warning'] is None
+    assert ledger['gaps'][0]['missing_candles'] == 0
+    assert ledger['gaps'][0]['pending_candles'] == 1440
+
+
+@pytest.mark.parametrize('field', ['status', 'gaps', 'sections', 'rows', 'acquisition'])
+def test_resealed_false_ledger_is_rejected(gapped, field):
+    import json
+
+    from aql.warehouse.commit import atomic_state
+    from aql.warehouse.storage import canonical, seal
+
+    store, pin, _ = gapped
+    body = json.loads(store.path(f'catalog/{pin}.gap-registry.json').read_bytes())
+    body[field] = {'status': 'ACQUIRED_NO_GAPS', 'gaps': [], 'sections': [],
+                   'rows': 1440, 'acquisition': {'exhausted': True}}[field]
+    raw = canonical(body)
+    forged = seal(raw)
+    with store.writer():
+        store.write_once(f'catalog/{forged}.gap-registry.json', raw)
+        atomic_state(store, gap_registry.POINTER, dict(schema=gap_registry.SCHEMA, sha256=forged))
+    with pytest.raises(ValueError, match='GAP_REGISTRY_FACTS_MISMATCH'):
+        gap_registry.read(store)
+
+
+def test_request_and_alt_shard_census_precede_any_payload_access(gapped, monkeypatch):
+    from pathlib import Path
+
+    store, _, _ = gapped
+    limit = gap_registry.HOLDOUT_START_MS
+    original = Path.open
+
+    def forbid_payload(path, *args, **kwargs):
+        assert path.suffix not in {'.zip', '.sqlite'}, f'opened {path.name}'
+        return original(path, *args, **kwargs)
+
+    with monkeypatch.context() as guard:
+        guard.setattr(Path, 'open', forbid_payload)
+        with pytest.raises(ValueError, match='HOLDOUT'):
+            gap_research.research_sections(store, limit, limit+60_000, cutoff_ms=limit+60_000)
+    later = store.path('bars/2026-11-23.sqlite')
+    later.write_bytes(b'fixture must remain unopened')
+    monkeypatch.setattr(Path, 'open', forbid_payload)
+    with pytest.raises(ValueError, match='SHARD_HOLDOUT'):
+        gap_registry.read(store)
+    with pytest.raises(ValueError, match='SHARD_HOLDOUT'):
+        store.query('1m', START, START+60_000, cutoff_ms=START+DAY)
+
+
+def test_btc_census_enumerates_real_gaps_and_excludes_later_bytes(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    from tests.test_warehouse import KEY as btc_key
+    from tools.btc_pipeline_proof import inventory
+
+    store = warehouse(tmp_path)
+    omitted = tuple(range(1, 71, 2))
+    raw, manifest = fixture(key=btc_key, count=72, missing=omitted)
+    with store.writer():
+        store.import_archive(raw, manifest, btc_key, observed_ms=START+DAY)
+    later = store.path('bars/2026-11-23.sqlite')
+    later.write_bytes(b'fixture must remain unopened')
+    original = Path.open
+
+    def forbid_later(path, *args, **kwargs):
+        assert path != later
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, 'open', forbid_later)
+    before = inventory(store)
+    ledger = gap_registry.read(store)
+    assert ledger['rows'] == 37
+    assert len(ledger['gaps']) == 35
+    assert [gap['start_ms'] for gap in ledger['gaps']] == [START+minute*60_000 for minute in omitted]
+    assert inventory(store) == before
+    assert not store.path(gap_registry.POINTER).exists()
+
+
+def test_partial_listing_separates_pending_and_verified_gaps_and_refuses_false_exhaustion(gapped):
+    store, _, _ = gapped
+    second = KEY.replace('2024-01-01', '2024-01-02')
+    with store.writer():
+        listing = store.document('catalog', dict(schema='aql.warehouse.source-listing.v1',
+            authority={}, observed_ms=START+2*DAY,
+            archives=[dict(key=KEY, start_ms=START, end_ms=START+DAY),
+                      dict(key=second, start_ms=START+DAY, end_ms=START+2*DAY)]))
+        report = dict(listing_snapshot_sha256=listing.stem, gap_phase='trial',
+                      pending_source_partitions=[second], acquisition_plan_exhausted=False, failures=[])
+        gap_registry.publish(store, report)
+        forged = dict(report, acquisition_plan_exhausted=True, pending_source_partitions=[])
+        with pytest.raises(ValueError, match='EXHAUSTION_MISMATCH'):
+            gap_registry.publish(store, forged, complete=True)
+    ledger = gap_registry.read(store)
+    assert ledger['status'] == 'PARTIAL' and ledger['end_ms'] == START+2*DAY
+    assert ledger['pending_candles'] == 1440
+    assert ledger['missing_candles'] == 1440-12
+    assert ledger['acquisition']['pending_source_partitions'] == [second]
+    assert ledger['gaps'][-1]['status'] == 'ACQUISITION_PENDING'
+    assert ledger['gaps'][-1]['missing_candles'] == 0
+
+
+def test_discovery_failure_with_prior_listing_preserves_scope(gapped):
+    store, _, _ = gapped
+    with store.writer():
+        listing = store.document('catalog', dict(schema='aql.warehouse.source-listing.v1',
+            authority={}, observed_ms=START+DAY,
+            archives=[dict(key=KEY, start_ms=START, end_ms=START+DAY)]))
+        gap_registry.publish(store, dict(listing_snapshot_sha256=listing.stem, gap_phase='backfill',
+                                         pending_source_partitions=[], acquisition_plan_exhausted=True,
+                                         failures=[]), complete=True)
+        gap_registry.record_discovery_failure(store, 'backfill', ValueError('fixture'))
+    ledger = gap_registry.read(store)
+    assert ledger['status'] == 'PARTIAL'
+    assert ledger['acquisition']['listing_sha256'] == listing.stem
+    assert ledger['acquisition']['discovery_failure_sha256'] is not None
+
+
+def test_resealed_listing_witness_cannot_claim_unacquired_partition(gapped):
+    import json
+
+    from aql.warehouse.commit import atomic_state
+    from aql.warehouse.storage import canonical, seal
+
+    store, _, _ = gapped
+    second = KEY.replace('2024-01-01', '2024-01-02')
+    with store.writer():
+        listing = store.document('catalog', dict(schema='aql.warehouse.source-listing.v1',
+            authority={}, observed_ms=START+2*DAY,
+            archives=[dict(key=KEY, start_ms=START, end_ms=START+DAY),
+                      dict(key=second, start_ms=START+DAY, end_ms=START+2*DAY)]))
+        pin = gap_registry.publish(store, dict(listing_snapshot_sha256=listing.stem,
+            gap_phase='backfill', pending_source_partitions=[second],
+            acquisition_plan_exhausted=False, failures=[]))
+        ledger = json.loads(store.path(f'catalog/{pin}.gap-registry.json').read_bytes())
+        witness = gap_registry.sealed_object(store, 'receipts', ledger['acquisition']['evidence_sha256'])
+        forged_witness = store.document('receipts', dict(witness, acquisition_plan_exhausted=True,
+                                                        pending_source_partitions=[])).stem
+        ledger['acquisition']['evidence_sha256'] = forged_witness
+        ledger['acquisition']['exhausted'] = True
+        ledger['status'] = 'ACQUIRED_NO_GAPS'
+        raw = canonical(ledger)
+        forged_ledger = seal(raw)
+        store.write_once(f'catalog/{forged_ledger}.gap-registry.json', raw)
+        atomic_state(store, gap_registry.POINTER, dict(schema=gap_registry.SCHEMA, sha256=forged_ledger))
+        atomic_state(store, gap_registry.ACQUISITION_POINTER, dict(sha256=forged_witness))
+    with pytest.raises(ValueError, match='EXHAUSTION_MISMATCH'):
+        gap_registry.read(store)

@@ -18,7 +18,8 @@ def catalog_index(warehouse):
     for p in warehouse.path('catalog').glob('*.json'):
         if len(p.stem) != 64:
             continue
-        need(p.stat().st_size <= 8*1024*1024, 'CATALOG_OBJECT_BOUND')
+        p = warehouse.path(f'catalog/{p.name}')
+        need(p.stat().st_nlink == 1 and p.stat().st_size <= 8*1024*1024, 'CATALOG_OBJECT_BOUND')
         c = json.loads(p.read_bytes())
         if c.get('schema') != 'aql.research.warehouse-source.v1':
             continue
@@ -86,7 +87,7 @@ def retained_minutes_covered(warehouse, minutes):
     return all(period_covered(warehouse, start, end) for start, end in ranges)
 
 
-def run(warehouse, source, *, now_ms, archive_limit=12, daily_only=False, recheck_publisher=False, progress=None, clock_ms=None, continue_on_source_error=False, source_plan=None, recheck_rejected=False, trial=False, admission_check=None, document_gaps=False):
+def run(warehouse, source, *, now_ms, archive_limit=12, daily_only=False, recheck_publisher=False, progress=None, clock_ms=None, continue_on_source_error=False, source_plan=None, recheck_rejected=False, trial=False, admission_check=None, document_gaps=False, gap_phase='backfill'):
     need(getattr(source, 'symbol', DEFAULT_SYMBOL) == warehouse.symbol,
          'WAREHOUSE_SOURCE_SYMBOL_MISMATCH')
     if continue_on_source_error:
@@ -102,9 +103,14 @@ def run(warehouse, source, *, now_ms, archive_limit=12, daily_only=False, rechec
     with backfill_writer(warehouse, catalog_index, trial=trial,
                          admission_check=admission_check) as (checkpoint, index):
         if document_gaps:
-            from .gap_registry import lock_contract
+            from .gap_registry import lock_contract, record_discovery_failure
             lock_contract(warehouse)
-        listing = source.discover(now_ms=now_ms)
+        try:
+            listing = source.discover(now_ms=now_ms)
+        except (ValueError, OSError) as exc:
+            if document_gaps:
+                record_discovery_failure(warehouse, gap_phase, exc)
+            raise
         for item in listing:
             archive_window(item["key"], symbol=warehouse.symbol)
         snapshot = dict(schema='aql.warehouse.source-listing.v1', observed_ms=now_ms,
@@ -127,7 +133,7 @@ def run(warehouse, source, *, now_ms, archive_limit=12, daily_only=False, rechec
             if document_gaps and any(m['start_ms'] <= row['start_ms'] and row['end_ms'] <= m['end_ms']
                                      for m in monthly):
                 continue  # A monthly partition is not backfilled from duplicate daily listings.
-            if row['start_ms'] >= latest_month or not period_covered(warehouse,
+            if document_gaps or row['start_ms'] >= latest_month or not period_covered(warehouse,
                     row['start_ms'],row['end_ms'],inception=inception,permitted_gaps=allowed_gaps):
                 candidates.append(row)
         results, failures = [], []
@@ -135,7 +141,7 @@ def run(warehouse, source, *, now_ms, archive_limit=12, daily_only=False, rechec
         for item in candidates:
             # Monthly ingestion earlier in this run may already cover a daily
             # candidate. Recheck now to avoid downloading duplicate originals.
-            if ('/daily/' in item['key'] and not recheck_publisher
+            if (not document_gaps and '/daily/' in item['key'] and not recheck_publisher
                     and period_covered(warehouse,item['start_ms'],item['end_ms'],
                                        inception=inception,permitted_gaps=allowed_gaps)):
                 continue
@@ -236,6 +242,7 @@ def run(warehouse, source, *, now_ms, archive_limit=12, daily_only=False, rechec
                       history_scope='FIRST_ROW_OF_EARLIEST_LISTED_ARCHIVE_TO_LAST_PUBLISHED_CLOSED_PERIOD',
                       daily_scheduler='NOT_MODIFIED_BY_RUNNER')
         if document_gaps:
+            report['gap_phase'] = gap_phase
             from .gap_registry import publish
             report['gap_registry_sha256'] = publish(warehouse, report, complete=exhausted)
         warehouse.document('receipts', report)

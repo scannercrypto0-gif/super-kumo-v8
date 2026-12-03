@@ -282,6 +282,8 @@ def test_eth_candidate_rejects_other_symbol_or_month(tmp_path, monkeypatch, eth_
 
 def test_eth_exact_derivation_ingest_and_native_readback(tmp_path, eth_source):
     assert sc.ETH_DECISION == 'ACCEPT_AND_DOCUMENT_GAPS'
+    with pytest.raises(ValueError, match='ETH_CORRECTION_REQUIRE_AUTHORIZED_NINE_ACQUISITION'):
+        sc.apply_eth_correction(warehouse(tmp_path, symbol='ETHUSDT'), observed_ms=sc.END)
     original, checksum, csv = eth_source
     target = warehouse(tmp_path, symbol='ETHUSDT')
     with pytest.raises(ValueError, match='NATIVE_TIME_OR_MARKET_FIELDS'):

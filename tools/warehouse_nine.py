@@ -164,26 +164,39 @@ def eth_evidence(store, authority):
     return dict(authority_sha256=seal(canonical(authority)), receipts=receipts)
 
 
-def require_eth(marker, store, authority, *, full=False):
+def require_eth(marker, store, authority, *, full=False, current_only=False):
     reason = 'ETH_FULL_HISTORY_REQUIRED' if full else 'ETH_TRIAL_REQUIRED'
     need(marker.is_file(), reason)
     recorded = json.loads(marker.read_bytes())
-    need(type(recorded) is dict and type(recorded.get('last_open_ms')) is int, reason)
-    current = eth_evidence(store, authority)
-    receipts = recorded.get('receipts')
-    need(isinstance(receipts, dict) and receipts
-         and recorded.get('authority_sha256') == current['authority_sha256']
-         and all(current['receipts'].get(pin) == digest for pin, digest in receipts.items()), reason)
-    report = compact_report(store, store.report())
-    need(report['one_minute_rows'] and not report['integrity_quarantine_records']
-         and not report['quarantine_zip_count']
-         and report['first_open_ms'] == recorded.get('first_open_ms')
-         and report['last_open_ms'] >= recorded.get('last_open_ms', HOLDOUT_START_MS), reason)
+    need(type(recorded) is dict and isinstance(recorded.get('gap_registry_sha256'), str), reason)
+    current = gap_registry.read(store)
+    pin = recorded['gap_registry_sha256']
+    if full or current_only:
+        need(current['gap_registry_sha256'] == pin, reason)
+    ledger = current if current['gap_registry_sha256'] == pin else gap_registry.historical_trial(store, pin, current)
+    proof = ledger['acquisition']
+    actual = eth_evidence(store, authority)
+    receipts = {row['zip_sha256']: row['receipt_sha256'] for row in ledger['source_archives']}
+    need(receipts and ledger['rows'] > 0 and proof is not None
+         and proof['phase'] == ('backfill' if full else 'trial')
+         and not proof['failed_source_partitions'] and proof['discovery_failure_sha256'] is None
+         and proof['authority_sha256'] == recorded.get('authority_sha256') == actual['authority_sha256']
+         and recorded.get('listing_snapshot_sha256') == proof['listing_sha256']
+         and recorded.get('receipts') == receipts
+         and all(actual['receipts'].get(key) == digest for key, digest in receipts.items())
+         and (recorded.get('first_open_ms'), recorded.get('last_open_ms')) ==
+             (ledger['first_open_ms'], ledger['last_open_ms']), reason)
     if full:
-        ledger = gap_registry.read(store)
-        need(ledger['status'] in {'ACQUIRED_WITH_GAPS', 'ACQUIRED_NO_GAPS'}
-             and ledger['gap_registry_sha256'] == recorded.get('gap_registry_sha256')
-             and report['last_open_ms'] == recorded['last_open_ms'], reason)
+        need(receipts == actual['receipts'] and proof['exhausted']
+             and ledger['status'] in {'ACQUIRED_WITH_GAPS', 'ACQUIRED_NO_GAPS'}, reason)
+
+
+def mark_eth(marker, store, authority, ledger):
+    evidence = dict(eth_evidence(store, authority),
+                    first_open_ms=ledger['first_open_ms'], last_open_ms=ledger['last_open_ms'],
+                    listing_snapshot_sha256=ledger['acquisition']['listing_sha256'],
+                    gap_registry_sha256=ledger['gap_registry_sha256'])
+    write_immutable(marker, canonical(evidence))
 
 
 
@@ -236,7 +249,7 @@ def check_prerequisites(atlas, mode, *, symbols=(), factory=HistoricalWarehouse,
             eth = factory(root, symbol=SYMBOLS[0])
             guard_existing(eth)
             if mode != 'trial' or trial_marker.is_file():
-                require_eth(trial_marker, eth, authority)
+                require_eth(trial_marker, eth, authority, current_only=mode == 'trial')
             if mode == 'continue' or (mode == 'backfill' and SYMBOLS[0] not in selected):
                 require_eth(full_marker, eth, authority, full=True)
     return authority
@@ -274,6 +287,9 @@ def execute(atlas, *, mode, symbols=(), archive_limit=1, factory=HistoricalWareh
                     require_eth(full_marker, eth, authority, full=True)
                 need(store.used() < CAP_BYTES, 'WAREHOUSE_BUDGET_EXCEEDED')
                 retained_only = mode == 'report' or (mode == 'trial' and trial_marker.is_file())
+                if retained_only:
+                    # Refuse a missing/stale ledger before requesting the native report.
+                    gap_registry.read(store)
                 report = store.report() if retained_only else None
                 if not retained_only and store.path('catalog/warehouse-policy.json').is_file():
                     before = compact_report(store, store.report())
@@ -282,14 +298,14 @@ def execute(atlas, *, mode, symbols=(), archive_limit=1, factory=HistoricalWareh
             if not retained_only:
                 source = bounded_listing(source_factory(authority=authority, symbol=symbol),
                                          min(timestamp, HOLDOUT_START_MS), symbol)
-                report = run(store, source, now_ms=min(timestamp, HOLDOUT_START_MS), trial=True, admission_check=guard_existing, document_gaps=True,
+                report = run(store, source, now_ms=min(timestamp, HOLDOUT_START_MS), trial=True, admission_check=guard_existing, document_gaps=True, gap_phase=mode,
                              archive_limit=archive_limit if mode == 'trial' else 10000,
                              clock_ms=(lambda: time.time_ns() // 1_000_000) if now_ms is None else None)
             with writer_lock(root):
                 guard_existing(store)
                 item = dict(compact_report(store, report), free_bytes_before=free_before,
                             cap_bytes=CAP_BYTES, reserve_bytes=RESERVE_BYTES)
-                ledger = gap_registry.read(store) if store.path(gap_registry.POINTER).exists() else None
+                ledger = gap_registry.read(store)
                 if ledger is not None:
                     pin = ledger['gap_registry_sha256']
                     item.update(gap_status=ledger['status'], gap_warning=ledger['warning'],
@@ -307,17 +323,12 @@ def execute(atlas, *, mode, symbols=(), archive_limit=1, factory=HistoricalWareh
                              {'ACQUIRED_WITH_GAPS', 'ACQUIRED_NO_GAPS'},
                              f'NINE_ACQUISITION_INCOMPLETE_{symbol}')
                         if symbol == SYMBOLS[0]:
-                            evidence = dict(eth_evidence(store, authority),
-                                            first_open_ms=item['first_open_ms'], last_open_ms=item['last_open_ms'],
-                                            gap_registry_sha256=ledger['gap_registry_sha256'])
                             if full_marker.exists():
                                 require_eth(full_marker, store, authority, full=True)
                             else:
-                                write_immutable(full_marker, canonical(evidence))
+                                mark_eth(full_marker, store, authority, ledger)
                     elif not trial_marker.exists():
-                        need(ledger is not None, 'GAP_REGISTRY_REQUIRED')
-                        write_immutable(trial_marker, canonical(dict(eth_evidence(store, authority),
-                            first_open_ms=item['first_open_ms'], last_open_ms=item['last_open_ms'])))
+                        mark_eth(trial_marker, store, authority, ledger)
             print(f'PASS {symbol}')
     except (ValueError, OSError, RuntimeError, sqlite3.Error) as exc:
         summary.update(status='STOP', reason=str(exc))

@@ -146,19 +146,8 @@ def prepare_eth_archive(warehouse, raw, checksum):
 
 
 def apply_eth_correction(warehouse, *, observed_ms):
-    need(warehouse.symbol == ETH_SYMBOL, 'DERIVATION_SCOPE_REQUIRED')
     _require_eth_decision()
-    need(warehouse.root.is_dir() and warehouse.path('catalog/warehouse-policy.json').is_file(),
-         'EXISTING_WAREHOUSE_REQUIRED_NO_REBUILD')
-    with warehouse.writer():
-        original, checksum = _retained_originals(warehouse, ETH_ZIP_PIN, ETH_CHECKSUM_PIN)
-        derived, local_check, lineage = derive_eth(original, checksum)
-        parse_archive(derived, local_check, ETH_KEY, observed_ms, symbol=ETH_SYMBOL)
-        manifest = warehouse.write_once(f"catalog/{seal(canonical(lineage))}.derivation.json",
-                                        canonical(lineage))
-        result = warehouse.import_archive(derived, local_check, ETH_KEY,
-                                          observed_ms=observed_ms, derivation=lineage)
-        return dict(lineage=lineage, derivation_manifest=manifest.name, import_result=result)
+    raise ValueError('ETH_CORRECTION_REQUIRE_AUTHORIZED_NINE_ACQUISITION')
 
 
 def apply_correction(warehouse, *, observed_ms, task_inspection=None):

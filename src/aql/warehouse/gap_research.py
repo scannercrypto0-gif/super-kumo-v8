@@ -5,18 +5,21 @@ from dataclasses import asdict
 from research_wp_r0.ema_first_backtest import ema_crossover_decisions
 
 from .engine import DAY
-from .gap_registry import MINUTE, read, window
+from .gap_registry import MINUTE, read, request_window, window
 from .registry import snapshot
 from .storage import need
 
 
 def research_sections(store, start, end, *, cutoff_ms):
     """Bounded research read with a mandatory ledger and no gaps in each section."""
-    ledger = read(store)
-    coverage = window(ledger, start, end)
+    request_window(start, end)
     need(type(cutoff_ms) is int and end <= cutoff_ms
          and (end - start) // MINUTE <= 10080, 'GAP_RESEARCH_WINDOW_BOUND')
-    native_pin = snapshot(store)['snapshot_sha256']
+    from .symbols import DEFAULT_SYMBOL
+    btc = store.symbol == DEFAULT_SYMBOL
+    ledger = read(store)
+    coverage = window(ledger, start, end)
+    native_pin = None if btc else snapshot(store)['snapshot_sha256']
     rows = {}
     for day in range(start // DAY * DAY, end, DAY):
         for row in store._existing(day):
@@ -36,9 +39,9 @@ def research_sections(store, start, end, *, cutoff_ms):
             sections.append(dict(start_ms=left, end_ms=right, bars=bars))
     need(not rows, 'GAP_RESEARCH_ROW_CENSUS')
     need(read(store)['gap_registry_sha256'] == coverage['gap_registry_sha256']
-         and snapshot(store)['snapshot_sha256'] == native_pin,
+         and (btc or snapshot(store)['snapshot_sha256'] == native_pin),
          'GAP_REGISTRY_CHANGED')
-    need(sum(len(section['bars']) for section in sections) + coverage['missing_candles']
+    need(sum(len(section['bars']) for section in sections) + coverage['missing_candles'] + coverage['pending_candles']
          == (end-start)//MINUTE, 'GAP_RESEARCH_ROW_CENSUS')
     return dict(coverage=coverage, sections=sections, orders=0, trading_authority='NONE')
 

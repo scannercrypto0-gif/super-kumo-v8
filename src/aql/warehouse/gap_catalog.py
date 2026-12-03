@@ -7,7 +7,7 @@ SECTION_COINS = {
     'ai': ('FETUSDT', 'RENDERUSDT', 'TAOUSDT'),
     'meme': ('DOGEUSDT', 'PEPEUSDT', 'SHIBUSDT'),
     'defi': ('AAVEUSDT', 'UNIUSDT', 'CRVUSDT'),
-    'oracles': ('LINKUSDT', 'PYTHUSDT'),
+    'other': ('LINKUSDT', 'PYTHUSDT'),
 }
 
 # The same coin can be referenced by multiple sections. It has one raw store.
