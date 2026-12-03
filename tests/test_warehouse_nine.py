@@ -130,6 +130,8 @@ def test_owner_launchers_pin_e_and_disable_python_bytecode():
     for name in ('ATLAS-WAREHOUSE-NINE.ps1', 'ATLAS-WAREHOUSE-AUTH.ps1'):
         text = (tools / name).read_text()
         assert not re.search(r'(?i)[cd]:[\\/]', text)
+        if name.endswith('AUTH.ps1'):
+            assert '[switch]$AttestOwnerReferences' in text and r'\$AttestOwnerReferences' not in text
         assert "Test-Path -LiteralPath 'E:\\'" in text and '$Python -B' in text
 
 
