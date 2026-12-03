@@ -220,7 +220,7 @@ def test_resealed_listing_witness_cannot_claim_unacquired_partition(gapped):
         raw = canonical(ledger)
         forged_ledger = seal(raw)
         store.write_once(f'catalog/{forged_ledger}.gap-registry.json', raw)
-        atomic_state(store, gap_registry.POINTER, dict(schema=gap_registry.SCHEMA, sha256=forged_ledger))
-        atomic_state(store, gap_registry.ACQUISITION_POINTER, dict(sha256=forged_witness))
+        atomic_state(store, gap_registry.POINTER, dict(schema=gap_registry.SCHEMA, sha256=forged_ledger,
+                                                     acquisition_sha256=forged_witness))
     with pytest.raises(ValueError, match='EXHAUSTION_MISMATCH'):
         gap_registry.read(store)

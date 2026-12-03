@@ -169,11 +169,13 @@ def require_eth(marker, store, authority, *, full=False, current_only=False):
     need(marker.is_file(), reason)
     recorded = json.loads(marker.read_bytes())
     need(type(recorded) is dict and isinstance(recorded.get('gap_registry_sha256'), str), reason)
-    current = gap_registry.read(store)
     pin = recorded['gap_registry_sha256']
     if full or current_only:
-        need(current['gap_registry_sha256'] == pin, reason)
-    ledger = current if current['gap_registry_sha256'] == pin else gap_registry.historical_trial(store, pin, current)
+        ledger = gap_registry.read(store)
+        need(ledger['gap_registry_sha256'] == pin, reason)
+    else:
+        need(store.path(gap_registry.POINTER).is_file(), reason)
+        ledger = gap_registry.historical_trial(store, pin)
     proof = ledger['acquisition']
     actual = eth_evidence(store, authority)
     receipts = {row['zip_sha256']: row['receipt_sha256'] for row in ledger['source_archives']}

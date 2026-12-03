@@ -291,3 +291,42 @@ def test_report_refuses_missing_gap_ledger(tmp_path, setup):
     assert result['status'] == 'STOP'
     assert result['reason'] == 'GAP_REGISTRY_REQUIRED'
     assert not (setup[0] / 'by-symbol').exists()
+
+
+def test_full_eth_retries_after_ledger_publication_interruption(tmp_path, setup, monkeypatch):
+    first = KEY.replace('BTCUSDT', 'ETHUSDT')
+    second = first.replace('2024-01-01', '2024-01-02')
+    archives = {first: fixture(START, first, count=6),
+                second: fixture(START+DAY, second, count=6)}
+
+    class Publisher:
+        symbol = 'ETHUSDT'
+        authority = nine.AUTHORITY
+
+        def discover(self, **_):
+            return [dict(key=key, size=len(archives[key][0]), start_ms=START+offset*DAY,
+                         end_ms=START+(offset+1)*DAY) for offset, key in enumerate(archives)]
+
+        def acquire(self, store, key, *, expected_size):
+            raw, manifest = archives[key]
+            return store.write_once(f'raw/{nine.seal(raw)}.zip', raw), manifest
+
+    options = dict(factory=warehouse, source_factory=lambda **_: Publisher(), now_ms=START+2*DAY,
+                   free_space=lambda _: 2*nine.RESERVE_BYTES)
+    assert nine.execute(tmp_path, mode='trial', **options)['status'] == 'PASS'
+    store = warehouse(setup[0], symbol='ETHUSDT')
+    trial_pin = nine.gap_registry.read(store)['gap_registry_sha256']
+    with monkeypatch.context() as interrupted:
+        def stop(*_args, **_kwargs):
+            raise OSError('simulated gap pointer interruption')
+
+        interrupted.setattr(nine.gap_registry, 'atomic_state', stop)
+        failed = nine.execute(tmp_path, mode='backfill', symbols=('ETHUSDT',), **options)
+    assert failed['status'] == 'STOP'
+    with pytest.raises(ValueError, match='EXHAUSTION_MISMATCH|FACTS_MISMATCH'):
+        nine.gap_registry.read(store)
+    resumed = nine.execute(tmp_path, mode='backfill', symbols=('ETHUSDT',), **options)
+    assert resumed['status'] == 'PASS'
+    ledger = nine.gap_registry.read(store)
+    assert ledger['rows'] == 12 and ledger['gap_registry_sha256'] != trial_pin
+    assert store.path(f'catalog/{trial_pin}.gap-registry.json').exists()

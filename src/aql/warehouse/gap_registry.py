@@ -14,7 +14,6 @@ from tools.atlas_holdout import HOLDOUT_START_MS
 MINUTE = 60_000
 WARNING_BPS = 100
 POINTER = 'catalog/gap-registry.current'
-ACQUISITION_POINTER = 'catalog/gap-acquisition.current'
 SCHEMA = 'aql.warehouse.gap-registry.v1'
 
 
@@ -279,18 +278,19 @@ def publish(store, report, *, complete=False):
         if row['anomaly']:
             lines.append(f"Source anomaly {row['source']} | {row['anomaly']}")
     store.write_once(f'receipts/{pin}.gap-registry.txt', ('\n'.join(lines) + '\n').encode())
-    atomic_state(store, ACQUISITION_POINTER, dict(sha256=proof['evidence_sha256'] if proof else None))
-    atomic_state(store, POINTER, dict(schema=SCHEMA, sha256=pin))
+    atomic_state(store, POINTER, dict(schema=SCHEMA, sha256=pin,
+                                    acquisition_sha256=proof['evidence_sha256'] if proof else None))
     return pin
 
 
 
 def record_discovery_failure(store, phase, error):
     previous_listing = None
-    if store.path(ACQUISITION_POINTER).exists():
-        state = read_state(store.path(ACQUISITION_POINTER), 'GAP_REGISTRY_EVIDENCE_POINTER_INVALID')
-        if state['sha256'] is not None:
-            previous_listing = sealed_object(store, 'receipts', state['sha256'])['listing_sha256']
+    if store.path(POINTER).exists():
+        state = read_state(store.path(POINTER), 'GAP_REGISTRY_POINTER_HASH_MISMATCH')
+        evidence_pin = state.get('acquisition_sha256')
+        if evidence_pin is not None:
+            previous_listing = sealed_object(store, 'receipts', evidence_pin)['listing_sha256']
     event = store.document('receipts', dict(schema='aql.warehouse.gap-discovery-failure.v1',
                            symbol=store.symbol, listing_sha256=previous_listing,
                            error_type=type(error).__name__, orders=0, trading_authority='NONE'))
@@ -335,14 +335,11 @@ def read(store, *, strict_scope=False):
     pin = pointer.get('sha256')
     ledger = read_artifact(store, pin)
     records, source_sha = sources(store, index, verify=True)
-    evidence_state = read_state(store.path(ACQUISITION_POINTER), 'GAP_REGISTRY_EVIDENCE_POINTER_INVALID')
-    proof = acquisition(store, evidence_state['sha256'], records)
+    proof = acquisition(store, pointer.get('acquisition_sha256'), records)
     expected = build(store, coverage(store, shards), records, source_sha, proof, recorded_incidents(store))
     need(ledger == expected, 'GAP_REGISTRY_FACTS_MISMATCH')
     need(not store.path(INTENT).exists() and
-         read_state(store.path(POINTER), 'GAP_REGISTRY_POINTER_HASH_MISMATCH') == pointer
-         and read_state(store.path(ACQUISITION_POINTER), 'GAP_REGISTRY_EVIDENCE_POINTER_INVALID')
-             == evidence_state,
+         read_state(store.path(POINTER), 'GAP_REGISTRY_POINTER_HASH_MISMATCH') == pointer,
          'GAP_REGISTRY_CHANGED')
     return dict(ledger, gap_registry_sha256=pin)
 
@@ -356,14 +353,16 @@ def require_contiguous(store, start, end, *, strict_scope=False):
     return result
 
 
-def historical_trial(store, pin, current):
+def historical_trial(store, pin):
     """Reconstruct a trial from its immutable publisher bytes after later runs."""
     from .engine import parse_archive
 
+    _, index = scope(store)
     ledger = read_artifact(store, pin)
-    catalog = {row['receipt_sha256']: row for row in current['source_archives']}
+    current, _ = sources(store, index, verify=True)
+    catalog = {row['receipt_sha256']: row for row in current}
     records = ledger['source_archives']
-    current_incidents = {item['evidence_sha256']: item for item in current['incidents']}
+    current_incidents = {item['evidence_sha256']: item for item in recorded_incidents(store)}
     incidents = ledger['incidents']
     need(records and all(catalog.get(row['receipt_sha256']) == row for row in records)
          and all(current_incidents.get(item['evidence_sha256']) == item for item in incidents),

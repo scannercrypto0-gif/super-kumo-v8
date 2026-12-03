@@ -25,8 +25,8 @@ acquisition. Publisher checksum, schema and conflict errors still stop it.
   ranges from daily shard keys and hashes the eligible shards. It never
   opens later shards or writes the legacy store.
 - A published ledger consists of `catalog/<sha256>.gap-registry.json`,
-  `receipts/<sha256>.gap-registry.txt`, and sealed current pointers at
-  `catalog/gap-registry.current` and `catalog/gap-acquisition.current`.
+  `receipts/<sha256>.gap-registry.txt`, and one atomically published pointer at
+  `catalog/gap-registry.current` for the ledger and its acquisition witness.
   The acquisition witness binds the sealed listing, required keys,
   committed receipts, pending keys and any archive or discovery failure.
   Readers rederive sections, counts, missing ranges and completion from
