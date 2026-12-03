@@ -1,6 +1,12 @@
 """Synthetic checks for the offline BTC research runner."""
 
+from pathlib import Path
+import subprocess
+import sys
+
 import pytest
+
+from aql.warehouse.research_inventory import scoped_inventory
 
 from tests.test_warehouse import fixture, warehouse
 from tools import btc_research_backtest as backtest
@@ -12,11 +18,12 @@ def test_read_only_report_is_deterministic_and_refuses_holdout(tmp_path, monkeyp
     key = 'data/spot/daily/klines/BTCUSDT/1m/BTCUSDT-1m-2023-04-01.zip'
     raw, checksum = fixture(first, key, count=120, changed=50)
     holdout = backtest.HOLDOUT_START_MS
-    later_key = key.replace('2023-04-01', '2026-11-23')
-    later_raw, later_checksum = fixture(holdout, later_key, count=2, unit=1000)
+    later_archive = key.replace('2023-04-01', '2026-11-23')
+    later_raw, later_checksum = fixture(holdout, later_archive, count=2, unit=1000)
     with store.writer():
         store.import_archive(raw, checksum, key, observed_ms=first + 86_400_000)
-        store.import_archive(later_raw, later_checksum, later_key, observed_ms=holdout + 86_400_000)
+        store.import_archive(later_raw, later_checksum,
+                             later_archive, observed_ms=holdout + 86_400_000)
     assert len(store._existing(holdout)) == 2
     original_read = store._existing
     read_days = []
@@ -78,3 +85,43 @@ def test_inventory_change_refuses_report(tmp_path, monkeypatch):
     monkeypatch.setattr(backtest, 'simulate', lambda *_: {})
     with pytest.raises(ValueError, match='PIPELINE_WAREHOUSE_CHANGED'):
         backtest.run(store)
+
+
+def test_cli_rejects_non_owner_drive_and_test_temp_paths(tmp_path, monkeypatch):
+    for root, out in ((tmp_path, r'E:\ATLAS\reports'),
+                      (r'E:\ATLAS\DataWarehouse', r'Z:\reports')):
+        monkeypatch.setattr(sys, 'argv', ['backtest', '--root', str(root), '--out', str(out)])
+        with pytest.raises(ValueError, match='RESEARCH_OWNER_PATH_REQUIRES_E_DRIVE'):
+            backtest.main()
+
+
+def test_inventory_counts_post_holdout_files_without_opening_them(tmp_path, monkeypatch):
+    store = warehouse(tmp_path)
+    bars = tmp_path / 'bars'
+    bars.mkdir()
+    old = bars / '2026-11-22.sqlite'
+    later = bars / '2026-11-23.sqlite'
+    old.write_bytes(b'synthetic old bytes')
+    later.write_bytes(b'synthetic later bytes')
+    actual_open = Path.open
+    opens = []
+
+    def check_open(path, *args, **kwargs):
+        assert path != later
+        opens.append(path)
+        return actual_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, 'open', check_open)
+    assert len(scoped_inventory(store)) == 64
+    assert opens == [old]
+
+
+def test_runtime_socket_guard_blocks_socket_creation():
+    process = subprocess.run([sys.executable, '-B', '-c', """
+import socket
+import sys
+from aql.warehouse.research_inventory import deny_socket
+sys.addaudithook(deny_socket)
+socket.socket()
+"""], capture_output=True, text=True, check=False)
+    assert process.returncode != 0 and 'RESEARCH_SOCKET_DENIED' in process.stderr
