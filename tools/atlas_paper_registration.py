@@ -1,5 +1,6 @@
 """Isolated Paper registration for the synthetic qualification rehearsal."""
 import argparse
+from hashlib import sha256
 import json
 from pathlib import Path
 from time import time_ns
@@ -78,6 +79,18 @@ def main():
 
 def register_qualified(authorization_path, authorization_pin, *, trust_pin,
                        trust_approval_path=None, trust_approval_pin=None, now_ms=None):
+    """Write the existing qualified Paper registration after complete validation."""
+    receipt, output = verify_qualified_scope(
+        authorization_path, authorization_pin, trust_pin=trust_pin,
+        trust_approval_path=trust_approval_path, trust_approval_pin=trust_approval_pin,
+        now_ms=now_ms,
+    )
+    write_immutable(output / f"{authorization_pin}.json", _canonical(receipt))
+    return receipt
+
+
+def verify_qualified_scope(authorization_path, authorization_pin, *, trust_pin,
+                           trust_approval_path=None, trust_approval_pin=None, now_ms=None):
     """Register a prospective Factory result only under independently verified approvals.
 
     The witness bundle is a prerequisite. Separate Audit and owner signatures
@@ -186,8 +199,7 @@ def register_qualified(authorization_path, authorization_pin, *, trust_pin,
         strategy_sha256=factory["strategy_sha256"], factory_package_sha256=factory["factory_package_sha256"],
         policy=policy_pin, expires_ms=owner["expires_ms"], orders=0, trading_authority="NONE",
     )
-    write_immutable(output / f"{authorization_pin}.json", _canonical(receipt))
-    return receipt
+    return receipt, output
 
 
 if __name__ == "__main__":
