@@ -1,22 +1,34 @@
 """Offline acceptance test across the research runner and market report."""
 
 from datetime import date
+from io import BytesIO
+from zipfile import ZipFile
 
-from tests.test_warehouse import warehouse
+from tests.test_warehouse import KEY, warehouse
 from tools import btc_market_state as market, btc_research_backtest as backtest
 from aql.observation.contracts import digest
 from aql.observation.market_state import source_url
 from tools.btc_market_chunks import DAY_MS, day_ms
 
 
-def test_real_backtest_result_joins_only_decision_available_snapshots(tmp_path, monkeypatch):
+def test_real_backtest_result_joins_only_decision_available_snapshots(tmp_path):
     store = warehouse(tmp_path)
     start = backtest.START
     prices = [20] * 23 + [30] * 25 + [10] * 26 + [40] * 26 + [15] * 26
-    bars = [(start + i * 60_000, start + (i + 1) * 60_000 - 1, price, price, price, price, 1)
-            for i, price in enumerate(prices)]
-    monkeypatch.setattr(backtest, 'read_slice', lambda *_: (bars, []))
-    research = backtest.run(store, end=bars[-1][1] + 1)
+    key = KEY.replace('2024-01-01', '2023-04-01')
+    filename = key.rsplit('/', 1)[-1]
+    csv_rows = []
+    for i, price in enumerate(prices):
+        opened = start + i * 60_000
+        csv_rows.append(f'{opened},{price},{price},{price},{price},3,{opened+59_999},4,1,2,3,0\n')
+    stream = BytesIO()
+    with ZipFile(stream, 'w') as archive:
+        archive.writestr(filename[:-4] + '.csv', ''.join(csv_rows))
+    raw = stream.getvalue()
+    manifest = f'{backtest.seal(raw)}  {filename}\n'.encode()
+    with store.writer():
+        store.import_archive(raw, manifest, key, observed_ms=start + DAY_MS)
+    research = backtest.run(store, end=start + len(prices) * 60_000)
     assert research['trade_count'] > 0
 
     def capture(day, available, value):
