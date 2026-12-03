@@ -6,7 +6,9 @@ param(
     [switch]$SkipBacktest,
     [switch]$CapturePublicFred,
     [ValidateRange(1,3)][int]$ArchiveLimit = 1,
-    [string]$Python = 'E:\ATLAS\venv\Scripts\python.exe'
+    [string]$ExpectedHead,
+    [string]$PythonSha256,
+    [string]$Python = 'E:\ATLAS\Python\python.exe'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -15,26 +17,7 @@ if (-not (Test-Path -LiteralPath 'E:\' -PathType Container)) {
     exit 2
 }
 
-function Assert-AtlasPath([string]$Value) {
-    if ($Value -notmatch '^E:[\\/]ATLAS[\\/]' -or
-        $Value.Substring(2).Contains(':') -or
-        ($Value -split '[\\/]') -match '^(\.\.|.*[. ]|.*~[0-9]+(\..*)?)$') {
-        throw 'ATLAS_E_PATH_REQUIRED'
-    }
-    $path = [IO.Path]::GetFullPath($Value)
-    foreach ($part in @($path) + @(
-        for ($parent = [IO.Path]::GetDirectoryName($path); $parent; $parent = [IO.Path]::GetDirectoryName($parent)) {
-            $parent
-        }
-    )) {
-        if (Test-Path -LiteralPath $part) {
-            if ((Get-Item -LiteralPath $part -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) {
-                throw 'ATLAS_REPARSE_PATH_DENIED'
-            }
-        }
-    }
-    return $path
-}
+. (Join-Path $PSScriptRoot 'atlas-owner-runtime.ps1')
 
 $results = [ordered]@{}
 $script:failed = $false
@@ -70,31 +53,26 @@ try {
     if ($SkipBacktest -and -not ($NineTrial -or $NineFullEth -or $NineContinue -or $CapturePublicFred)) {
         throw 'NO_STEPS_SELECTED'
     }
-    $Python = Assert-AtlasPath $Python
-    if (-not (Test-Path -LiteralPath $Python -PathType Leaf)) { throw 'ATLAS_PYTHON_MISSING' }
-    $root = Assert-AtlasPath 'E:\ATLAS\DataWarehouse'
+    $root = 'E:\ATLAS\DataWarehouse'
     $reports = Assert-AtlasPath 'E:\ATLAS\reports'
     $scratch = Assert-AtlasPath 'E:\ATLAS\reports\saturday-tmp'
-    $research = Assert-AtlasPath 'E:\ATLAS\reports\btc_backtest_1'
+    $research = 'E:\ATLAS\reports\btc_backtest_1'
     $summaryName = 'saturday-summary-' + [Guid]::NewGuid().ToString('N') + '.json'
     $summaryPath = Assert-AtlasPath (Join-Path $reports $summaryName)
-    # GetFullPath only normalizes syntax. Resolve paths through the filesystem
-    # before writing so volume mappings and detectable short aliases refuse.
-    $pathCheck = @'
-from pathlib import Path
-import sys
+    $macro = 'E:\ATLAS\MacroStore'
+    $paths = @($reports, $scratch, $summaryPath)
+    if ($NineTrial -or -not $SkipBacktest) { $paths += $root }
+    if ($NineTrial) { $paths += 'E:\ATLAS\private' }
+    if (-not $SkipBacktest) { $paths += $research }
+    if ($CapturePublicFred) { $paths += $macro }
+    Assert-AtlasRuntime $tools $Python $ExpectedHead $PythonSha256 $paths
 
-paths = [Path(value) for value in sys.argv[1:]]
-if paths[0] != Path(sys.executable) or any(
-    path.drive.upper() != 'E:' or not path.is_absolute() or path.resolve(strict=False) != path
-    for path in paths
-):
-    print('STOP ATLAS_REAL_PATH_REQUIRED')
-    raise SystemExit(2)
-'@
-    $macro = Assert-AtlasPath 'E:\ATLAS\MacroStore'
-    & $Python -I -B -c $pathCheck $Python $tools $root $reports $scratch $research $summaryPath $macro
-    if ($LASTEXITCODE -ne 0) { throw 'ATLAS_REAL_PATH_REQUIRED' }
+    if ($NineFullEth -or $NineContinue) { throw 'ETH_FULL_HISTORY_BLOCKED_2017_09_GAP' }
+    $env:BINANCE_LIVE_TEST = '0'
+    if ($NineTrial) {
+        & $Python -I -B (Join-Path $tools 'warehouse_nine.py') trial --preflight-only
+        if ($LASTEXITCODE -ne 0) { throw 'NINE_TRIAL_PREFLIGHT_REQUIRED' }
+    }
 
     New-Item -ItemType Directory -Force -Path $reports, $scratch | Out-Null
     $env:TEMP = $scratch
@@ -104,13 +82,13 @@ if paths[0] != Path(sys.executable) or any(
     $env:PYTHONDONTWRITEBYTECODE = '1'
 
     Invoke-Step 'nine-eth-trial' (-not $NineTrial) {
-        & $shell -NoProfile -NonInteractive -File (Join-Path $tools 'ATLAS-WAREHOUSE-NINE.ps1') -TrialOnly -Python $Python -ArchiveLimit $ArchiveLimit
+        & $shell -NoProfile -NonInteractive -File (Join-Path $tools 'ATLAS-WAREHOUSE-NINE.ps1') -TrialOnly -Python $Python -ExpectedHead $ExpectedHead -PythonSha256 $PythonSha256 -ArchiveLimit $ArchiveLimit
     }
     Invoke-Step 'nine-eth-full' (-not $NineFullEth) {
-        & $shell -NoProfile -NonInteractive -File (Join-Path $tools 'ATLAS-WAREHOUSE-NINE.ps1') -Symbols ETHUSDT -Python $Python
+        throw 'ETH_FULL_HISTORY_BLOCKED_2017_09_GAP'
     }
     Invoke-Step 'nine-continue' (-not $NineContinue) {
-        & $shell -NoProfile -NonInteractive -File (Join-Path $tools 'ATLAS-WAREHOUSE-NINE.ps1') -Continue -Python $Python
+        throw 'ETH_FULL_HISTORY_BLOCKED_2017_09_GAP'
     }
     Invoke-Step 'research-backtest' ([bool]$SkipBacktest) {
         & $Python -I -B (Join-Path $tools 'btc_research_backtest.py') --root $root --out $research

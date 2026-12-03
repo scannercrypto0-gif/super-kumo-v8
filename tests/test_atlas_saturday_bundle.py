@@ -25,8 +25,13 @@ def test_saturday_bundle_has_only_opt_in_network_steps():
     for name in ('NineTrial', 'NineFullEth', 'NineContinue', 'CapturePublicFred'):
         assert f'[switch]${name}' in text and f'(-not ${name})' in text
     assert '--capture-public-fred' in text
-    assert 'path.resolve(strict=False) != path' in text
-    assert text.index("throw 'ATLAS_REAL_PATH_REQUIRED'") < text.index('New-Item')
+    runtime = SCRIPT.with_name('atlas-owner-runtime.ps1').read_text()
+    assert 'path.resolve(strict=False) != path' in runtime
+    assert 'Get-FileHash -LiteralPath $Python' in runtime
+    assert 'status --porcelain=v1 --untracked-files=all --ignored' in runtime
+    assert text.index('Assert-AtlasRuntime $tools') < text.index('New-Item')
+    assert text.index('ETH_FULL_HISTORY_BLOCKED_2017_09_GAP') < text.index('New-Item')
+    assert text.index('trial --preflight-only') < text.index('New-Item')
 
 
 def test_real_powershell_step_propagates_exit_and_stops_later_steps():
