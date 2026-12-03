@@ -90,8 +90,7 @@ def register_qualified(authorization_path, authorization_pin, *, trust_pin,
 
 
 def verify_qualified_scope(authorization_path, authorization_pin, *, trust_pin,
-                           trust_approval_path=None, trust_approval_pin=None, now_ms=None,
-                           temporary_root=None):
+                           trust_approval_path=None, trust_approval_pin=None, now_ms=None):
     """Register a prospective Factory result only under independently verified approvals.
 
     The witness bundle is a prerequisite. Separate Audit and owner signatures
@@ -129,8 +128,8 @@ def verify_qualified_scope(authorization_path, authorization_pin, *, trust_pin,
     need(type(trust) is dict and set(trust) == {*ROLES, "audit"}
          and len({public_key_identity(key) for key in trust.values()}) == len(trust),
          "QUALIFIED_INDEPENDENT_ROLES")
-    audit = verify_signature("audit", authorization["audit"], trust["audit"], temporary_root=temporary_root)
-    owner = verify_signature("owner", authorization["owner"], trust["owner"], temporary_root=temporary_root)
+    audit = verify_signature("audit", authorization["audit"], trust["audit"])
+    owner = verify_signature("owner", authorization["owner"], trust["owner"])
     need(type(audit) is dict and audit.get("decision") == "ACCEPTED_REAL_PROSPECTIVE_PIT_OOS"
          and audit.get("factory_result_sha256") == authorization["factory_result_sha256"]
          and audit.get("plan_sha256") == authorization["plan_sha256"]
@@ -172,8 +171,7 @@ def verify_qualified_scope(authorization_path, authorization_pin, *, trust_pin,
     need(len(plan_raw) <= 65536 and sha256(plan_raw).hexdigest() == authorization["plan_sha256"],
          "QUALIFIED_PLAN_PIN")
     role_trust = {role: trust[role] for role in ROLES}
-    proof = verify_bundle(bundle, role_trust, sha256(_canonical(role_trust)).hexdigest(), plan_raw,
-                          temporary_root=temporary_root)
+    proof = verify_bundle(bundle, role_trust, sha256(_canonical(role_trust)).hexdigest(), plan_raw)
     need(proof["status"] == "SIGNED_PROOF_CONTRACT_VERIFIED_RELATIVE_TO_SUPPLIED_PINS"
          and proof["bundle_sha256"] == authorization["bundle_sha256"]
          and proof["plan_sha256"] == authorization["plan_sha256"], "REAL_PIT_OOS_BLOCKED")

@@ -48,11 +48,11 @@ def public_key_identity(pem):
     return der
 
 
-def verify_signature(role, receipt, key, *, temporary_root=None):
+def verify_signature(role, receipt, key):
     need(set(receipt) == {"role", "payload", "signature"} and receipt["role"] == role, "RECEIPT_ROLE")
     signature = base64.b64decode(receipt["signature"], validate=True)
     need(len(signature) == 64, "ED25519_SIGNATURE_SIZE")
-    with tempfile.TemporaryDirectory(prefix="atlas-public-proof-", dir=temporary_root) as folder:
+    with tempfile.TemporaryDirectory(prefix="atlas-public-proof-") as folder:
         root = Path(folder)
         (root / "key.pem").write_text(key, encoding="ascii")
         (root / "message").write_bytes(canonical({"role": role, "payload": receipt["payload"]}))
@@ -65,13 +65,13 @@ def verify_signature(role, receipt, key, *, temporary_root=None):
     return receipt["payload"]
 
 
-def verify_bundle(bundle, trust, expected_trust_sha, plan_raw, *, temporary_root=None):
+def verify_bundle(bundle, trust, expected_trust_sha, plan_raw):
     """Return integrity/chronology relative to caller pins, never PIT or OOS acceptance."""
     need(sha(canonical(trust)) == expected_trust_sha, "EXTERNAL_TRUST_PIN")
     need(set(trust) == set(ROLES) == set(bundle), "PROOF_POPULATION")
     need(len({public_key_identity(key) for key in trust.values()}) == len(ROLES), "INDEPENDENT_ROLE_KEYS")
     owner, witness, release, received, custody = (
-        verify_signature(role, bundle[role], trust[role], temporary_root=temporary_root) for role in ROLES)
+        verify_signature(role, bundle[role], trust[role]) for role in ROLES)
     owner_fields = {"decision", "authority", "plan_sha256", "source_sha256", "rights_sha256",
                     "terms_version", "rights_use", "terms_from_ms", "terms_until_ms",
                     "approval_ms", "first_open_ms", "train_end_ms", "validation_start_ms",

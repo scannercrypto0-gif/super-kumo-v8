@@ -11,6 +11,7 @@ import json
 from pathlib import Path
 import shutil
 import sys
+import tempfile
 
 if __name__ == '__main__':
     sys.dont_write_bytecode = True
@@ -211,12 +212,11 @@ def _events(definition, policy, bars, snapshots, run_sha):
     return events
 
 
-def _registered(job, *, temporary_root=None):
+def _registered(job):
     receipt, output = verify_qualified_scope(
         job['authorization'], job['authorization_sha256'], trust_pin=job['trust_sha256'],
         trust_approval_path=job['owner_trust_approval'],
         trust_approval_pin=job['owner_trust_approval_sha256'],
-        temporary_root=temporary_root,
     )
     recorded = read(output / (job['authorization_sha256'] + '.json'), job['registration_sha256'])
     need(recorded == receipt and recorded['status'] == 'REGISTERED_QUALIFIED_PAPER',
@@ -256,12 +256,12 @@ def _publish_events(output, events, verify_inventory):
         durable_replace(pending, path)
 
 
-def _run(job, *, dry_run, temporary_root=None):
+def _run(job, *, dry_run):
     need(type(job) is dict and set(job) == JOB_FIELDS and
          job['schema'] == 'aql.atlas.paper-runner-job.v1', 'JOB_SCHEMA')
     start, end = job['start_ms'], job['end_ms']
     _window(start, end)
-    registration, output, policy = _registered(job, temporary_root=temporary_root)
+    registration, output, policy = _registered(job)
     definition = StrategyDefinition.from_dict(job['definition'], registry=IndicatorRegistryV2())
     need(definition.digest == registration['strategy_sha256'], 'EXACT_STRATEGY_VERSION_REQUIRED')
     warehouse = HistoricalWarehouse(job['warehouse_root'], test_root=True)
@@ -314,7 +314,14 @@ def run(job_path, job_pin, *, dry_run):
         owner_path(authorization[key])
     for path in authorization['protected_roots']:
         owner_path(path)
-    return _run(job, dry_run=dry_run, temporary_root=job_path.parent)
+    # The existing single-process verifier uses tempfile for its public proof
+    # scratch files. Scope its directory for this owner operation.
+    previous = tempfile.tempdir
+    tempfile.tempdir = str(job_path.parent)
+    try:
+        return _run(job, dry_run=dry_run)
+    finally:
+        tempfile.tempdir = previous
 
 
 def main():
