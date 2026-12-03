@@ -108,3 +108,10 @@ def test_synthetic_warehouse_to_paper_journal_and_secretary_wait(qualified_job, 
     assert btc_research_backtest.inventory(source) == before
     assert atlas_paper_report_bridge.reconcile(dry, journal_path,
                                               expected_report_sha256=report_pin) == readback
+
+
+def test_invalid_external_report_pin_refuses_before_journal_access(tmp_path):
+    journal = tmp_path / 'btc-paper-position-events.jsonl'
+    with pytest.raises(ValueError, match='REPORT_EXTERNAL_PIN'):
+        atlas_paper_report_bridge.reconcile({}, journal, expected_report_sha256='0' * 64)
+    assert not journal.exists()
