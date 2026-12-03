@@ -62,6 +62,7 @@ def performance(backtest, points, *, minimum_trades=20):
                              max_drawdown=str(drawdown), minimum_sample_met=count >= minimum_trades)
                  for state, (count, equity, _, drawdown) in groups.items()}
     report = dict(schema=REPORT_SCHEMA, status='RESEARCH_ONLY', orders=0, trading_authority='NONE',
+                  label='descriptive, in-sample, no promotion', promotion=False,
                   method='compound in-state closed-trade returns; drawdown at state trade closes',
                   minimum_trades=minimum_trades, by_state=breakdown, entry_snapshots=snapshots,
                   source_report_sha256=backtest['report_sha256'],
