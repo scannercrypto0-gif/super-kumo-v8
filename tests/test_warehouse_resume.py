@@ -90,15 +90,26 @@ def crash_worker(root, symbol, stage, resilient):
     ('BTCUSDT', 'downloaded', False),
     ('ETHUSDT', 'mid-ingest', True),
 ])
-def test_resume_after_process_death(tmp_path, symbol, stage, resilient):
+def test_resume_after_process_death(tmp_path, monkeypatch, symbol, stage, resilient):
     root = tmp_path / 'interrupted'
+    repo = Path(__file__).resolve().parents[1]
+    # The full suite adds pinned historical trees to its own sys.path.
+    # The crash worker must import the checkout under test.
+    historical = tmp_path / 'historical'
+    (historical / 'aql').mkdir(parents=True)
+    (historical / 'aql' / '__init__.py').write_text(
+        "raise AssertionError('crash worker imported the historical tree')\n", encoding='utf-8')
+    monkeypatch.syspath_prepend(str(historical))
+    worker_paths = [str(repo / 'src'), str(repo)]
+    if inherited := os.environ.get('PYTHONPATH'):
+        worker_paths.append(inherited)
     result = subprocess.run(
         [sys.executable, '-B', '-c',
          'import runpy, sys; runpy.run_path(sys.argv[1])["crash_worker"]('
          'sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5] == "True")',
          str(Path(__file__).resolve()), str(root), symbol, stage, str(resilient)],
-        env=dict(os.environ, PYTHONPATH=os.pathsep.join(
-            [str(Path(__file__).resolve().parent), *sys.path])),
+        cwd=repo,
+        env=dict(os.environ, PYTHONPATH=os.pathsep.join(worker_paths)),
         capture_output=True, text=True, timeout=60,
     )
     assert result.returncode == 73, result.stderr
