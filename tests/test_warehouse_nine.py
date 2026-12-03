@@ -17,7 +17,7 @@ def setup(tmp_path):
         btc.import_archive(raw, checksum, KEY, observed_ms=START + DAY)
     private = tmp_path / 'private'
     private.mkdir()
-    (private / 'warehouse-authority.json').write_text(json.dumps(nine.AUTHORITY))
+    (private / 'warehouse-gap-authority.json').write_text(json.dumps(nine.AUTHORITY))
     return root, btc
 
 
@@ -40,7 +40,7 @@ def test_eth_trial_then_failure_on_third_symbol_stops_and_resumes(tmp_path, setu
         def __init__(self, symbol):
             self.symbol = symbol
             self.archive = KEY.replace('BTCUSDT', symbol)
-            self.raw, self.checksum = fixture(key=self.archive)
+            self.raw, self.checksum = fixture(key=self.archive, missing=(7,))
 
         def discover(self, **_):
             return [dict(key=self.archive, size=len(self.raw), start_ms=START, end_ms=START + DAY)]
@@ -73,13 +73,15 @@ def test_eth_trial_then_failure_on_third_symbol_stops_and_resumes(tmp_path, setu
     retry = nine.execute(tmp_path, mode='continue',
                          symbols=('BNBUSDT', 'XRPUSDT', 'SOLUSDT'), **kwargs)
     assert retry['status'] == 'PASS'
+    assert all(item['gap_status'] == 'ACQUIRED_WITH_GAPS' and item['missing_candles'] == 1
+               and item['full_history_verified'] is False for item in retry['symbol_reports'])
     assert downloaded.count('BNBUSDT') == 1
     assert downloaded.count('XRPUSDT') == 2
     assert downloaded[-1] == 'SOLUSDT'
     assert retry['symbol_reports'][1]['transport_interruptions'] == 1
     assert owned(btc) == before
     assert (lock.stat().st_ino, lock.stat().st_mtime_ns) == lock_before
-    marker = tmp_path / 'reports' / 'warehouse-nine-eth-trial.json'
+    marker = tmp_path / 'reports' / 'warehouse-nine-eth-gap-trial.json'
     body = json.loads(marker.read_bytes())
     body['authority_sha256'] = '0' * 64
     marker.write_bytes(nine.canonical(body))
@@ -135,7 +137,7 @@ def test_owner_launchers_pin_e_and_disable_python_bytecode():
         assert "Test-Path -LiteralPath 'E:\\'" in text and '$Python -I -B' in text and 'Assert-AtlasRuntime' in text
 
 
-def test_trial_refuses_trailing_missing_minutes(tmp_path, setup):
+def test_trial_accepts_and_records_trailing_missing_minutes(tmp_path, setup):
     _, _btc = setup
     archive = KEY.replace('BTCUSDT', 'ETHUSDT')
     raw, manifest = fixture(key=archive, count=1439)
@@ -153,8 +155,9 @@ def test_trial_refuses_trailing_missing_minutes(tmp_path, setup):
     result = nine.execute(tmp_path, mode='trial', factory=warehouse,
                           source_factory=lambda **_: TruncatedDay(),
                           free_space=lambda _: 2*nine.RESERVE_BYTES, now_ms=START + DAY)
-    assert result['reason'] == 'ETH_TRIAL_TRAILING_MINUTES_MISSING'
-    assert not (tmp_path / 'reports' / 'warehouse-nine-eth-trial.json').exists()
+    assert result['status'] == 'PASS'
+    assert result['symbol_reports'][0]['missing_candles'] == 1
+    assert (tmp_path / 'reports' / 'warehouse-nine-eth-gap-trial.json').exists()
 
 
 
@@ -179,12 +182,6 @@ def test_holdout_checked_before_discovery_and_archive_requests():
     nine.bounded_listing(source, cutoff, 'ETHUSDT')
     with pytest.raises(ValueError, match='NINE_ELIGIBLE_LISTING_EMPTY'):
         source.discover(now_ms=cutoff + DAY)
-
-
-@pytest.mark.parametrize('mode', ['backfill', 'continue'])
-def test_owner_session_refuses_known_eth_gap(mode):
-    with pytest.raises(ValueError, match='ETH_FULL_HISTORY_BLOCKED_2017_09_GAP'):
-        nine.owner_session_scope(mode)
 
 
 @pytest.mark.parametrize('mode', ['report', 'trial'])
@@ -247,3 +244,36 @@ def test_report_refuses_undated_quarantine_without_reading_payload(tmp_path, set
     with pytest.raises(ValueError, match='NINE_QUARANTINE_ZIP_WINDOW_UNKNOWN'):
         nine.execute(tmp_path, mode='report', symbols=('ETHUSDT',), factory=warehouse,
                      free_space=lambda _: 2*nine.RESERVE_BYTES)
+
+
+def test_monthly_gap_does_not_fetch_duplicate_daily_to_repair(tmp_path, setup):
+    from datetime import datetime, timezone
+
+    monthly_key = 'data/spot/monthly/klines/ETHUSDT/1m/ETHUSDT-1m-2024-01.zip'
+    daily_key = KEY.replace('BTCUSDT', 'ETHUSDT')
+    end = int(datetime(2024, 2, 1, tzinfo=timezone.utc).timestamp() * 1000)
+    raw, manifest = fixture(key=monthly_key, count=12, missing=(6,))
+
+    class Publisher:
+        symbol = 'ETHUSDT'
+        authority = nine.AUTHORITY
+
+        def discover(self, *, now_ms):
+            store = warehouse(setup[0], symbol='ETHUSDT')
+            pin = nine.seal(nine.gap_registry.contract_bytes())
+            assert store.path(f'catalog/{pin}.gap-contract.json').is_file()
+            return [dict(key=monthly_key, size=len(raw), start_ms=START, end_ms=end),
+                    dict(key=daily_key, size=len(raw), start_ms=START, end_ms=START+DAY)]
+
+        def acquire(self, store, key, *, expected_size):
+            assert key == monthly_key
+            return store.write_once('raw/monthly-fixture.zip', raw), manifest
+
+    result = nine.execute(tmp_path, mode='trial', factory=warehouse,
+                          source_factory=lambda **_: Publisher(),
+                          free_space=lambda _: 2*nine.RESERVE_BYTES, now_ms=end)
+    assert result['status'] == 'PASS'
+    item = result['symbol_reports'][0]
+    assert item['one_minute_rows'] == 11
+    assert item['missing_candles'] == (end-START)//60_000 - 11
+    assert item['gap_status'] == 'ACQUIRED_WITH_GAPS'

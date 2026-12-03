@@ -13,6 +13,7 @@ if __name__ == '__main__':
     sys.path[:0] = [str(REPO / 'src'), str(REPO)]
 
 from aql.warehouse.engine import DAY, HistoricalWarehouse
+from aql.warehouse.gap_catalog import known_gaps
 from aql.warehouse.storage import canonical, need, seal
 from research_wp_r0.ema_development_replay import replay_ema_development
 from tools.atlas_holdout import HOLDOUT_START_MS
@@ -49,6 +50,8 @@ def read_slice(warehouse, start, end):
          'PIPELINE_HOLDOUT_REFUSED')
     need(warehouse.symbol == SYMBOL and START <= start < end <= END
          and start % MINUTE == end % MINUTE == 0, 'PIPELINE_BTC_WINDOW_SCOPE')
+    registered = known_gaps(SYMBOL, start, end)
+    need(not registered, f'SOURCE_GAP_REGISTERED {registered}')
     bars, gaps = [], []
     cursor = start
     for day in range(start // DAY * DAY, end, DAY):

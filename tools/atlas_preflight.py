@@ -10,6 +10,9 @@ from shutil import disk_usage
 import subprocess
 import sys
 
+NINE_STEPS = {'trial': ('trial', ()), 'full-eth': ('backfill', ('ETHUSDT',)),
+              'continue': ('continue', ())}
+
 REPO = Path(__file__).resolve().parents[1]
 if __name__ == '__main__':
     sys.dont_write_bytecode = True
@@ -24,7 +27,7 @@ from tools.atlas_holdout import HOLDOUT_START_MS
 from tools.btc_pipeline_proof import END, START, read_slice
 from tools.btc_market_chunks import read_points
 from tools.merge_readiness.run_acceptance import verify_accepted_core_bytes
-from tools.warehouse_nine import check_prerequisites, owner_session_scope
+from tools.warehouse_nine import check_prerequisites
 
 
 def local_checkout(repo, expected_head):
@@ -95,10 +98,11 @@ def entrypoints(repo, steps):
     launchers = ['tools/ATLAS-SATURDAY-BUNDLE.ps1', 'tools/atlas-owner-runtime.ps1']
     modules = ['tools/atlas_preflight.py', 'tools/atlas_holdout.py',
                'tools/merge_readiness/run_acceptance.py']
-    if 'trial' in steps:
+    if NINE_STEPS.keys() & set(steps):
         launchers += ['tools/ATLAS-WAREHOUSE-AUTH.ps1', 'tools/ATLAS-WAREHOUSE-NINE.ps1']
         modules += ['tools/warehouse_nine.py', 'src/aql/warehouse/runner.py',
-                    'src/aql/warehouse/resume.py', 'src/aql/warehouse/source.py']
+                    'src/aql/warehouse/resume.py', 'src/aql/warehouse/source.py',
+                    'src/aql/warehouse/gap_registry.py', 'src/aql/warehouse/september_correction.py']
     if 'backtest' in steps:
         modules += ['tools/atlas_daily_health_evidence.py', 'tools/btc_pipeline_proof.py',
                     'tools/btc_research_backtest.py', 'src/aql/warehouse/research_inventory.py']
@@ -112,17 +116,18 @@ def entrypoints(repo, steps):
     return 'PASS', 'selected launchers and Python dependencies present'
 
 
-def trial_prerequisites(atlas):
-    owner_session_scope('trial')
-    check_prerequisites(atlas, 'trial')
-    return 'PASS', 'scoped ETH authority, writer lock, reserve and retained archive census verified'
+def nine_prerequisites(atlas, step):
+    mode, symbols = NINE_STEPS[step]
+    check_prerequisites(atlas, mode, symbols=symbols)
+    return 'PASS', 'scoped authority, required ETH evidence and retained archive census verified'
 
 
 def run(atlas, *, steps, expected_head, repo=REPO, collector=(None,) * 5):
     if not atlas.is_dir():
         print('FAIL E: E_DRIVE_OR_ATLAS_MISSING')
         return 2
-    need(steps and set(steps) <= {'trial', 'backtest', 'fred'}, 'PREFLIGHT_STEP_SCOPE')
+    need(steps and set(steps) <= {'backtest', 'fred', *NINE_STEPS}
+         and len(NINE_STEPS.keys() & set(steps)) <= 1, 'PREFLIGHT_STEP_SCOPE')
     checks = [
         ('E:', lambda: disk(atlas)),
         ('Holdout', lambda: ('PASS' if HOLDOUT_START_MS == 1795392000000 else 'FAIL',
@@ -131,8 +136,9 @@ def run(atlas, *, steps, expected_head, repo=REPO, collector=(None,) * 5):
         ('pinned files', lambda: ('PASS', f"{verify_accepted_core_bytes()['exact_accepted_files']} accepted files matched")),
         ('entry points', lambda: entrypoints(repo, steps)),
     ]
-    if 'trial' in steps:
-        checks.append(('ETH trial', lambda: trial_prerequisites(atlas)))
+    for step in NINE_STEPS.keys() & set(steps):
+        label = 'ETH trial' if step == 'trial' else step
+        checks.append((label, lambda: nine_prerequisites(atlas, step)))
     if 'backtest' in steps:
         checks.extend([
             ('collector evidence', lambda: collector_evidence(collector)),
@@ -156,7 +162,7 @@ def atlas_path(value):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--step', action='append', required=True, choices=('trial', 'backtest', 'fred'))
+    parser.add_argument('--step', action='append', required=True, choices=(*NINE_STEPS, 'backtest', 'fred'))
     parser.add_argument('--expected-head', required=True)
     parser.add_argument('--python-sha256', required=True)
     parser.add_argument('--collector-state')

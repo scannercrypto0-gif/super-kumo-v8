@@ -30,9 +30,10 @@ def test_saturday_bundle_has_only_opt_in_network_steps():
     assert 'Get-FileHash -LiteralPath $Python' in runtime
     assert 'status --porcelain=v1 --untracked-files=all --ignored' in runtime
     assert text.index('Assert-AtlasRuntime $tools') < text.index('New-Item')
-    assert text.index('ETH_FULL_HISTORY_BLOCKED_2017_09_GAP') < text.index('New-Item')
+    assert text.index('SELECT_ONE_NINE_COIN_PHASE') < text.index('New-Item')
+    assert 'ETH_FULL_HISTORY_BLOCKED_2017_09_GAP' not in text
     assert text.index("throw 'PREFLIGHT_BASE_REQUIREMENTS'") < text.index('New-Item')
-    for step in ('trial', 'fred', 'backtest'):
+    for step in ('trial', 'full-eth', 'continue', 'fred', 'backtest'):
         assert f"@('--step', '{step}')" in text
 
 

@@ -1,28 +1,56 @@
-# Nine-coin warehouse scope
+# Warehouse gap registry
 
-Saturday is limited to the bounded ETH trial and offline reporting. The
-publisher's September 2017 ETH data contains a close-time anomaly and a
-420-minute gap. ETH_DECISION remains PENDING. Full ETH and the remaining
-eight stop with `ETH_FULL_HISTORY_BLOCKED_2017_09_GAP` before discovery,
-download or writing. An accepted gap-free source and a separately reviewed
-release would be required to change this outcome. The trial confers no
-authority to continue.
+Owner decision on 2026-12-03 at 21:07 Riyadh, reaffirmed at 21:11,
+sets `ETH_DECISION=ACCEPT_AND_DOCUMENT_GAPS`. September 2017 ETH has
+420 missing minutes and a malformed close time at native CSV line 8160.
+Only the existing exact-byte derivation can correct that field. The ZIP
+and publisher checksum are preserved, the derivative carries its own
+local checksum and the 420 candles remain missing. A gap does not stop
+acquisition. Publisher checksum, schema and conflict errors still stop it.
 
-Both launchers require the approved full checkout SHA and the SHA-256 of the
-actual Python executable under E:/ATLAS. The owner attests the three exact
-public-archive references before creating the immutable authority record
-under E:/ATLAS/private. Only data.binance.vision HTTPS is in scope. If that
-host does not provide a compatible XML listing, the trial stops before
-downloading ZIPs. Same-host listing support is unverified.
+## Storage and evidence
 
-Report and acquisition reject any shard or catalog archive that reaches
-past the exclusive Holdout boundary and any quarantined ZIP whose period
-cannot be established from trusted metadata. They also stop on a pending archive
-commit before parsing the intent, source ZIP or staged shard. Preserve all
-pending files and leave that symbol stopped until a separately reviewed
-recovery verifies their eligibility. On an ordinary transport interruption
-without a pending commit, rerun the identical trial command. Preserve
-integrity quarantine and stop on any detected gap.
+- The static section catalog lists BTC, top alts, AI, meme, DeFi and
+  oracles. A coin may belong to several sections and has one raw store.
+  Section membership is metadata. Only the existing nine-symbol
+  acquisition list is enabled. Membership has no market-ranking dependency.
+- Before discovery for a coin, its warehouse locks a content-addressed
+  catalog contract with the section membership, known publisher incidents,
+  Holdout, and warning threshold. Its verified coverage ledger points to
+  this contract and to each original archive and checksum by SHA-256.
+  The contract seeds the known September 2017 BTC and ETH incidents.
+  Existing host data is discovered when acquired or verified by the runner.
+  The previously reported BTC count of 35 gaps has no pinned range export
+  in this checkout and is carried as an inventory note.
+- A published ledger consists of `catalog/<sha256>.gap-registry.json`,
+  `receipts/<sha256>.gap-registry.txt`, and the sealed current pointer at
+  `catalog/gap-registry.current`. It carries the coin, section keys,
+  stored range and row count, contiguous stored and missing sections,
+  and each gap's UTC bounds, missing candle count and source keys.
+  Range ends are exclusive. A leading or trailing absence is recorded
+  as missing coverage, including a possible pre-inception prefix.
+  `repair_status` and `fill_source` are empty. This release adds no
+  second source, interpolation, gap repair, or candle-filling job.
+- `ACQUIRED_WITH_GAPS` and `ACQUIRED_NO_GAPS` describe exhaustion of
+  the eligible publisher listing. `PARTIAL` covers only committed
+  archive bounds. `full_history_verified` retains the strict contiguous
+  coverage definition. Gaps at or above 1% of the coin's registered
+  range or a requested window generate `WARNING_GAP_RATIO`.
 
-Use the [Saturday runbook](saturday-runbook.md) on the integrated bundle
-checkout. Do not use the legacy downloader to bypass a Saturday STOP.
+## Research
+
+Native queries of the nine alt stores require a verified current ledger
+and refuse registered overlaps. Use
+`aql.warehouse.gap_research.research_sections` to read a bounded window as
+independent contiguous sections with explicit gaps and a window warning.
+`ema_sections` restarts warm-up for every section and discards decisions
+whose next fill would leave that section. Consumers should preserve the
+section boundaries. The existing BTC proof on its fixed contiguous
+window checks the static known-incident registry and retains its strict
+completeness check on every native minute. This release does not move
+or rewrite the legacy BTC store to catalogue historical ranges.
+
+For operators, use the [Saturday runbook](saturday-runbook.md). Pending
+commits, undated quarantine ZIPs, and archive or shard ranges crossing
+Holdout still stop before payload reads. Same-host publisher XML support
+and owner-device execution are unverified.

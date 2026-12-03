@@ -86,19 +86,24 @@ def retained_minutes_covered(warehouse, minutes):
     return all(period_covered(warehouse, start, end) for start, end in ranges)
 
 
-def run(warehouse, source, *, now_ms, archive_limit=12, daily_only=False, recheck_publisher=False, progress=None, clock_ms=None, continue_on_source_error=False, source_plan=None, recheck_rejected=False, trial=False, admission_check=None):
+def run(warehouse, source, *, now_ms, archive_limit=12, daily_only=False, recheck_publisher=False, progress=None, clock_ms=None, continue_on_source_error=False, source_plan=None, recheck_rejected=False, trial=False, admission_check=None, document_gaps=False):
     need(getattr(source, 'symbol', DEFAULT_SYMBOL) == warehouse.symbol,
          'WAREHOUSE_SOURCE_SYMBOL_MISMATCH')
     if continue_on_source_error:
-        need(admission_check is None, 'ADMISSION_CHECK_REQUIRES_STRICT_RUNNER')
+        need(admission_check is None and not document_gaps, 'ADMISSION_CHECK_REQUIRES_STRICT_RUNNER')
         from .resilient import run as resilient_run
         return resilient_run(warehouse, source, now_ms=now_ms, archive_limit=archive_limit,
             daily_only=daily_only, recheck_publisher=recheck_publisher,
             progress=progress, clock_ms=clock_ms, source_plan=source_plan, recheck_rejected=recheck_rejected, trial=trial)
     need(source_plan is None, 'EXACT_PLAN_REQUIRES_RESILIENT_RUNNER')
     need(type(archive_limit) is int and 1 <= archive_limit <= 10000, 'ARCHIVE_RUN_BOUND')
+    need(not document_gaps or (warehouse.symbol != DEFAULT_SYMBOL and admission_check is not None),
+         'GAP_ACQUISITION_SCOPE')
     with backfill_writer(warehouse, catalog_index, trial=trial,
                          admission_check=admission_check) as (checkpoint, index):
+        if document_gaps:
+            from .gap_registry import lock_contract
+            lock_contract(warehouse)
         listing = source.discover(now_ms=now_ms)
         for item in listing:
             archive_window(item["key"], symbol=warehouse.symbol)
@@ -112,13 +117,16 @@ def run(warehouse, source, *, now_ms, archive_limit=12, daily_only=False, rechec
         monthly = [r for r in listing if '/monthly/' in r['key']]
         latest_month = max((r['end_ms'] for r in monthly), default=0)
         daily = [r for r in listing if '/daily/' in r['key']]
-        allowed_gaps = admitted_gap_ranges(warehouse,index)
+        allowed_gaps = [] if document_gaps else admitted_gap_ranges(warehouse,index)
         admitted = [c for records in index.values() for c in records]
         inception = min((c['first_open_ms'] for c in admitted),default=None)
         # Monthly first. Daily candidates fill only genuine remaining coverage;
         # known source boundaries and the authorized gap are never fabricated.
         candidates = [] if daily_only else list(monthly)
         for row in daily:
+            if document_gaps and any(m['start_ms'] <= row['start_ms'] and row['end_ms'] <= m['end_ms']
+                                     for m in monthly):
+                continue  # A monthly partition is not backfilled from duplicate daily listings.
             if row['start_ms'] >= latest_month or not period_covered(warehouse,
                     row['start_ms'],row['end_ms'],inception=inception,permitted_gaps=allowed_gaps):
                 candidates.append(row)
@@ -159,8 +167,14 @@ def run(warehouse, source, *, now_ms, archive_limit=12, daily_only=False, rechec
                 path, checksum = acquire_archive(source, warehouse, item)
                 imported_at = clock_ms() if clock_ms else now_ms
                 need(type(imported_at) is int and imported_at >= now_ms,'BACKFILL_CLOCK_REGRESSION')
-                result = warehouse.import_archive(path.read_bytes(), checksum, item['key'],
-                                                  observed_ms=imported_at)
+                raw = path.read_bytes()
+                derivation = None
+                if document_gaps:
+                    from .september_correction import ETH_KEY, ETH_ZIP_PIN, prepare_eth_archive
+                    if item['key'] == ETH_KEY and seal(raw) == ETH_ZIP_PIN:
+                        raw, checksum, derivation = prepare_eth_archive(warehouse, raw, checksum)
+                result = warehouse.import_archive(raw, checksum, item['key'],
+                                                  observed_ms=imported_at, derivation=derivation)
                 results.append(result)
                 record = json.loads(warehouse.path(f"catalog/{result['source_sha256']}.json").read_bytes())
                 index.setdefault(item['key'],[]).append(record)
@@ -173,7 +187,7 @@ def run(warehouse, source, *, now_ms, archive_limit=12, daily_only=False, rechec
                 if path is not None and str(exc) == 'NATIVE_TIME_OR_MARKET_FIELDS':
                     from .diagnose import diagnose_archive
                     failure['native_diagnostic'] = diagnose_archive(path.read_bytes(),checksum,
-                        item['key'],observed_ms=now_ms)
+                        item['key'], observed_ms=now_ms, symbol=warehouse.symbol)
                 warehouse.document('quarantine', failure)
                 failures.append(failure)
                 # Stop on storage, conflict or integrity errors, preserve partial
@@ -221,6 +235,9 @@ def run(warehouse, source, *, now_ms, archive_limit=12, daily_only=False, rechec
                       full_history_verified=full,
                       history_scope='FIRST_ROW_OF_EARLIEST_LISTED_ARCHIVE_TO_LAST_PUBLISHED_CLOSED_PERIOD',
                       daily_scheduler='NOT_MODIFIED_BY_RUNNER')
+        if document_gaps and report['one_minute_rows']:
+            from .gap_registry import publish
+            report['gap_registry_sha256'] = publish(warehouse, report, complete=exhausted)
         warehouse.document('receipts', report)
         return report
 

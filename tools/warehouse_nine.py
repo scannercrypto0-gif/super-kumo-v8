@@ -18,6 +18,9 @@ if __name__ == '__main__':
 
 from aql.research_warehouse_plan import CAP_BYTES, RESERVE_BYTES
 from aql.warehouse.commit import INTENT
+from aql.warehouse import gap_registry
+from aql.warehouse.gap_catalog import KNOWN_PROBLEMS, KNOWN_STORE_NOTES, SECTION_COINS
+from aql.warehouse import september_correction as september
 from aql.warehouse.resume import BackfillProgress, PROGRESS
 from aql.warehouse.engine import DAY, HistoricalWarehouse
 from aql.warehouse.runner import catalog_index, run
@@ -32,7 +35,7 @@ SYMBOLS = ('ETHUSDT', 'BNBUSDT', 'XRPUSDT', 'SOLUSDT', 'TRXUSDT',
            'DOGEUSDT', 'ADAUSDT', 'LINKUSDT', 'XLMUSDT')
 AUTHORITY = {
     'bulk_download_ref': 'Owner WhatsApp, 2026-12-02 16:49 and 2026-12-03 14:50 Riyadh: top ten spot coins; ETH trial first, then nine non-BTC histories.',
-    'source_rights_ref': 'Owner WhatsApp, 2026-12-02 16:45 Riyadh: public Binance Vision spot archives, subject to verified checksums and gap refusal.',
+    'source_rights_ref': 'Owner WhatsApp, 2026-12-02 16:45 Riyadh: public Binance Vision spot archives, verified checksums; owner decision 2026-12-03 21:07 Riyadh accepts documented gaps without filling.',
     'network_permission_ref': 'Owner WhatsApp, 2026-12-03 14:50 Riyadh: public spot 1m archives via https://data.binance.vision only.',
 }
 
@@ -68,22 +71,48 @@ def requested_symbols(mode, symbols):
     return tuple(symbol for symbol in SYMBOLS if symbol in selected)
 
 
-def compact_report(store, report):
-    quarantined = []
+def recognized_eth_rejection(store, row):
+    if store.symbol != september.ETH_SYMBOL:
+        return False
+    diagnostic = row.get('native_diagnostic') or row
+    if (row.get('key', diagnostic.get('source_key')) != september.ETH_KEY
+            or row.get('reason', diagnostic.get('validator_error')) != 'NATIVE_TIME_OR_MARKET_FIELDS'
+            or diagnostic.get('source_zip_sha256') != september.ETH_ZIP_PIN
+            or diagnostic.get('checksum_sha256') != september.ETH_CHECKSUM_PIN):
+        return False
+    raw = store.path(f'raw/{september.ETH_ZIP_PIN}.zip')
+    checksum = store.path(f'raw/{september.ETH_CHECKSUM_PIN}.CHECKSUM')
+    need(raw.stat().st_size <= MAX_ZIP and checksum.stat().st_size <= 512,
+         'NINE_ETH_ANOMALY_EVIDENCE_BOUND')
+    # Re-derive from retained publisher bytes. The old diagnostic may have
+    # failed to localize ETH, but neither it nor its disposition is rewritten.
+    september.derive_eth(raw.read_bytes(), checksum.read_bytes())
+    return True
+
+
+def quarantine_census(store):
+    total = interrupted = documented = 0
     for path in store.path('quarantine').glob('*.json'):
+        need(path.stat().st_size <= 8 * 1024 * 1024, 'NINE_QUARANTINE_BOUND')
         body = path.read_bytes()
         need(path.stem == seal(body), 'NINE_QUARANTINE_DIGEST')
-        quarantined.append(json.loads(body))
-    interrupted = sum(
-        row.get('error_type') in {'ConnectionResetError', 'TimeoutError', 'URLError', 'ConnectionAbortedError'}
-        or row.get('reason') == 'DOWNLOAD_INTERRUPTED'
-        for row in quarantined
-    )
+        row = json.loads(body)
+        total += 1
+        if (row.get('error_type') in {'ConnectionResetError', 'TimeoutError', 'URLError', 'ConnectionAbortedError'}
+                or row.get('reason') == 'DOWNLOAD_INTERRUPTED'):
+            interrupted += 1
+        elif recognized_eth_rejection(store, row):
+            documented += 1
+    return dict(quarantine_records=total, transport_interruptions=interrupted,
+                documented_eth_anomaly_records=documented,
+                integrity_quarantine_records=total-interrupted-documented)
+
+
+def compact_report(store, report):
     return dict(symbol=store.symbol, first_open_ms=report['stored_first_open_ms'],
                 last_open_ms=report['stored_last_open_ms'], one_minute_rows=report['one_minute_rows'],
                 gaps=report['internal_gaps'], archive_boundary_missing=report['archive_boundary_missing_ranges'],
-                quarantine_records=len(quarantined), transport_interruptions=interrupted,
-                integrity_quarantine_records=len(quarantined) - interrupted,
+                **quarantine_census(store),
                 quarantine_zip_count=report['quarantined_checksum_candidates'],
                 duplicate_source_rows=report['overlapping_accepted_source_rows'],
                 stored_bytes=report['stored_bytes'], full_history_verified=report.get('full_history_verified'),
@@ -146,35 +175,16 @@ def require_eth(marker, store, authority, *, full=False):
          and recorded.get('authority_sha256') == current['authority_sha256']
          and all(current['receipts'].get(pin) == digest for pin, digest in receipts.items()), reason)
     report = compact_report(store, store.report())
-    need(report['one_minute_rows'] and not report['gaps'] and not report['integrity_quarantine_records']
+    need(report['one_minute_rows'] and not report['integrity_quarantine_records']
          and not report['quarantine_zip_count']
          and report['first_open_ms'] == recorded.get('first_open_ms')
          and report['last_open_ms'] >= recorded.get('last_open_ms', HOLDOUT_START_MS), reason)
-    index = catalog_index(store)
-    endpoints = [archive_window(key, symbol=store.symbol)[1] for key, records in index.items()
-                 if any(row['source_zip_sha256'] in receipts for row in records)]
-    need(endpoints and recorded['last_open_ms'] + 60_000 == max(endpoints), reason)
     if full:
-        listing_pin = recorded.get('listing_snapshot_sha256')
-        need(isinstance(listing_pin, str) and len(listing_pin) == 64
-             and all(char in '0123456789abcdef' for char in listing_pin), reason)
-        listing_bytes = store.path(f'catalog/{listing_pin}.json').read_bytes()
-        need(seal(listing_bytes) == listing_pin, reason)
-        listing = json.loads(listing_bytes)
-        archives = listing['archives']
-        first_key = min(archives, key=lambda row: (row['start_ms'], -row['end_ms']))['key'] if archives else None
-        first_records = index.get(first_key, [])
-        need(first_records and min(row['first_open_ms'] for row in first_records)
-             == recorded['first_open_ms'], reason)
-        need(listing['authority'] == authority and archives
-             and max(archive_window(row['key'], symbol=store.symbol)[1]
-                     for row in archives) == recorded['last_open_ms'] + 60_000
+        ledger = gap_registry.read(store)
+        need(ledger['status'] in {'ACQUIRED_WITH_GAPS', 'ACQUIRED_NO_GAPS'}
+             and ledger['gap_registry_sha256'] == recorded.get('gap_registry_sha256')
              and report['last_open_ms'] == recorded['last_open_ms'], reason)
 
-
-def owner_session_scope(mode):
-    # No accepted gap-free September 2017 ETH source exists for this session.
-    need(mode not in {'backfill', 'continue'}, 'ETH_FULL_HISTORY_BLOCKED_2017_09_GAP')
 
 
 def writer_lock(root):
@@ -196,7 +206,7 @@ def guard_existing(store):
 
 
 def load_authority(atlas):
-    path = safe(atlas / 'private' / 'warehouse-authority.json')
+    path = safe(atlas / 'private' / 'warehouse-gap-authority.json')
     need(path.is_file() and path.stat().st_nlink == 1 and path.stat().st_size <= 4096,
          'NINE_AUTHORITY_FILE_REQUIRED')
     authority = json.loads(path.read_bytes())
@@ -212,13 +222,16 @@ def check_prerequisites(atlas, mode, *, symbols=(), factory=HistoricalWarehouse,
     authority = load_authority(atlas) if mode != 'report' else None
     selected = requested_symbols(mode, symbols)
     reports = safe(atlas / 'reports')
-    trial_marker = safe(reports / 'warehouse-nine-eth-trial.json')
-    full_marker = safe(reports / 'warehouse-nine-eth-full.json')
+    trial_marker = safe(reports / 'warehouse-nine-eth-gap-trial.json')
+    full_marker = safe(reports / 'warehouse-nine-eth-gap-acquisition.json')
     with writer_lock(root):
         for symbol in selected:
             store = factory(root, symbol=symbol)
             guard_existing(store)
             need(store.used() < CAP_BYTES, 'WAREHOUSE_BUDGET_EXCEEDED')
+            if mode != 'report':
+                need(not quarantine_census(store)['integrity_quarantine_records'],
+                     'NINE_EXISTING_INTEGRITY')
         if mode != 'report':
             eth = factory(root, symbol=SYMBOLS[0])
             guard_existing(eth)
@@ -235,15 +248,16 @@ def execute(atlas, *, mode, symbols=(), archive_limit=1, factory=HistoricalWareh
     selected = requested_symbols(mode, symbols)
     root = safe(atlas / 'DataWarehouse')
     reports = safe(atlas / 'reports')
-    trial_marker = safe(reports / 'warehouse-nine-eth-trial.json')
-    full_marker = safe(reports / 'warehouse-nine-eth-full.json')
+    trial_marker = safe(reports / 'warehouse-nine-eth-gap-trial.json')
+    full_marker = safe(reports / 'warehouse-nine-eth-gap-acquisition.json')
     need(root.is_dir(), 'WAREHOUSE_ROOT_REQUIRED')
     need(free_space(atlas) > RESERVE_BYTES, 'WAREHOUSE_FREE_RESERVE')
     need(type(archive_limit) is int and 1 <= archive_limit <= 3, 'NINE_TRIAL_ARCHIVE_LIMIT')
     timestamp = time.time_ns() // 1_000_000 if now_ms is None else now_ms
-    summary = dict(schema='aql.warehouse.nine.v1', mode=mode, orders=0, trading_authority='NONE',
+    summary = dict(schema='aql.warehouse.nine.v1', mode=mode, ETH_DECISION=september.ETH_DECISION, orders=0, trading_authority='NONE',
                    total_estimate='UNKNOWN_WITHOUT_A_COMPLETE_PUBLISHER_LISTING_FOR_ALL_NINE',
-                   symbol_reports=[])
+                   section_coins=SECTION_COINS, known_problems=KNOWN_PROBLEMS,
+                   known_store_notes=KNOWN_STORE_NOTES, symbol_reports=[])
     authority = check_prerequisites(atlas, mode, symbols=symbols, factory=factory,
                                     free_space=free_space)
     eth = factory(root, symbol=SYMBOLS[0]) if mode != 'report' else None
@@ -263,40 +277,47 @@ def execute(atlas, *, mode, symbols=(), archive_limit=1, factory=HistoricalWareh
                 report = store.report() if retained_only else None
                 if not retained_only and store.path('catalog/warehouse-policy.json').is_file():
                     before = compact_report(store, store.report())
-                    need(not before['gaps'] and not before['integrity_quarantine_records']
+                    need(not before['integrity_quarantine_records']
                          and not before['quarantine_zip_count'], 'NINE_EXISTING_INTEGRITY')
             if not retained_only:
                 source = bounded_listing(source_factory(authority=authority, symbol=symbol),
                                          min(timestamp, HOLDOUT_START_MS), symbol)
-                report = run(store, source, now_ms=min(timestamp, HOLDOUT_START_MS), trial=True, admission_check=guard_existing,
+                report = run(store, source, now_ms=min(timestamp, HOLDOUT_START_MS), trial=True, admission_check=guard_existing, document_gaps=True,
                              archive_limit=archive_limit if mode == 'trial' else 10000,
                              clock_ms=(lambda: time.time_ns() // 1_000_000) if now_ms is None else None)
             with writer_lock(root):
                 guard_existing(store)
                 item = dict(compact_report(store, report), free_bytes_before=free_before,
                             cap_bytes=CAP_BYTES, reserve_bytes=RESERVE_BYTES)
+                ledger = gap_registry.read(store) if store.path(gap_registry.POINTER).exists() else None
+                if ledger is not None:
+                    pin = ledger['gap_registry_sha256']
+                    item.update(gap_status=ledger['status'], gap_warning=ledger['warning'],
+                                gap_registry_sha256=pin, missing_candles=ledger['missing_candles'],
+                                readable_gap_report=f'receipts/{pin}.gap-registry.txt')
+                    if ledger['warning']:
+                        print(f"WARNING {symbol} gap ratio at least {ledger['warning_threshold_bps']} bps")
                 summary['symbol_reports'].append(item)
                 if mode != 'report':
-                    need(item['one_minute_rows'] and not item['gaps'] and not item['failures']
+                    need(item['one_minute_rows'] and not item['failures']
                          and not item['integrity_quarantine_records'] and not item['quarantine_zip_count'],
                          f'NINE_INTEGRITY_REFUSED_{symbol}')
                     if mode != 'trial':
-                        need(item['full_history_verified'], f'NINE_FULL_HISTORY_UNVERIFIED_{symbol}')
+                        need(ledger is not None and ledger['status'] in
+                             {'ACQUIRED_WITH_GAPS', 'ACQUIRED_NO_GAPS'},
+                             f'NINE_ACQUISITION_INCOMPLETE_{symbol}')
                         if symbol == SYMBOLS[0]:
                             evidence = dict(eth_evidence(store, authority),
                                             first_open_ms=item['first_open_ms'], last_open_ms=item['last_open_ms'],
-                                            listing_snapshot_sha256=report['listing_snapshot_sha256'])
+                                            gap_registry_sha256=ledger['gap_registry_sha256'])
                             if full_marker.exists():
                                 require_eth(full_marker, store, authority, full=True)
                             else:
                                 write_immutable(full_marker, canonical(evidence))
-                    else:
-                        ends = [archive_window(name, symbol=SYMBOLS[0])[1] for name in catalog_index(store)]
-                        need(ends and item['last_open_ms'] + 60_000 == max(ends),
-                             'ETH_TRIAL_TRAILING_MINUTES_MISSING')
-                        if not trial_marker.exists():
-                            write_immutable(trial_marker, canonical(dict(eth_evidence(store, authority),
-                                first_open_ms=item['first_open_ms'], last_open_ms=item['last_open_ms'])))
+                    elif not trial_marker.exists():
+                        need(ledger is not None, 'GAP_REGISTRY_REQUIRED')
+                        write_immutable(trial_marker, canonical(dict(eth_evidence(store, authority),
+                            first_open_ms=item['first_open_ms'], last_open_ms=item['last_open_ms'])))
             print(f'PASS {symbol}')
     except (ValueError, OSError, RuntimeError, sqlite3.Error) as exc:
         summary.update(status='STOP', reason=str(exc))
@@ -326,10 +347,9 @@ def main():
             ScopedVision(authority=AUTHORITY, symbol='ETHUSDT')
             private = safe(atlas / 'private')
             private.mkdir(parents=True, exist_ok=True)
-            write_immutable(private / 'warehouse-authority.json', canonical(AUTHORITY))
+            write_immutable(private / 'warehouse-gap-authority.json', canonical(AUTHORITY))
             print('PASS authority')
             return 0
-        owner_session_scope(args.mode)
         if args.preflight_only:
             check_prerequisites(atlas, args.mode, symbols=args.symbols)
             print('PASS nine prerequisites')

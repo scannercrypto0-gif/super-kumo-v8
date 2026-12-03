@@ -52,11 +52,11 @@ def test_trial_preflight_verifies_authority_without_collector_or_macro(tmp_path,
     store = warehouse(tmp_path / 'DataWarehouse')
     with store.writer():
         pass
-    authority = tmp_path / 'private' / 'warehouse-authority.json'
+    authority = tmp_path / 'private' / 'warehouse-gap-authority.json'
     authority.parent.mkdir()
 
-    def prerequisites(atlas, mode):
-        return nine.check_prerequisites(atlas, mode, factory=warehouse,
+    def prerequisites(atlas, mode, *, symbols):
+        return nine.check_prerequisites(atlas, mode, symbols=symbols, factory=warehouse,
                                         free_space=lambda _: 2 * nine.RESERVE_BYTES)
 
     monkeypatch.setattr(preflight, 'check_prerequisites', prerequisites)

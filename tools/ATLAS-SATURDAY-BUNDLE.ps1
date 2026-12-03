@@ -55,6 +55,8 @@ foreach ($name in @('TEMP', 'TMP', 'TMPDIR', 'BINANCE_LIVE_TEST', 'PYTHONDONTWRI
 try {
     $shell = (Get-Process -Id $PID).Path
     $tools = Assert-AtlasPath $PSScriptRoot
+    $nineSteps = @($NineTrial, $NineFullEth, $NineContinue) | Where-Object { $_ }
+    if (@($nineSteps).Count -gt 1) { throw 'SELECT_ONE_NINE_COIN_PHASE' }
     if ($SkipBacktest -and -not ($NineTrial -or $NineFullEth -or $NineContinue -or $CapturePublicFred)) {
         throw 'NO_STEPS_SELECTED'
     }
@@ -66,17 +68,18 @@ try {
     $summaryPath = Assert-AtlasPath (Join-Path $reports $summaryName)
     $macro = 'E:\ATLAS\MacroStore'
     $paths = @($reports, $scratch, $summaryPath)
-    if ($NineTrial -or -not $SkipBacktest) { $paths += $root }
-    if ($NineTrial) { $paths += 'E:\ATLAS\private' }
+    if ($NineTrial -or $NineFullEth -or $NineContinue -or -not $SkipBacktest) { $paths += $root }
+    if ($NineTrial -or $NineFullEth -or $NineContinue) { $paths += 'E:\ATLAS\private' }
     if (-not $SkipBacktest) { $paths += $research }
     if ($CapturePublicFred) { $paths += $macro }
     Assert-AtlasRuntime $tools $Python $ExpectedHead $PythonSha256 $paths
 
-    if ($NineFullEth -or $NineContinue) { throw 'ETH_FULL_HISTORY_BLOCKED_2017_09_GAP' }
     $env:BINANCE_LIVE_TEST = '0'
     Invoke-Step 'preflight' $false {
         $arguments = @('--expected-head', $ExpectedHead, '--python-sha256', $PythonSha256)
         if ($NineTrial) { $arguments += @('--step', 'trial') }
+        if ($NineFullEth) { $arguments += @('--step', 'full-eth') }
+        if ($NineContinue) { $arguments += @('--step', 'continue') }
         if ($CapturePublicFred) { $arguments += @('--step', 'fred') }
         if (-not $SkipBacktest) {
             $arguments += @('--step', 'backtest')
@@ -101,10 +104,10 @@ try {
         & $shell -NoProfile -NonInteractive -File (Join-Path $tools 'ATLAS-WAREHOUSE-NINE.ps1') -TrialOnly -Python $Python -ExpectedHead $ExpectedHead -PythonSha256 $PythonSha256 -ArchiveLimit $ArchiveLimit
     }
     Invoke-Step 'nine-eth-full' (-not $NineFullEth) {
-        throw 'ETH_FULL_HISTORY_BLOCKED_2017_09_GAP'
+        & $shell -NoProfile -NonInteractive -File (Join-Path $tools 'ATLAS-WAREHOUSE-NINE.ps1') -Symbols ETHUSDT -Python $Python -ExpectedHead $ExpectedHead -PythonSha256 $PythonSha256
     }
     Invoke-Step 'nine-continue' (-not $NineContinue) {
-        throw 'ETH_FULL_HISTORY_BLOCKED_2017_09_GAP'
+        & $shell -NoProfile -NonInteractive -File (Join-Path $tools 'ATLAS-WAREHOUSE-NINE.ps1') -Continue -Python $Python -ExpectedHead $ExpectedHead -PythonSha256 $PythonSha256
     }
     Invoke-Step 'research-backtest' ([bool]$SkipBacktest) {
         & $Python -I -B (Join-Path $tools 'btc_research_backtest.py') --root $root --out $research
