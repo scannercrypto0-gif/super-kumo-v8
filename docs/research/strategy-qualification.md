@@ -68,3 +68,46 @@ archive match, or locally witnessed close cannot upgrade a cohort by itself.
 `REAL_PIT_OOS_BLOCKED` remains in effect until genuine independent evidence
 is available and accepted. Paper approval is a separate decision. Live
 trading falls outside this specification.
+
+## Retrospective BTC paired packet
+
+`tools/btc_frozen_plan.py` freezes a BASE/SHADOW comparison and retains its
+reservation and outcome. The evaluator reads the evaluation window only.
+Development and validation windows are reserved in the plan. Evaluation
+starts flat and warms both arms on the same evaluation bars. The Shadow
+variant changes only the slow EMA period, following the single-parameter
+proposal pattern in `tools/atlas_shadow_cycle.py`.
+
+```powershell
+python tools\btc_frozen_plan.py freeze --out E:\ATLAS\reports\btc-frozen-plan.json
+python tools\btc_frozen_plan.py evaluate --plan E:\ATLAS\reports\btc-frozen-plan.json --plan-sha256 <frozen-sha256> --root E:\ATLAS\DataWarehouse --out E:\ATLAS\reports\btc-pair-ledger
+```
+
+Use an existing E: reports parent. The frozen plan binds the absolute ledger
+path before evaluation. Preflight refusals are retained separately in the
+fixed E: BTC paired preflight directory. An interrupted reservation remains in that ledger and
+spends its single attempt. The budget is local to that ledger. The output
+retains synchronized daily net-return slots and the paired moving-block
+statistics computed with the existing readiness helper. A PASS is a
+retrospective statistical result at the frozen costs and risk limit. It carries
+no independent timing, custody, prospective evidence, or promotion authority.
+The signed readiness and Paper registration contracts continue to govern those
+decisions.
+
+### Synthetic qualification packaging rehearsal
+
+```powershell
+python -B -m tools.btc_qualification_rehearsal
+```
+
+The command uses its own generated candles. It builds a frozen-plan paired
+result, forwards matched BASE/SHADOW returns to the existing statistics
+helper, and exercises the readiness Lab's paired census with UNKNOWN horizon
+observations. Modeled returns are never relabeled as observed Factory outcomes.
+The output is SYNTHETIC_TESTED and retains REAL_PIT_OOS_BLOCKED.
+
+Real Paper registration still requires independently pinned owner trust
+approval, independent Audit approval for the exact strategy and prospective
+cohort, actual PIT/OOS collection with independently verifiable timing and
+custody, the resulting Factory lineage, and separate owner authorization to
+register that exact qualified result.
