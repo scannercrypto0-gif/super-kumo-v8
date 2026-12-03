@@ -215,3 +215,104 @@ def test_existing_bar_inside_authorized_missing_gap_is_never_hidden(policy,tmp_p
     with pytest.raises(ValueError,match='UNEXPECTED_EXISTING_SEPTEMBER_BAR'):
         sc.apply_correction(w,observed_ms=sc.END)
     assert before == {p.name:p.read_bytes() for p in (tmp_path/'bars').glob('*.sqlite')}
+
+
+def pack_eth(csv):
+    out = BytesIO()
+    with ZipFile(out, 'w', compression=ZIP_STORED) as archive:
+        archive.writestr(sc.ETH_NAME[:-4] + '.csv', csv)
+    raw = out.getvalue()
+    return raw, f'{seal(raw)}  {sc.ETH_NAME}'.encode()
+
+
+@pytest.fixture
+def eth_source(monkeypatch, generated_source):
+    csv = generated_source[2]
+    raw, checksum = pack_eth(csv)
+    monkeypatch.setattr(sc, 'ETH_ZIP_PIN', seal(raw))
+    monkeypatch.setattr(sc, 'ETH_CHECKSUM_PIN', seal(checksum))
+    return raw, checksum, csv
+
+
+@pytest.mark.parametrize('mismatch', ['zip', 'checksum', 'line', 'value'])
+def test_eth_derivation_rejects_out_of_scope_original(monkeypatch, eth_source, mismatch):
+    raw, checksum, csv = eth_source
+    if mismatch in ('line', 'value'):
+        lines = csv.splitlines(keepends=True)
+        fields = lines[8159].split(b',')
+        fields[6] = b'1504713599999' if mismatch == 'line' else b'1504713600001'
+        lines[8159] = b','.join(fields)
+        if mismatch == 'line':
+            fields = lines[8158].split(b',')
+            fields[6] = b'1504713540000'
+            lines[8158] = b','.join(fields)
+        raw, checksum = pack_eth(b''.join(lines))
+        monkeypatch.setattr(sc, 'ETH_ZIP_PIN', seal(raw))
+        monkeypatch.setattr(sc, 'ETH_CHECKSUM_PIN', seal(checksum))
+    elif mismatch == 'zip':
+        raw += b'changed'
+    else:
+        checksum += b'\n'
+    with pytest.raises(ValueError, match='EXACT_ROW_FIELD_REQUIRED|ORIGINAL_PIN_MISMATCH'):
+        sc.derive_eth(raw, checksum)
+
+
+def test_eth_candidate_cannot_admit_while_decision_pending(tmp_path, eth_source):
+    raw, checksum, _ = eth_source
+    target = warehouse(tmp_path / 'trial', symbol='ETHUSDT')
+    candidate, local_check, lineage = sc.derive_eth(raw, checksum)
+    assert lineage['authorizing_decision'] == 'PENDING'
+    with pytest.raises(ValueError, match='ETH_CORRECTION_OWNER_DECISION_PENDING'):
+        sc.verify_derivative(target, candidate, local_check, sc.ETH_KEY, lineage)
+    with pytest.raises(ValueError, match='ETH_CORRECTION_OWNER_DECISION_PENDING'):
+        sc.apply_eth_correction(target, observed_ms=sc.END)
+    assert not target.base_root.exists()
+
+
+@pytest.mark.parametrize(('symbol', 'month'), [('BTCUSDT', '2017-09'), ('ETHUSDT', '2017-10')])
+def test_eth_candidate_rejects_other_symbol_or_month(tmp_path, monkeypatch, eth_source, symbol, month):
+    monkeypatch.setattr(sc, 'ETH_DECISION', 'SYNTHETIC_TEST_ONLY')
+    candidate, local_check, lineage = sc.derive_eth(*eth_source[:2])
+    target = warehouse(tmp_path, symbol=symbol)
+    key = sc.ETH_KEY.replace('2017-09', month)
+    with pytest.raises(ValueError, match='DERIVATION_SCOPE_REQUIRED'):
+        sc.verify_derivative(target, candidate, local_check, key, lineage)
+
+
+def test_eth_exact_derivation_ingest_and_native_readback(tmp_path, monkeypatch, eth_source):
+    monkeypatch.setattr(sc, 'ETH_DECISION', 'SYNTHETIC_TEST_ONLY')
+    original, checksum, csv = eth_source
+    target = warehouse(tmp_path, symbol='ETHUSDT')
+    with pytest.raises(ValueError, match='NATIVE_TIME_OR_MARKET_FIELDS'):
+        parse_archive(original, checksum, sc.ETH_KEY, sc.END, symbol='ETHUSDT')
+    with target.writer():
+        archived = target.write_once(f'raw/{sc.ETH_ZIP_PIN}.zip', original)
+        manifest = target.write_once(f'raw/{sc.ETH_CHECKSUM_PIN}.CHECKSUM', checksum)
+    result = sc.apply_eth_correction(target, observed_ms=sc.END)
+    lineage = result['lineage']
+    assert lineage['symbol'] == 'ETHUSDT' and lineage['source_key'] == sc.ETH_KEY
+    assert lineage['authorizing_decision'] == 'SYNTHETIC_TEST_ONLY'
+    assert lineage['missing_open_time_ranges'] == [sc.GAP]
+    assert lineage['missing_minutes'] == 420 and lineage['provisional_pending_final_g0']
+    assert lineage['trading_authority'] == 'NONE' and lineage['pit_oos'] == 'NOT_ATTESTED'
+    assert lineage['checksum_kind'] == 'LOCAL_DERIVATIVE_DIGEST_NOT_PUBLISHER_CHECKSUM'
+    assert archived.read_bytes() == original and manifest.read_bytes() == checksum
+
+    lines = csv.splitlines(keepends=True)
+    fields = lines[8159].split(b',')
+    fields[6] = b'1504713599999'
+    lines[8159] = b','.join(fields)
+    corrected = target.path(f"raw/{lineage['derived_zip_sha256']}.zip")
+    with ZipFile(corrected) as archive:
+        assert archive.read(sc.ETH_NAME[:-4] + '.csv') == b''.join(lines)
+    local = target.path(f"raw/{lineage['derived_local_checksum_sha256']}.CHECKSUM").read_bytes()
+    expected, _ = parse_archive(corrected.read_bytes(), local, sc.ETH_KEY, sc.END, symbol='ETHUSDT')
+    actual = []
+    for day in range(sc.START, sc.END, 86_400_000):
+        actual.extend(target._existing(day))
+    assert [row['constituent_sha256'] for row in actual] == [
+        row['constituent_sha256'] for row in expected
+    ]
+    assert [row['open_ms'] for row in actual] == [row['open_ms'] for row in expected]
+    report = target.report()
+    assert report['one_minute_rows'] == 42780 and report['internal_gaps'] == [sc.GAP]
