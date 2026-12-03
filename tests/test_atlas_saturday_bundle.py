@@ -12,10 +12,10 @@ def test_saturday_bundle_limits_paths_and_declares_step_order():
     assert not re.search(r'(?i)[cd]:[\\/]', text)
     assert r'E:\ATLAS\reports\saturday-summary.json' in text
     assert re.findall(r"^    Invoke-Step '([^']+)'", text, re.M) == [
-        'warehouse-top-up', 'research-backtest', 'fred-capture',
+        'preflight', 'warehouse-top-up', 'research-backtest', 'fred-capture',
     ]
     commands = re.findall(r"^        .*\(Join-Path \$tools '([^']+)'\)", text, re.M)
-    assert commands == ['ATLAS-WAREHOUSE-ONE-SHOT.ps1', 'btc_research_backtest.py',
+    assert commands == ['atlas_preflight.py', 'ATLAS-WAREHOUSE-ONE-SHOT.ps1', 'btc_research_backtest.py',
                         'run_btc_market_state.ps1']
     assert '-Mode Backfill' in text and '-CapturePublicFred' in text
     assert not re.search(r'https?://|Invoke-WebRequest|Invoke-RestMethod|\bcurl\b', text)

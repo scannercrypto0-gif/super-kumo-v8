@@ -3,6 +3,7 @@ param(
     [switch]$SkipTopUp,
     [switch]$SkipBacktest,
     [switch]$SkipFred,
+    [string]$CollectorEvidence,
     [string]$AuthorizationFile = 'E:\ATLAS\private\btc-warehouse-authority.json',
     [ValidateRange(1,10000)][int]$ArchiveLimit = 12,
     [string]$Python = 'python'
@@ -77,6 +78,13 @@ try {
     $env:BINANCE_LIVE_TEST = '0'
     $env:PYTHONDONTWRITEBYTECODE = '1'
 
+    Invoke-Step 'preflight' $false {
+        $preflightArgs = @()
+        if ($CollectorEvidence) {
+            $preflightArgs += @('--collector-evidence', (Assert-AtlasPath $CollectorEvidence))
+        }
+        & $Python -B (Join-Path $tools 'atlas_preflight.py') @preflightArgs
+    }
     Invoke-Step 'warehouse-top-up' ([bool]$SkipTopUp) {
         $authority = Assert-AtlasPath $AuthorizationFile
         if ($authority.StartsWith($root + '\', [StringComparison]::OrdinalIgnoreCase)) {
