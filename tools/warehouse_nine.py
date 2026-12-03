@@ -20,7 +20,7 @@ from aql.warehouse.commit import INTENT
 from aql.warehouse.resume import BackfillProgress, PROGRESS
 from aql.warehouse.engine import HistoricalWarehouse
 from aql.warehouse.runner import catalog_index, run
-from aql.warehouse.source import HOST, NoRedirect, VisionHTTP, archive_window
+from aql.warehouse.source import HOST, MAX_ZIP, NoRedirect, VisionHTTP, archive_window
 from aql.warehouse.storage import canonical, need, safe, seal
 from aql.warehouse.symbols import DEFAULT_SYMBOL, SPOT_SYMBOLS
 from tools.atlas_holdout import HOLDOUT_START_MS
@@ -112,7 +112,9 @@ def eth_evidence(store, authority):
     need(not store.path(INTENT).exists() and store.path(PROGRESS).is_file(),
          'ETH_TRIAL_REQUIRED')
     index = catalog_index(store)
-    BackfillProgress(store).validate(index)
+    progress = BackfillProgress(store)
+    progress.validate(index)
+    need(progress.last, 'ETH_TRIAL_REQUIRED')
     receipts = {}
     for key, records in index.items():
         need(archive_window(key, symbol=store.symbol)[1] <= HOLDOUT_START_MS,
@@ -122,7 +124,8 @@ def eth_evidence(store, authority):
             checksum = receipt['checksum_sha256']
             raw_path = store.path(f'raw/{pin}.zip')
             manifest_path = store.path(f'raw/{checksum}.CHECKSUM')
-            need(raw_path.stat().st_size == receipt['source_zip_bytes']
+            need(0 < raw_path.stat().st_size <= MAX_ZIP
+                 and raw_path.stat().st_size == receipt['source_zip_bytes']
                  and 0 < manifest_path.stat().st_size <= 512
                  and seal(raw_path.read_bytes()) == pin
                  and seal(manifest_path.read_bytes()) == checksum, 'ETH_EVIDENCE_DIGEST')
@@ -157,6 +160,10 @@ def require_eth(marker, store, authority, *, full=False):
         need(seal(listing_bytes) == listing_pin, reason)
         listing = json.loads(listing_bytes)
         archives = listing['archives']
+        first_key = min(archives, key=lambda row: (row['start_ms'], -row['end_ms']))['key'] if archives else None
+        first_records = index.get(first_key, [])
+        need(first_records and min(row['first_open_ms'] for row in first_records)
+             == recorded['first_open_ms'], reason)
         need(listing['authority'] == authority and archives
              and max(archive_window(row['key'], symbol=store.symbol)[1]
                      for row in archives) == recorded['last_open_ms'] + 60_000
@@ -197,6 +204,9 @@ def execute(atlas, *, mode, symbols=(), archive_limit=1, factory=HistoricalWareh
             free_before = free_space(atlas)
             need(free_before > RESERVE_BYTES, 'WAREHOUSE_FREE_RESERVE')
             store = factory(root, symbol=symbol)
+            if mode != 'report':
+                need(all(archive_window(key, symbol=symbol)[1] <= HOLDOUT_START_MS
+                         for key in catalog_index(store)), 'NINE_ARCHIVE_HOLDOUT')
             need(store.used() < CAP_BYTES, 'WAREHOUSE_BUDGET_EXCEEDED')
             if mode == 'report':
                 report = store.report()
