@@ -125,3 +125,61 @@ sys.addaudithook(deny_socket)
 socket.socket()
 """], capture_output=True, text=True, check=False)
     assert process.returncode != 0 and 'RESEARCH_SOCKET_DENIED' in process.stderr
+
+
+@pytest.mark.parametrize('path', [
+    'E:/ATLAS/reports/../DataWarehouse',
+    'E:/ATLAS/reports.',
+    'E:/ATLAS/reports ',
+    'E:/ATLAS/reports/stream:alternate',
+    'E:/ATLAS/DATAWA~1',
+])
+def test_ambiguous_owner_path_refused_before_native_resolution(path):
+    from aql.warehouse.research_inventory import owner_windows_path
+
+    with pytest.raises(ValueError, match='RESEARCH_OWNER_PATH_ALIAS'):
+        owner_windows_path(path)
+
+
+@pytest.mark.parametrize('link_kind', ['symlink', 'junction'])
+def test_owner_native_resolution_refuses_link_metadata(tmp_path, monkeypatch, link_kind):
+    import stat
+    from types import SimpleNamespace
+    from aql.warehouse import research_inventory
+
+    candidate = tmp_path / 'alias'
+    real_lstat = Path.lstat
+
+    def link_lstat(path):
+        if path == candidate:
+            return SimpleNamespace(
+                st_mode=stat.S_IFLNK if link_kind == 'symlink' else stat.S_IFDIR,
+                st_file_attributes=0 if link_kind == 'symlink' else 0x400,
+            )
+        return real_lstat(path)
+
+    monkeypatch.setattr(Path, 'lstat', link_lstat)
+    monkeypatch.setattr(research_inventory, 'owner_windows_path', lambda _: None)
+    with pytest.raises(ValueError, match='REPARSE_PATH_DENIED'):
+        research_inventory.owner_path(candidate)
+
+
+@pytest.mark.parametrize('phase', ['before', 'after'])
+def test_backtest_refuses_pending_commit(tmp_path, monkeypatch, phase):
+    from aql.warehouse.commit import INTENT
+
+    store = warehouse(tmp_path)
+    marker = store.path(INTENT)
+    marker.parent.mkdir()
+    if phase == 'before':
+        marker.touch()
+
+    def read(*_):
+        assert phase == 'after'
+        marker.touch()
+        return [], []
+
+    monkeypatch.setattr(backtest, 'read_slice', read)
+    monkeypatch.setattr(backtest, 'simulate', lambda *_: pytest.fail('pending commit reached replay'))
+    with pytest.raises(ValueError, match='RESEARCH_WAREHOUSE_COMMIT_PENDING'):
+        backtest.run(store)
