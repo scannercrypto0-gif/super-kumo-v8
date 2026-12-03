@@ -18,14 +18,17 @@ if __name__ == '__main__':
     root = Path(__file__).resolve().parents[1]
     sys.path[:0] = [str(root / 'src'), str(root)]
 
-from aql.observation.contracts import CONTEXT_KEYS, ContextValue, canonical, digest
+from aql.observation.contracts import canonical, digest
+from aql.observation.market_state import snapshot, validate_snapshot
 from aql.observation.position_journal import DurablePositionJournal
 from aql.observation.positions import PositionEvent
 from aql.paper_sim.contracts import Policy, need, sha
 from aql.research_timeframes import project_finalized_1m
-from aql.warehouse.commit import INTENT, remove_scratch
+from aql.warehouse.commit import remove_scratch
 from aql.warehouse.engine import DAY, HistoricalWarehouse
-from aql.warehouse.research_inventory import deny_socket, owner_path, scoped_inventory
+from aql.warehouse.research_inventory import (
+    INVENTORY_SCOPE, deny_socket, owner_path, owner_windows_path, refuse_pending_commit, scoped_inventory,
+)
 from aql.warehouse.storage import _writer_lock, durable_replace
 from research_wp_r0.indicator_library_v2 import IndicatorRegistryV2
 from research_wp_r0.strategy_definition import StrategyDefinition
@@ -39,11 +42,7 @@ MINUTE = 60_000
 MAX_BARS = 672
 MAX_SNAPSHOT_BYTES = 8 * 1024 * 1024
 SOURCE = 'PAPER_SIM_RETROSPECTIVE_NOT_VENUE_V1'
-SNAPSHOT = 'aql.market-state.snapshot.v1'
-FIELDS = frozenset(('gold', 'dollar_index', 'btc_dominance', 'btc_realized_price',
-                    'us_policy_rate', 'gold_silver_ratio', 'us_equity_index', 'news_flag'))
-POINT = frozenset(('state', 'observation_ms', 'publication_ms', 'ingested_ms',
-                   'available_at_ms', 'value', 'source', 'reason'))
+OWNER_WAREHOUSE = 'E:/ATLAS/DataWarehouse'
 JOB_FIELDS = frozenset(('schema', 'warehouse_root', 'start_ms', 'end_ms', 'definition',
                         'authorization', 'authorization_sha256', 'registration_sha256',
                         'trust_sha256', 'owner_trust_approval', 'owner_trust_approval_sha256',
@@ -61,43 +60,12 @@ def _market_snapshots(document):
     snapshots = document if isinstance(document, list) else [document]
     need(0 < len(snapshots) <= MAX_BARS, 'SNAPSHOT_COUNT')
     seen = set()
-    for snapshot in snapshots:
-        need(type(snapshot) is dict and set(snapshot) == {
-            'schema', 'as_of_ms', 'fields', 'context', 'state', 'snapshot_sha256',
-        } and snapshot['schema'] == SNAPSHOT and type(snapshot['state']) is str
-             and bool(snapshot['state']), 'SNAPSHOT_SCHEMA')
-        stamp = snapshot['as_of_ms']
-        need(type(stamp) is int and 0 <= stamp < HOLDOUT_START_MS and stamp not in seen,
-             'SNAPSHOT_TIME')
+    for document in snapshots:
+        validate_snapshot(document)
+        stamp = document['as_of_ms']
+        need(0 <= stamp < HOLDOUT_START_MS and stamp not in seen, 'SNAPSHOT_TIME')
         seen.add(stamp)
-        need(snapshot['snapshot_sha256'] == digest({
-            k: v for k, v in snapshot.items() if k != 'snapshot_sha256'}), 'SNAPSHOT_PIN')
-        need(type(snapshot['context']) is dict and set(snapshot['context']) == CONTEXT_KEYS
-             and type(snapshot['fields']) is dict and set(snapshot['fields']) == FIELDS,
-             'SNAPSHOT_FIELDS')
-        for item in snapshot['context'].values():
-            ContextValue(**item).validate(stamp)
-        for name, field in snapshot['fields'].items():
-            need(type(field) is dict and set(field) == POINT, 'SNAPSHOT_POINT')
-            if field['state'] == 'UNAVAILABLE':
-                need(type(field['reason']) is str and bool(field['reason'])
-                     and all(field[key] is None for key in POINT - {'state', 'reason'}),
-                     'SNAPSHOT_UNAVAILABLE_PROVENANCE')
-            else:
-                observed, published, ingested, available = (
-                    field[k] for k in ('observation_ms', 'publication_ms', 'ingested_ms', 'available_at_ms')
-                )
-                need(field['state'] == 'AVAILABLE' and type(field['value']) is str
-                     and type(field['source']) is str and bool(field['source'])
-                     and field['reason'] is None
-                     and all(type(t) is int for t in (observed, ingested, available))
-                     and 0 <= observed <= ingested <= available <= stamp
-                     and (published is None or type(published) is int and observed <= published <= ingested),
-                     'SNAPSHOT_FUTURE_OR_INVALID_POINT')
-                value = Decimal(field['value'])
-                need(value.is_finite() and (name != 'news_flag' or value in (0, 1)),
-                     'SNAPSHOT_POINT_VALUE')
-    return sorted(snapshots, key=lambda snapshot: snapshot['as_of_ms'])
+    return sorted(snapshots, key=lambda document: document['as_of_ms'])
 
 
 def _read_snapshots(reference):
@@ -112,24 +80,12 @@ def _read_snapshots(reference):
     return _market_snapshots(json.loads(raw))
 
 
-def _unavailable(at_ms):
-    body = dict(schema=SNAPSHOT, as_of_ms=at_ms,
-                state='us_equity_index=UNKNOWN|dollar_index=UNKNOWN',
-                fields={name: dict.fromkeys(POINT, None) | {
-                    'state': 'UNAVAILABLE', 'reason': 'NO_SNAPSHOT_AVAILABLE_AT_DECISION'
-                } for name in FIELDS},
-                context={name: asdict(ContextValue(None, None, None, None,
-                                                   'NO_SNAPSHOT_AVAILABLE_AT_DECISION'))
-                         for name in CONTEXT_KEYS})
-    return dict(body, snapshot_sha256=digest(body))
-
-
 def _warehouse_bars(warehouse, start, end):
     """Only open requested days; verify native digests and reject every missing minute."""
     _window(start, end)
     days = range(start // DAY * DAY, end, DAY)
 
-    need(not warehouse.path(INTENT).exists(), 'WAREHOUSE_COMMIT_PENDING')
+    refuse_pending_commit(warehouse)
     source = []
     for day in days:
         for row in warehouse._existing(day):
@@ -141,7 +97,7 @@ def _warehouse_bars(warehouse, start, end):
                                    available_at_ms=row['available_at_ms'],
                                    **{k: row[k] for k in ('o', 'h', 'l', 'c', 'v')}))
     need(len(source) == (end - start) // MINUTE, 'WAREHOUSE_MINUTE_GAP')
-    need(not warehouse.path(INTENT).exists(), 'WAREHOUSE_COMMIT_PENDING')
+    refuse_pending_commit(warehouse)
     bars = []
     for i in range(0, len(source), STEP // MINUTE):
         row = project_finalized_1m(source[i:i + STEP // MINUTE], '15m')
@@ -179,12 +135,12 @@ def _events(definition, policy, bars, snapshots, run_sha):
                 cash -= notional * (1 + fee)
                 scope = 'paper:' + digest([run_sha, opened])
                 mark = bisect_right(times, decision) - 1
-                snapshot = snapshots[mark] if mark >= 0 else _unavailable(decision)
+                market_state = snapshots[mark] if mark >= 0 else snapshot([], decision)
                 active = (scope, index, price, units)
                 events.append(PositionEvent(
                     scope, 'entry', 'opened', opened, closed, SOURCE, str(execution),
                     canonical(dict(run_sha256=run_sha, reason='MODELED_NEXT_OPEN_ENTRY',
-                                   source_class='RETROSPECTIVE_NON_PIT', market_state=snapshot,
+                                   source_class='RETROSPECTIVE_NON_PIT', market_state=market_state,
                                    units=str(units), decision_ms=decision, orders=0,
                                    trading_authority='NONE'))))
             else:
@@ -256,7 +212,7 @@ def _publish_events(output, events, verify_inventory):
         durable_replace(pending, path)
 
 
-def _run(job, *, dry_run):
+def _run(job, warehouse, *, dry_run, approved_output=None):
     need(type(job) is dict and set(job) == JOB_FIELDS and
          job['schema'] == 'aql.atlas.paper-runner-job.v1', 'JOB_SCHEMA')
     start, end = job['start_ms'], job['end_ms']
@@ -264,14 +220,15 @@ def _run(job, *, dry_run):
     registration, output, policy = _registered(job)
     definition = StrategyDefinition.from_dict(job['definition'], registry=IndicatorRegistryV2())
     need(definition.digest == registration['strategy_sha256'], 'EXACT_STRATEGY_VERSION_REQUIRED')
-    warehouse = HistoricalWarehouse(job['warehouse_root'], test_root=True)
-    need(not output.is_relative_to(warehouse.root) and not warehouse.root.is_relative_to(output),
-         'JOURNAL_WAREHOUSE_OVERLAP')
+    need(Path(job['warehouse_root']).absolute() == warehouse.root, 'WAREHOUSE_SCOPE_MISMATCH')
+    output = _resolved_output(output, warehouse.root, approved_output=approved_output)
     source = job['market_snapshots']
     snapshots = [] if source is None else _read_snapshots(source)
+    refuse_pending_commit(warehouse)
     before = scoped_inventory(warehouse)
 
     def verify_inventory():
+        refuse_pending_commit(warehouse)
         after = scoped_inventory(warehouse)
         need(before == after, 'WAREHOUSE_RESEARCH_INVENTORY_CHANGED')
         return after
@@ -283,18 +240,38 @@ def _run(job, *, dry_run):
             ctx.prec = 36
             events = _events(definition, policy, bars, snapshots, run_sha)
         if not dry_run:
-            _publish_events(output, events, verify_inventory)
+            destination = _resolved_output(output, warehouse.root, approved_output=approved_output)
+            _publish_events(destination, events, verify_inventory)
     finally:
         after = verify_inventory()
     report = dict(status='RETROSPECTIVE_PAPER_MODEL_ONLY', source_class='RETROSPECTIVE_NON_PIT',
                   trading_authority='NONE', orders=0, start_ms=start, end_exclusive_ms=end,
                   bar_count=len(bars), run_sha256=run_sha, events=[asdict(event) for event in events],
                   warehouse_inventory_before=before, warehouse_inventory_after=after,
+                  inventory_scope=INVENTORY_SCOPE,
                   cost_assumptions=dict(taker_fee_bps_per_side=policy.taker_fee_bps,
                                         half_spread_bps_per_side=policy.half_spread_bps,
                                         slippage_bps_per_side=policy.slippage_bps,
                                         fill='SIMULATED_NEXT_OPEN', maker_execution=False))
     return dict(report, report_sha256=digest(report))
+
+
+def _production_warehouse(value):
+    need(owner_windows_path(value) == owner_windows_path(OWNER_WAREHOUSE),
+         'PRODUCTION_WAREHOUSE_REQUIRED')
+    return HistoricalWarehouse(owner_path(value))
+
+
+def _resolved_output(value, warehouse_root, *, approved_output=None):
+    destination = (owner_path(value) if approved_output is not None
+                   else _safe_generated_path(value, generated=False))
+    destination = destination.resolve(strict=True)
+    root = warehouse_root.resolve(strict=True)
+    need(approved_output is None or destination == approved_output,
+         'JOURNAL_OUTPUT_SCOPE_CHANGED')
+    need(not destination.is_relative_to(root) and not root.is_relative_to(destination),
+         'JOURNAL_WAREHOUSE_OVERLAP')
+    return destination
 
 
 def run(job_path, job_pin, *, dry_run):
@@ -303,8 +280,10 @@ def run(job_path, job_pin, *, dry_run):
     job = read(job_path, job_pin)
     need(type(job) is dict and set(job) == JOB_FIELDS, 'JOB_SCHEMA')
     _window(job['start_ms'], job['end_ms'])
-    warehouse = owner_path(job['warehouse_root'])
-    need(not job_path.parent.is_relative_to(warehouse), 'SIGNATURE_SCRATCH_WAREHOUSE_OVERLAP')
+    warehouse = _production_warehouse(job['warehouse_root'])
+    scratch = owner_path(job_path.parent)
+    need(not scratch.is_relative_to(warehouse.root.resolve(strict=True)),
+         'SIGNATURE_SCRATCH_WAREHOUSE_OVERLAP')
     for key in ('authorization', 'owner_trust_approval'):
         owner_path(job[key])
     if job['market_snapshots'] is not None:
@@ -314,12 +293,14 @@ def run(job_path, job_pin, *, dry_run):
         owner_path(authorization[key])
     for path in authorization['protected_roots']:
         owner_path(path)
+    output = owner_path(authorization['output_root']).resolve(strict=True)
+    approved_output = _resolved_output(output, warehouse.root, approved_output=output)
     # The existing single-process verifier uses tempfile for its public proof
     # scratch files. Scope its directory for this owner operation.
     previous = tempfile.tempdir
-    tempfile.tempdir = str(job_path.parent)
+    tempfile.tempdir = str(scratch)
     try:
-        return _run(job, dry_run=dry_run)
+        return _run(job, warehouse, dry_run=dry_run, approved_output=approved_output)
     finally:
         tempfile.tempdir = previous
 

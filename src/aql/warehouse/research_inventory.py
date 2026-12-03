@@ -12,12 +12,33 @@ DAY_MS = 86_400_000
 EPOCH = date(1970, 1, 1)
 
 
-def owner_path(value):
+INVENTORY_SCOPE = (
+    'scoped inventory fingerprint (metadata for files at/after Holdout, '
+    'content for the rest of the dated daily shards; undated files are metadata-only)'
+)
+
+
+def owner_windows_path(value):
     win = PureWindowsPath(value)
+    need(win.drive.casefold() == 'e:' and win.is_absolute(), 'RESEARCH_OWNER_PATH_REQUIRES_E_DRIVE')
+    need(not any(part == '..' or part.endswith(('.', ' ')) or ':' in part
+                 or re.search(r'~[0-9]+(?:\.|$)', part)
+                 for part in win.parts[1:]), 'RESEARCH_OWNER_PATH_ALIAS')
+    return win
+
+
+def owner_path(value):
+    win = owner_windows_path(value)
     path = Path(value)
-    need(win.drive.casefold() == 'e:' and win.is_absolute() and path.is_absolute(),
-         'RESEARCH_OWNER_PATH_REQUIRES_E_DRIVE')
-    return safe(path)
+    need(path.is_absolute(), 'RESEARCH_OWNER_PATH_REQUIRES_E_DRIVE')
+    resolved = safe(path).resolve(strict=False)
+    need(owner_windows_path(resolved) == win, 'RESEARCH_OWNER_PATH_ALIAS')
+    return safe(resolved)
+
+
+def refuse_pending_commit(warehouse):
+    from .commit import INTENT
+    need(not warehouse.path(INTENT).exists(), 'RESEARCH_WAREHOUSE_COMMIT_PENDING')
 
 
 def deny_socket(event, _args):

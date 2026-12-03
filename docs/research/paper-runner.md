@@ -13,7 +13,7 @@ The job is a JSON object with schema `aql.atlas.paper-runner-job.v1` and these f
 
 | Field | Value |
 |---|---|
-| `warehouse_root` | Legacy BTC warehouse root, for example `E:\ATLAS\DataWarehouse` |
+| `warehouse_root` | Approved legacy BTC warehouse root, exactly `E:\ATLAS\DataWarehouse` |
 | `start_ms`, `end_ms` | UTC millisecond half-open interval aligned to 15 minutes, at most 672 bars |
 | `definition` | Exact registered StrategyDefinition receipt with `definition` and `digest` |
 | `authorization`, `authorization_sha256` | Qualified registration authorization file on `E:` and its retained SHA-256 |
@@ -42,10 +42,14 @@ use simulated next-open fills. Stops or targets reached during a bar are
 reported as unobservable rather than credited from OHLCV; unfinished positions
 receive no invented exit. Entry context is the latest pinned snapshot
 available at the signal close, with explicitly unavailable fields when
-evidence is missing. Holdout requests fail before file reads.
+evidence is missing. The shared market-state validator rejects unadmitted
+sources and snapshots containing fields that were unavailable at their stated
+decision time. Holdout requests fail before file reads.
 
-All owner data paths must be on `E:`. Signature verification uses ephemeral
-scratch beside the job, outside the warehouse. The report compares BTC-owned
+All owner data paths must be native absolute paths on `E:`, without parent
+traversal or Windows aliases. The signed journal directory is resolved and
+checked for warehouse overlap before writes. Signature verification uses
+ephemeral scratch beside the job, outside the warehouse. The report compares BTC-owned
 inventory before and after replay and journal publication. The inventory
 binds path types and sizes everywhere and file bytes only for canonical daily
 SQLite shards ending at or before Holdout. Raw archives, undated files,

@@ -1,6 +1,7 @@
 """Offline coverage using generated candles and a verification-boundary fixture."""
 
 from dataclasses import asdict
+from datetime import date
 import base64
 from io import BytesIO
 import json
@@ -14,6 +15,7 @@ from zipfile import ZipFile
 import pytest
 
 from aql.observation.contracts import digest
+from aql.observation.market_state import snapshot, source_url
 from aql.observation.position_journal import DurablePositionJournal, JournalIntegrityError
 from aql.paper_sim.contracts import Policy
 from aql.warehouse.storage import seal
@@ -65,6 +67,10 @@ def job_for(root):
                 start_ms=START, end_ms=END, definition=definition, authorization='',
                 authorization_sha256='', registration_sha256='', trust_sha256='',
                 owner_trust_approval='', owner_trust_approval_sha256='', market_snapshots=None)
+
+
+def fixture_run(job, *, dry_run):
+    return runner._run(job, warehouse(job['warehouse_root']), dry_run=dry_run)
 
 
 @pytest.fixture
@@ -178,12 +184,13 @@ def qualified_job(tmp_path):
 def test_signed_registration_and_restart_after_real_process_exit(qualified_job, phase):
     job, output = qualified_job
     registered_files = list(output.iterdir())
-    first = runner._run(job, dry_run=True)
-    assert first == runner._run(job, dry_run=True)
+    first = fixture_run(job, dry_run=True)
+    assert first == fixture_run(job, dry_run=True)
     assert first['orders'] == 0 and first['trading_authority'] == 'NONE'
     assert first['bar_count'] == BAR_COUNT
     assert list(output.iterdir()) == registered_files
     assert first['warehouse_inventory_before'] == first['warehouse_inventory_after']
+    assert first['inventory_scope'] == runner.INVENTORY_SCOPE
     assert first['cost_assumptions']['half_spread_bps_per_side'] == Policy().half_spread_bps
     assert len(first['events']) >= 2
     opening = first['events'][0]
@@ -198,6 +205,7 @@ def test_signed_registration_and_restart_after_real_process_exit(qualified_job, 
 import json, os, sys
 from tools import atlas_paper_runner as r
 from aql.observation.position_journal import DurablePositionJournal
+from tests.test_warehouse import warehouse
 def interrupted(self, event):
     with self.path.open('ab') as stream:
         stream.write(b'{"torn":')
@@ -212,7 +220,8 @@ else:
         original(source, target)
         os._exit(73)
     r.durable_replace = interrupted_after_publish
-r._run(json.loads(sys.argv[1]), dry_run=False)
+job = json.loads(sys.argv[1])
+r._run(job, warehouse(job['warehouse_root']), dry_run=False)
 """
     result = subprocess.run(
         [sys.executable, '-B', '-c', program, json.dumps(job), phase], cwd=repo,
@@ -226,10 +235,10 @@ r._run(json.loads(sys.argv[1]), dry_run=False)
         assert (output / 'btc-paper-position-events.pending').read_bytes() == b'{"torn":'
     else:
         assert first['events'] == [asdict(e) for e in DurablePositionJournal(path).ledger.events.values()]
-    assert first == runner._run(job, dry_run=False)
+    assert first == fixture_run(job, dry_run=False)
     original = path.read_bytes()
     assert not (output / 'btc-paper-position-events.pending.writer.lock').exists()
-    assert first == runner._run(job, dry_run=False)
+    assert first == fixture_run(job, dry_run=False)
     assert path.read_bytes() == original
     assert first['events'] == [asdict(e) for e in DurablePositionJournal(path).ledger.events.values()]
 
@@ -239,7 +248,7 @@ def test_original_torn_journal_is_preserved(qualified_job):
     path = output / 'btc-paper-position-events.jsonl'
     path.write_bytes(b'{"torn":')
     with pytest.raises(JournalIntegrityError, match='torn record'):
-        runner._run(job, dry_run=False)
+        fixture_run(job, dry_run=False)
     assert path.read_bytes() == b'{"torn":'
 
 
@@ -248,7 +257,7 @@ def test_guard_refuses_holdout_before_registration_and_store(tmp_path, monkeypat
     job['end_ms'] = runner.HOLDOUT_START_MS + runner.STEP
     monkeypatch.setattr(runner, '_registered', lambda _: pytest.fail('opened registration'))
     with pytest.raises(ValueError, match='HOLDOUT_OR_WINDOW_SCOPE'):
-        runner._run(job, dry_run=False)
+        fixture_run(job, dry_run=False)
     assert not list(tmp_path.iterdir())
 
 
@@ -257,7 +266,7 @@ def test_wrong_approved_version_refuses_before_store_open(tmp_path, monkeypatch)
     monkeypatch.setattr(runner, '_registered',
                         lambda _, **kw: ({'strategy_sha256': '0' * 64}, tmp_path, Policy()))
     with pytest.raises(ValueError, match='EXACT_STRATEGY_VERSION_REQUIRED'):
-        runner._run(job, dry_run=True)
+        fixture_run(job, dry_run=True)
 
 
 def test_registration_requires_existing_exact_receipt(tmp_path, monkeypatch):
@@ -267,20 +276,28 @@ def test_registration_requires_existing_exact_receipt(tmp_path, monkeypatch):
     monkeypatch.setattr(runner, 'verify_qualified_scope', lambda *a, **k: (computed, tmp_path))
     monkeypatch.setattr(runner, 'read', lambda *_: authorization)
     with pytest.raises(ValueError, match='QUALIFIED_REGISTRATION_MISMATCH'):
-        runner._run(job, dry_run=True)
+        fixture_run(job, dry_run=True)
 
 
-def test_market_snapshot_accepts_unknown_publication_but_rejects_future_points():
-    snapshot = runner._unavailable(START)
-    snapshot['fields']['gold'] = dict(state='AVAILABLE', value='100', source='fixture', reason=None,
-                                      observation_ms=START, publication_ms=None,
-                                      ingested_ms=START, available_at_ms=START)
-    snapshot['snapshot_sha256'] = digest({k: v for k, v in snapshot.items() if k != 'snapshot_sha256'})
-    assert runner._market_snapshots(snapshot) == [snapshot]
-    snapshot['fields']['gold']['available_at_ms'] = START + 1
-    snapshot['snapshot_sha256'] = digest({k: v for k, v in snapshot.items() if k != 'snapshot_sha256'})
-    with pytest.raises(ValueError, match='SNAPSHOT_FUTURE_OR_INVALID_POINT'):
-        runner._market_snapshots(snapshot)
+def test_market_snapshot_accepts_admitted_unknown_publication_and_rejects_future_points():
+    point = dict(field='dollar_index', value='100', source=source_url('dollar_index', date(2023, 4, 1)),
+                 observation_ms=START, publication_ms=None, ingested_ms=START, available_at_ms=START)
+    document = snapshot([point], START)
+    assert runner._market_snapshots(document) == [document]
+    document['fields']['dollar_index']['available_at_ms'] = START + 1
+    document['snapshot_sha256'] = digest({k: v for k, v in document.items() if k != 'snapshot_sha256'})
+    with pytest.raises(ValueError, match='MARKET_SNAPSHOT_FUTURE'):
+        runner._market_snapshots(document)
+
+
+def test_market_snapshot_rejects_gold_from_unsupported_source():
+    document = snapshot([], START)
+    document['fields']['gold'] = dict(state='AVAILABLE', value='100', source='fixture', reason=None,
+                                     observation_ms=START, publication_ms=None,
+                                     ingested_ms=START, available_at_ms=START)
+    document['snapshot_sha256'] = digest({k: v for k, v in document.items() if k != 'snapshot_sha256'})
+    with pytest.raises(ValueError, match='MARKET_POINT_SOURCE_NOT_ADMITTED'):
+        runner._market_snapshots(document)
 
 
 def test_inventory_compares_unselected_pre_holdout_shard_without_opening_later(tmp_path, monkeypatch):
@@ -311,3 +328,29 @@ def test_cli_owner_path_rejects_other_drives_before_read(monkeypatch, drive):
     monkeypatch.setattr(runner, 'read', lambda *_: pytest.fail('opened owner job on a foreign drive'))
     with pytest.raises(ValueError, match='RESEARCH_OWNER_PATH_REQUIRES_E_DRIVE'):
         runner.main()
+
+
+@pytest.mark.parametrize(
+    ('candidate', 'error'),
+    [('E:/ATLAS/OtherWarehouse', 'PRODUCTION_WAREHOUSE_REQUIRED'),
+     ('E:/ATLAS/other/../DataWarehouse', 'RESEARCH_OWNER_PATH_ALIAS'),
+     ('E:/ATLAS/DataWarehouse.', 'RESEARCH_OWNER_PATH_ALIAS'),
+     ('E:/ATLAS/DATAWA~1', 'RESEARCH_OWNER_PATH_ALIAS')],
+)
+def test_owner_warehouse_alias_or_override_refused_before_open(monkeypatch, candidate, error):
+    monkeypatch.setattr(runner, 'HistoricalWarehouse', lambda *_: pytest.fail('opened warehouse'))
+    with pytest.raises(ValueError, match=error):
+        runner._production_warehouse(candidate)
+
+
+def test_resolved_journal_destination_cannot_overlap_or_change(tmp_path, monkeypatch):
+    source = tmp_path / 'warehouse'
+    nested = source / 'journal'
+    nested.mkdir(parents=True)
+    approved = tmp_path / 'approved'
+    approved.mkdir()
+    monkeypatch.setattr(runner, 'owner_path', lambda path: path.resolve(strict=True))
+    with pytest.raises(ValueError, match='JOURNAL_WAREHOUSE_OVERLAP'):
+        runner._resolved_output(nested, source, approved_output=nested)
+    with pytest.raises(ValueError, match='JOURNAL_OUTPUT_SCOPE_CHANGED'):
+        runner._resolved_output(nested, source, approved_output=approved)
