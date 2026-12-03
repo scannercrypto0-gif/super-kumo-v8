@@ -1,0 +1,313 @@
+"""Offline coverage using generated candles and a verification-boundary fixture."""
+
+from dataclasses import asdict
+import base64
+from io import BytesIO
+import json
+import os
+from pathlib import Path
+import socket
+import subprocess
+import sys
+from zipfile import ZipFile
+
+import pytest
+
+from aql.observation.contracts import digest
+from aql.observation.position_journal import DurablePositionJournal, JournalIntegrityError
+from aql.paper_sim.contracts import Policy
+from aql.warehouse.storage import seal
+from research_wp_r0.frozen_research_plan import commit_research_plan
+from research_wp_r0.indicator_library_v2 import IndicatorRegistryV2
+from research_wp_r0.strategy_definition import StrategyDefinition
+from tests.test_warehouse import warehouse
+from tools import atlas_paper_runner as runner
+from tools.atlas_017_owner_one_shot import STRATEGY
+from tools.atlas_paper_registration import register_qualified
+from tools.pit_oos_readiness import proof
+
+START = 1680307200000
+BAR_COUNT = 40
+END = START + BAR_COUNT * runner.STEP
+
+
+@pytest.fixture(autouse=True)
+def no_network(monkeypatch):
+    def denied(*args, **kwargs):
+        pytest.fail('paper runner attempted network access')
+
+    monkeypatch.setattr(socket, 'socket', denied)
+    monkeypatch.setattr(socket, 'getaddrinfo', denied)
+
+
+def publish_fixture(target):
+    name = 'BTCUSDT-1m-2023-04-01'
+    key = f'data/spot/daily/klines/BTCUSDT/1m/{name}.zip'
+    data = BytesIO()
+    lines = []
+    for index in range(BAR_COUNT * 15):
+        opened = START + index * 60_000
+        slot = index // 15
+        change = slot if slot < 20 else 40 - slot
+        price = f'{100 + change / 100:.2f}'
+        lines.append(f'{opened},{price},{price},{price},{price},1,{opened + 59999},1,1,1,1,0\n')
+    with ZipFile(data, 'w') as output:
+        output.writestr(name + '.csv', ''.join(lines))
+    raw = data.getvalue()
+    checksum = f'{seal(raw)}  {name}.zip'.encode()
+    with target.writer():
+        target.import_archive(raw, checksum, key, observed_ms=START + runner.DAY)
+
+
+def job_for(root):
+    definition = StrategyDefinition(STRATEGY, registry=IndicatorRegistryV2()).to_dict()
+    return dict(schema='aql.atlas.paper-runner-job.v1', warehouse_root=str(root),
+                start_ms=START, end_ms=END, definition=definition, authorization='',
+                authorization_sha256='', registration_sha256='', trust_sha256='',
+                owner_trust_approval='', owner_trust_approval_sha256='', market_snapshots=None)
+
+
+@pytest.fixture
+def qualified_job(tmp_path):
+    source = warehouse(tmp_path / 'source')
+    publish_fixture(source)
+    output = tmp_path / 'journal'
+    inputs, custody, owner = (tmp_path / name for name in ('inputs', 'trust', 'owner'))
+    for folder in (output, inputs, custody, owner):
+        folder.mkdir()
+    job = job_for(source.root)
+    executable = proof.openssl_path()
+    keys = {}
+    for role in (*proof.ROLES, 'audit'):
+        signer = owner / f'{role}.pem'
+        subprocess.run([executable, 'genpkey', '-algorithm', 'ED25519', '-out', str(signer)], check=True)
+        keys[role] = subprocess.check_output(
+            [executable, 'pkey', '-in', str(signer), '-pubout']).decode().replace('\r\n', '\n')
+
+    def sign(role, payload):
+        message = owner / 'ephemeral-message.json'
+        message.write_bytes(proof.canonical(dict(role=role, payload=payload)))
+        signature = subprocess.check_output([executable, 'pkeyutl', '-sign', '-rawin',
+                                             '-inkey', str(owner / f'{role}.pem'), '-in', str(message)])
+        return dict(role=role, payload=payload, signature=base64.b64encode(signature).decode())
+
+    step = runner.STEP
+    embargo = 259_200_000
+    times = dict(first_open_ms=step, train_end_ms=3 * step, validation_start_ms=3 * step + embargo,
+                 validation_end_ms=5 * step + embargo, oos_start_ms=5 * step + 2 * embargo,
+                 oos_end_ms=7 * step + 2 * embargo, step_ms=step)
+    previous = dict(times, decision='APPROVED_RESEARCH_ONLY', authority='NONE', source_sha256='3' * 64,
+                    rights_sha256='5' * 64, rights_use='PERSONAL_NONCOMMERCIAL_RESEARCH',
+                    terms_version='fixture', terms_from_ms=0, terms_until_ms=times['oos_end_ms'] + step,
+                    approval_ms=3000, custody_sha256='6' * 64, slot_limit=8, byte_limit=4096,
+                    spend_ceiling=0)
+    release = dict(source_sha256=previous['source_sha256'], rights_sha256=previous['rights_sha256'],
+                   open_ms=step, close_ms=2 * step - 1, first_available_ms=2 * step,
+                   version=1, correction_of=None, content_sha256='7' * 64)
+    plan, plan_sha = commit_research_plan(
+        'fixture-registered-ast', [('fixture', job['definition']['digest'])],
+        protocol_digest='2' * 64, dataset_digest=previous['source_sha256'],
+        split_digest=digest(times),
+        metrics=['net'], selection_rule={'mode': 'fixed'}, cost_model={'mode': 'mock'},
+        baseline_digest='4' * 64,
+    )
+
+    def write(path, document):
+        raw = proof.canonical(document)
+        path.write_bytes(raw)
+        return seal(raw)
+
+    plan_path = inputs / 'plan.json'
+    plan_path.write_bytes(plan)
+    first = release['first_available_ms']
+    owner_proof = sign('owner', dict(previous, plan_sha256=plan_sha))
+    release_proof = sign('publisher', release)
+    receipt_proof = sign('receiver', dict(release_sha256=seal(proof.canonical(release_proof)),
+                                         received_ms=first + 1))
+    bundle = dict(owner=owner_proof, publisher=release_proof, receiver=receipt_proof,
+                  witness=sign('witness', dict(owner_sha256=seal(proof.canonical(owner_proof)),
+                                               plan_sha256=plan_sha, witnessed_ms=4000)),
+                  custodian=sign('custodian', dict(received_sha256=seal(proof.canonical(receipt_proof)),
+                      content_sha256=release['content_sha256'], custody_sha256=previous['custody_sha256'],
+                      committed_ms=first + 2, immutable_ack=True, holdout='SEALED_UNOPENED')))
+    bundle_path = inputs / 'bundle.json'
+    bundle_sha = write(bundle_path, bundle)
+
+    trust_path = custody / 'trust.json'
+    trust_sha = write(trust_path, keys)
+    trust_approval = owner / 'trust-approval.json'
+    approval_sha = write(trust_approval, dict(schema='aql.paper.owner-trust-approval.v1',
+                                               trust_sha256=trust_sha))
+    factory = inputs / 'result.json'
+    factory_sha = write(factory, dict(schema='aql.factory.prospective-result.v1',
+                                      evidence_grade='REAL_PROSPECTIVE_PIT_OOS', plan_sha256=plan_sha,
+                                      population_sha256='8' * 64, holdout='SEALED_UNOPENED', orders=0,
+                                      trading_authority='NONE', strategy_sha256=job['definition']['digest'],
+                                      factory_package_sha256='9' * 64))
+    audit_payload = dict(decision='ACCEPTED_REAL_PROSPECTIVE_PIT_OOS', factory_result_sha256=factory_sha,
+                         plan_sha256=plan_sha, bundle_sha256=bundle_sha, holdout='SEALED_UNOPENED',
+                         strategy_sha256=job['definition']['digest'],
+                         population_sha256='8' * 64, timing_sha256='a' * 64, custody_sha256='b' * 64,
+                         independent_review_sha256='c' * 64, reviewed_ms=previous['oos_end_ms'])
+    audit = sign('audit', audit_payload)
+    policy = asdict(Policy())
+    protected = [str(source.root)]
+    scope = sign('owner', dict(decision='APPROVED_LOCAL_PAPER_REGISTRATION', trading_authority='NONE',
+                               factory_result_sha256=factory_sha, audit_sha256=digest(audit),
+                               policy_sha256=digest(policy), output_root=str(output),
+                               protected_roots=protected, strategy_sha256=job['definition']['digest'],
+                               approved_ms=previous['oos_end_ms'], expires_ms=4102444800000))
+    authorization = inputs / 'authorization.json'
+    authorization_sha = write(authorization, dict(
+        schema='aql.pit-qualified-paper-request.v1', trust=str(trust_path), bundle=str(bundle_path),
+        bundle_sha256=bundle_sha, plan=str(plan_path), plan_sha256=plan_sha, factory_result=str(factory),
+        factory_result_sha256=factory_sha, audit=audit, owner=scope, output_root=str(output),
+        protected_roots=protected, policy=policy,
+    ))
+    receipt = register_qualified(authorization, authorization_sha, trust_pin=trust_sha,
+                                 trust_approval_path=trust_approval, trust_approval_pin=approval_sha)
+    registration_file = output / f'{authorization_sha}.json'
+    assert receipt['strategy_sha256'] == job['definition']['digest']
+    job.update(authorization=str(authorization), authorization_sha256=authorization_sha,
+               registration_sha256=seal(registration_file.read_bytes()), trust_sha256=trust_sha,
+               owner_trust_approval=str(trust_approval), owner_trust_approval_sha256=approval_sha)
+    return job, output
+
+
+@pytest.mark.parametrize('phase', ['torn-stage', 'published'])
+def test_signed_registration_and_restart_after_real_process_exit(qualified_job, phase):
+    job, output = qualified_job
+    registered_files = list(output.iterdir())
+    first = runner._run(job, dry_run=True)
+    assert first == runner._run(job, dry_run=True)
+    assert first['orders'] == 0 and first['trading_authority'] == 'NONE'
+    assert first['bar_count'] == BAR_COUNT
+    assert list(output.iterdir()) == registered_files
+    assert first['warehouse_inventory_before'] == first['warehouse_inventory_after']
+    assert first['cost_assumptions']['half_spread_bps_per_side'] == Policy().half_spread_bps
+    assert len(first['events']) >= 2
+    opening = first['events'][0]
+    payload = json.loads(opening['reason'])
+    assert opening['kind'] == 'opened'
+    assert payload['market_state']['as_of_ms'] == opening['event_ms'] - 1
+    assert {p['state'] for p in payload['market_state']['fields'].values()} == {'UNAVAILABLE'}
+
+    path = output / 'btc-paper-position-events.jsonl'
+    repo = Path(__file__).resolve().parents[2]
+    program = """
+import json, os, sys
+from tools import atlas_paper_runner as r
+from aql.observation.position_journal import DurablePositionJournal
+def interrupted(self, event):
+    with self.path.open('ab') as stream:
+        stream.write(b'{"torn":')
+        stream.flush()
+        os.fsync(stream.fileno())
+    os._exit(73)
+if sys.argv[2] == 'torn-stage':
+    DurablePositionJournal._append_locked = interrupted
+else:
+    original = r.durable_replace
+    def interrupted_after_publish(source, target):
+        original(source, target)
+        os._exit(73)
+    r.durable_replace = interrupted_after_publish
+r._run(json.loads(sys.argv[1]), dry_run=False)
+"""
+    result = subprocess.run(
+        [sys.executable, '-B', '-c', program, json.dumps(job), phase], cwd=repo,
+        env=dict(os.environ, PYTHONPATH=os.pathsep.join(map(str, (repo / 'src', repo)))),
+        capture_output=True, timeout=60,
+    )
+    assert result.returncode == 73, result.stderr.decode()
+    if phase == 'torn-stage':
+        assert not path.exists()
+        assert (output / 'btc-paper-position-events.pending.writer.lock').exists()
+        assert (output / 'btc-paper-position-events.pending').read_bytes() == b'{"torn":'
+    else:
+        assert first['events'] == [asdict(e) for e in DurablePositionJournal(path).ledger.events.values()]
+    assert first == runner._run(job, dry_run=False)
+    original = path.read_bytes()
+    assert not (output / 'btc-paper-position-events.pending.writer.lock').exists()
+    assert first == runner._run(job, dry_run=False)
+    assert path.read_bytes() == original
+    assert first['events'] == [asdict(e) for e in DurablePositionJournal(path).ledger.events.values()]
+
+
+def test_original_torn_journal_is_preserved(qualified_job):
+    job, output = qualified_job
+    path = output / 'btc-paper-position-events.jsonl'
+    path.write_bytes(b'{"torn":')
+    with pytest.raises(JournalIntegrityError, match='torn record'):
+        runner._run(job, dry_run=False)
+    assert path.read_bytes() == b'{"torn":'
+
+
+def test_guard_refuses_holdout_before_registration_and_store(tmp_path, monkeypatch):
+    job = job_for(tmp_path / 'absent')
+    job['end_ms'] = runner.HOLDOUT_START_MS + runner.STEP
+    monkeypatch.setattr(runner, '_registered', lambda _: pytest.fail('opened registration'))
+    with pytest.raises(ValueError, match='HOLDOUT_OR_WINDOW_SCOPE'):
+        runner._run(job, dry_run=False)
+    assert not list(tmp_path.iterdir())
+
+
+def test_wrong_approved_version_refuses_before_store_open(tmp_path, monkeypatch):
+    job = job_for(tmp_path / 'absent')
+    monkeypatch.setattr(runner, '_registered',
+                        lambda _, **kw: ({'strategy_sha256': '0' * 64}, tmp_path, Policy()))
+    with pytest.raises(ValueError, match='EXACT_STRATEGY_VERSION_REQUIRED'):
+        runner._run(job, dry_run=True)
+
+
+def test_registration_requires_existing_exact_receipt(tmp_path, monkeypatch):
+    job = job_for(tmp_path / 'absent')
+    authorization = {'policy': asdict(Policy())}
+    computed = {'status': 'REGISTERED_QUALIFIED_PAPER'}
+    monkeypatch.setattr(runner, 'verify_qualified_scope', lambda *a, **k: (computed, tmp_path))
+    monkeypatch.setattr(runner, 'read', lambda *_: authorization)
+    with pytest.raises(ValueError, match='QUALIFIED_REGISTRATION_MISMATCH'):
+        runner._run(job, dry_run=True)
+
+
+def test_market_snapshot_accepts_unknown_publication_but_rejects_future_points():
+    snapshot = runner._unavailable(START)
+    snapshot['fields']['gold'] = dict(state='AVAILABLE', value='100', source='fixture', reason=None,
+                                      observation_ms=START, publication_ms=None,
+                                      ingested_ms=START, available_at_ms=START)
+    snapshot['snapshot_sha256'] = digest({k: v for k, v in snapshot.items() if k != 'snapshot_sha256'})
+    assert runner._market_snapshots(snapshot) == [snapshot]
+    snapshot['fields']['gold']['available_at_ms'] = START + 1
+    snapshot['snapshot_sha256'] = digest({k: v for k, v in snapshot.items() if k != 'snapshot_sha256'})
+    with pytest.raises(ValueError, match='SNAPSHOT_FUTURE_OR_INVALID_POINT'):
+        runner._market_snapshots(snapshot)
+
+
+def test_inventory_compares_unselected_pre_holdout_shard_without_opening_later(tmp_path, monkeypatch):
+    target = warehouse(tmp_path / 'source')
+    publish_fixture(target)
+    extra = target.path('bars/2023-04-02.sqlite')
+    later = target.path('bars/2026-11-23.sqlite')
+    extra.write_bytes(b'original')
+    later.write_bytes(b'untouched')
+    open_file = Path.open
+
+    def checked(path, *args, **kwargs):
+        assert path != later, 'post-Holdout shard payload opened'
+        return open_file(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, 'open', checked)
+    before = runner.scoped_inventory(target)
+    extra.write_bytes(b'replaced')
+    assert runner.scoped_inventory(target) != before
+
+
+@pytest.mark.parametrize('drive', ['C', 'D'])
+def test_cli_owner_path_rejects_other_drives_before_read(monkeypatch, drive):
+    # Keep the irreversible CLI socket hook out of the parent pytest process.
+    monkeypatch.setattr(sys, 'addaudithook', lambda _: None)
+    monkeypatch.setattr(sys, 'argv', ['paper', '--job', f'{drive}:/ATLAS/Paper/job.json',
+                                      '--job-sha256', '0' * 64, '--dry-run'])
+    monkeypatch.setattr(runner, 'read', lambda *_: pytest.fail('opened owner job on a foreign drive'))
+    with pytest.raises(ValueError, match='RESEARCH_OWNER_PATH_REQUIRES_E_DRIVE'):
+        runner.main()
