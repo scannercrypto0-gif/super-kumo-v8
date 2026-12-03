@@ -14,7 +14,8 @@ from zipfile import ZipFile, BadZipFile, ZIP_STORED, ZIP_DEFLATED
 
 from aql.research_bar_store import ResearchBarStore
 from aql.research_timeframes import project_finalized_1m, WIDTHS, MINUTE, WEEK_ORIGIN_MS
-from .storage import Warehouse, SHARD_CAP, canonical, need, seal
+from .storage import Warehouse, SHARD_CAP, canonical, durable_replace, need, seal
+from .commit import INTENT, STAGED_SUFFIX, atomic_state, recover_archive, shard_digest
 from .source import MAX_ZIP, archive_key_pattern, archive_window
 from .symbols import DEFAULT_SYMBOL
 
@@ -103,11 +104,14 @@ class HistoricalWarehouse(Warehouse):
         need(source_context is None or (type(source_context) is dict and not source_context), 'SOURCE_CONTEXT_SCOPE')
         from .registry import history
         need(self.locked, 'WRITER_LOCK_REQUIRED')
+        recover_archive(self)
         history(self, recover=True)
         try:
             return self._import_archive(raw, checksum, key, observed_ms=observed_ms,
                                         derivation=derivation, source_context=source_context)
         except (ValueError, OSError) as exc:
+            if self.path(INTENT).exists():
+                raise
             failure = dict(schema='aql.warehouse.rejection.v1', key=key,
                            source_sha256=seal(raw), checksum_sha256=seal(checksum),
                            observed_ms=observed_ms, reason=str(exc),
@@ -160,11 +164,13 @@ class HistoricalWarehouse(Warehouse):
         # Validate all source conflicts BEFORE committing any shards.
         self.write_once(f'raw/{pin}.zip', raw)
         self.write_once(f'raw/{seal(checksum)}.CHECKSUM', checksum)
+        shards = {}
         for day, additions in plans:
             if not additions:
                 continue
             self.budget(3 * SHARD_CAP)  # stage + bounded DELETE journal + safety
-            target = self.path(self._shard_name(day))
+            relative = self._shard_name(day)
+            target = self.path(relative)
             staging = self.path('bars/staging.sqlite')
             for suffix in ('', '-journal', '-wal', '-shm'):
                 scratch = self.path('bars/staging.sqlite' + suffix)
@@ -185,7 +191,9 @@ class HistoricalWarehouse(Warehouse):
                 store.close()
             with staging.open('r+b') as stream:
                 os.fsync(stream.fileno())
-            os.replace(staging, target)
+            staged = self.path(relative + STAGED_SUFFIX)
+            durable_replace(staging, staged)
+            shards[relative] = [shard_digest(target), shard_digest(staged)]
         body = dict(schema='aql.research.warehouse-source.v1', key=key,
                     source_zip_sha256=pin, source_zip_bytes=len(raw),
                     checksum_sha256=seal(checksum), rows=len(rows),
@@ -198,11 +206,6 @@ class HistoricalWarehouse(Warehouse):
                         publisher_integrity='ORIGINAL_PINNED_DERIVATIVE_LOCAL_CHECKSUM',
                         original_source_zip_sha256=derivation['original_zip_sha256'])
         body['receipt_sha256'] = seal(canonical(body))
-        # Replays retain original observation time and receipt bytes.
-        if not old_receipt.exists():
-            self.write_once(receipt_rel, canonical(body))
-        else:
-            need(seal(self.path(f'raw/{pin}.zip').read_bytes()) == pin, 'RETAINED_RAW_CORRUPT')
         result = dict(status='ARCHIVE_IMPORTED', key=key, source_sha256=pin,
                       source_rows=len(rows), inserted_rows=sum(len(x[1]) for x in plans),
                       duplicate_rows=duplicate_count, repaired_internal_minutes=repaired_internal, conflicts=0, source_class='RETROSPECTIVE_NON_PIT',
@@ -214,8 +217,10 @@ class HistoricalWarehouse(Warehouse):
             result.update(registry_action='REPAIR_RECOVERY', observed_ms=observed_ms,
                           before=dict(missing_rows=result['inserted_rows']),
                           policy_ref='SEALED_SOURCE_REPLAY')
-        self.document('receipts', result)
-        self.rebuild_registry()
+        receipt = committed_receipt if previously_committed else body
+        atomic_state(self, INTENT, dict(symbol=self.symbol, receipt=receipt,
+                                       result=result, shards=shards))
+        recover_archive(self)
         if source_context is not None:
             # Exact native-validated bytes in memory; optional consumers need no
             # additional catalog access and replays retain original observation.

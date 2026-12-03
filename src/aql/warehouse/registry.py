@@ -8,7 +8,7 @@ rewrite of every artifact by an administrator (no external custody attestation).
 import json
 import re
 
-from .storage import canonical, need, seal
+from .storage import canonical, need, seal, sync_directory
 from .symbols import DEFAULT_SYMBOL, require_symbol
 
 
@@ -193,13 +193,18 @@ def history(warehouse, *, recover=False):
 
 def snapshot(warehouse, *, synchronize=False, physical_report=None):
     need(not synchronize or warehouse.locked, 'WRITER_LOCK_REQUIRED')
+    from .commit import INTENT
+    # An interrupted multi-shard publication is not eligible for reads.
+    need(synchronize or not warehouse.path(INTENT).exists(), 'REGISTRY_UNCOMMITTED_OR_MISSING_ROWS')
     events = history(warehouse, recover=synchronize)
     candidates, sources = evidence(warehouse)
     present = {e['event_id'] for e in events}
     need(present <= candidates.keys(), 'REGISTRY_MISSING_LINEAGE')
     missing = sorted(candidates.keys() - present)
     if synchronize:
-        warehouse.path('catalog/registry').mkdir(exist_ok=True)
+        directory = warehouse.path('catalog/registry')
+        directory.mkdir(exist_ok=True)
+        sync_directory(directory.parent)
         for identity in missing:
             body = dict(**candidates[identity], event_id=identity, sequence=len(events)+1,
                         previous_sha256=events[-1]['event_sha256'] if events else ZERO)

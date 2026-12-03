@@ -13,8 +13,9 @@ import time
 from urllib.error import HTTPError, URLError
 
 from .engine import parse_archive
-from .runner import catalog_index, admitted_gap_ranges, period_covered
+from .runner import catalog_index, admitted_gap_ranges, period_covered, retained_minutes_covered
 from .storage import canonical, need, seal, safe
+from .resume import acquire_archive, backfill_writer
 from .symbols import DEFAULT_SYMBOL
 from .source import archive_window, MAX_ZIP
 
@@ -101,7 +102,7 @@ def retry(operation, *, event, key=None, sleep=time.sleep):
 
 
 def run(warehouse, source, *, now_ms, archive_limit, daily_only=False,
-        recheck_publisher=False, progress=None, clock_ms=None, sleep=time.sleep, source_plan=None, recheck_rejected=False):
+        recheck_publisher=False, progress=None, clock_ms=None, sleep=time.sleep, source_plan=None, recheck_rejected=False, trial=False):
     need(getattr(source, 'symbol', DEFAULT_SYMBOL) == warehouse.symbol,
          'WAREHOUSE_SOURCE_SYMBOL_MISMATCH')
     need(type(archive_limit) is int and 1 <= archive_limit <= 10000, 'ARCHIVE_RUN_BOUND')
@@ -113,7 +114,7 @@ def run(warehouse, source, *, now_ms, archive_limit, daily_only=False,
                  and type(item['size']) is int and 0 < item['size'] <= MAX_ZIP, 'SOURCE_PLAN_NOT_FINAL_OR_SIZE')
         need(len({i['key'] for i in source_plan}) == len(source_plan), 'SOURCE_PLAN_DUPLICATE')
     event = progress or (lambda value: None)
-    with warehouse.writer():
+    with backfill_writer(warehouse, catalog_index, trial=trial) as (checkpoint, index):
         listing = source_plan
         if listing is None:
             listing, _ = retry(lambda: source.discover(now_ms=now_ms), event=event, sleep=sleep)
@@ -130,7 +131,6 @@ def run(warehouse, source, *, now_ms, archive_limit, daily_only=False,
         daily = sorted((r for r in listing if '/daily/' in r['key']), key=lambda r:r['start_ms'])
         candidates = ([] if daily_only else monthly) + daily
         rejected = rejected_sources(warehouse)
-        index = catalog_index(warehouse)
         allowed = admitted_gap_ranges(warehouse, index)
         first_period = min(r['start_ms'] for r in listing)
         inception = min((c['first_open_ms'] for records in index.values() for c in records
@@ -175,15 +175,7 @@ def run(warehouse, source, *, now_ms, archive_limit, daily_only=False,
             return not expected
 
         def retained_complete(c):
-            # Missing source rows require replay; original source gaps belong to
-            # the daily fallback queue, not a repeated monthly replay.
-            ranges = []
-            for t in sorted(source_minutes(c)):
-                if ranges and ranges[-1][1] == t:
-                    ranges[-1][1] = t+60000
-                else:
-                    ranges.append([t,t+60000])
-            return all(period_covered(warehouse,a,b) for a,b in ranges)
+            return retained_minutes_covered(warehouse, sorted(source_minutes(c)))
 
         def covered(item):
             return period_covered(warehouse, item['start_ms'], item['end_ms'],
@@ -240,7 +232,7 @@ def run(warehouse, source, *, now_ms, archive_limit, daily_only=False,
                                    source_zip_sha256=pin))
                         return
                 (path, checksum), attempts = retry(
-                    lambda: source.acquire(warehouse, item['key'], expected_size=item['size']),
+                    lambda: acquire_archive(source, warehouse, item),
                     event=event, key=item['key'], sleep=sleep)
                 stage = 'CLOCK'
                 imported_at = clock_ms() if clock_ms else now_ms
@@ -257,6 +249,7 @@ def run(warehouse, source, *, now_ms, archive_limit, daily_only=False,
                 results.append(result)
                 c = json.loads(warehouse.path(f"catalog/{result['source_sha256']}.json").read_bytes())
                 index.setdefault(item['key'], []).append(c)
+                checkpoint.refresh(index)
                 if c['period_start_ms'] == first_period:
                     inception = min(inception, c['first_open_ms']) if inception is not None else c['first_open_ms']
                 event(dict(event='ARCHIVE_IMPORTED', **result))

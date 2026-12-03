@@ -14,7 +14,7 @@ from xml.etree import ElementTree as ET
 import os
 
 from .symbols import DEFAULT_SYMBOL, require_symbol
-from .storage import need, seal
+from .storage import durable_replace, need, seal
 
 
 class TransferBudget:
@@ -149,7 +149,7 @@ class VisionHTTP:
         need(out and len({r['key'] for r in out}) == len(out), 'LIST_EMPTY_OR_DUPLICATE')
         return sorted(out, key=lambda r: (r['start_ms'], r['key']))
 
-    def acquire(self, warehouse, key, *, expected_size=None):
+    def acquire(self, warehouse, key, *, expected_size=None, restart_incomplete=False):
         need(warehouse.symbol == self.symbol, 'WAREHOUSE_SOURCE_SYMBOL_MISMATCH')
         match = self._key_pattern.fullmatch(key)
         need(match is not None, 'ARCHIVE_KEY_INVALID')
@@ -161,10 +161,22 @@ class VisionHTTP:
         need(matched is not None, 'PUBLISHER_CHECKSUM_SCHEMA')
         pin = matched.group(1).decode().lower()
         final = warehouse.path(f'raw/{pin}.zip')
+        part = warehouse.path(f'raw/{pin}.part')
+        checksum_relative = f'raw/{seal(checksum)}.CHECKSUM'
+        if restart_incomplete:
+            from .commit import remove_scratch
+            remove_scratch(part)
+            if not warehouse.path(f'catalog/{pin}.json').exists():
+                remove_scratch(final)
+                retained_checksum = warehouse.path(checksum_relative)
+                if retained_checksum.exists() and (
+                    retained_checksum.stat().st_size != len(checksum)
+                    or retained_checksum.read_bytes() != checksum
+                ):
+                    remove_scratch(retained_checksum)
         if final.exists():
             need(seal(final.read_bytes()) == pin, 'RETAINED_RAW_CORRUPT')
         else:
-            part = warehouse.path(f'raw/{pin}.part')
             offset = part.stat().st_size if part.exists() else 0
             need(offset <= MAX_ZIP, 'PART_BOUND')
             headers = {'Range': f'bytes={offset}-'} if offset else {}
@@ -206,8 +218,8 @@ class VisionHTTP:
                 need(not destination.exists(), 'QUARANTINE_ALREADY_PRESENT')
                 os.replace(part, destination)
                 raise ValueError('PUBLISHER_CHECKSUM_MISMATCH')
-            os.replace(part, final)
-        warehouse.write_once(f'raw/{seal(checksum)}.CHECKSUM', checksum)
+            durable_replace(part, final)
+        warehouse.write_once(checksum_relative, checksum)
         return final, checksum
 
 
