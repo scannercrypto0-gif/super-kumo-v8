@@ -83,8 +83,9 @@ python tools\btc_frozen_plan.py freeze --out E:\ATLAS\reports\btc-frozen-plan.js
 python tools\btc_frozen_plan.py evaluate --plan E:\ATLAS\reports\btc-frozen-plan.json --plan-sha256 <frozen-sha256> --root E:\ATLAS\DataWarehouse --out E:\ATLAS\reports\btc-pair-ledger
 ```
 
-Use an existing reports parent and retain the designated ledger directory for
-the frozen experiment. An interrupted reservation remains in that ledger and
+Use an existing E: reports parent. The frozen plan binds the absolute ledger
+path before evaluation. Preflight refusals are retained separately in the
+fixed E: BTC paired preflight directory. An interrupted reservation remains in that ledger and
 spends its single attempt. The budget is local to that ledger. The output
 retains synchronized daily net-return slots and the paired moving-block
 statistics computed with the existing readiness helper. A PASS is a

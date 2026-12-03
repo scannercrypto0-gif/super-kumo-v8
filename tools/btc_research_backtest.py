@@ -14,9 +14,10 @@ if __name__ == '__main__':
     sys.path[:0] = [str(repo / 'src'), str(repo)]
 
 from aql.warehouse.storage import canonical, need, safe, seal
+from aql.warehouse.research_inventory import deny_socket, owner_path, scoped_inventory as inventory
 from research_wp_r0.ema_first_backtest import ema_crossover_decisions
 from tools.btc_pipeline_proof import (
-    END, FEE_BPS, MINUTE, SLIPPAGE_BPS, START, SYMBOL, HistoricalWarehouse, inventory, read_slice,
+    END, FEE_BPS, MINUTE, SLIPPAGE_BPS, START, SYMBOL, HistoricalWarehouse, read_slice,
 )
 from tools.atlas_holdout import HOLDOUT_START_MS
 
@@ -134,13 +135,9 @@ def main():
     parser.add_argument('--slippage-bps', type=float, default=SLIPPAGE_BPS, help='Per side, default 5')
     args = parser.parse_args()
 
-    def deny_socket(event, _args):
-        if event.startswith('socket.'):
-            raise RuntimeError('BACKTEST_SOCKET_DENIED')
-
+    root, out = owner_path(args.root), owner_path(args.out)
     sys.addaudithook(deny_socket)
-    warehouse = HistoricalWarehouse(args.root, symbol=SYMBOL, test_root=True)
-    out = safe(args.out)
+    warehouse = HistoricalWarehouse(root, symbol=SYMBOL)
     need(not out.is_relative_to(warehouse.root), 'BACKTEST_OUTPUT_INSIDE_WAREHOUSE')
     report = run(warehouse, start=args.start_ms, end=args.end_ms,
                  fee_bps=args.fee_bps, slippage_bps=args.slippage_bps)
