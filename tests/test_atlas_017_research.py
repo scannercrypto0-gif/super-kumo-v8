@@ -199,9 +199,13 @@ def test_legacy_research_and_discoverer_reject_holdout_before_projecting_rows(tm
     source = tmp_path / "inputs"
     source.mkdir()
     export = source / "export.json"
-    native = wh.query("15m", start, start + 480 * 60000,
-                      cutoff_ms=start + DAY, include_registry=True)
-    native["bars"][0] = None  # An out-of-scope export must never reach row validation.
+    with pytest.raises(ValueError, match="GAP_REGISTRY_HOLDOUT"):
+        wh.query("15m", start, start + 480 * 60000,
+                 cutoff_ms=start + DAY, include_registry=True)
+    # Model an externally supplied out-of-scope export without asking the
+    # now-guarded native reader to open or project any Holdout shard.
+    native = dict(bars=[None], registry={}, requested_window=[start, start + 480 * 60000],
+                  cutoff_ms=start + DAY)
     export.write_text(json.dumps(native), encoding="utf-8")
     pin = sha256(export.read_bytes()).hexdigest()
     output = tmp_path / "output"

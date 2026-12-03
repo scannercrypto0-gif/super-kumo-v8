@@ -270,10 +270,8 @@ class HistoricalWarehouse(Warehouse):
         need(snapshot(self)['snapshot_sha256'] == registry['snapshot_sha256'],
              'REGISTRY_CHANGED_DURING_READ')
         if include_registry:
-            response = dict(bars=result, registry=registry,
-                            requested_window=[start_ms, end_ms], cutoff_ms=cutoff_ms)
-            response['gap_window'] = gap_window
-            return response
+            return dict(bars=result, registry=registry,
+                        requested_window=[start_ms, end_ms], cutoff_ms=cutoff_ms)
         return result
 
     def report(self):
