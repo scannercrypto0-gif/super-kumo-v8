@@ -1,7 +1,9 @@
 """Versioned retrospective, non-authorizing market context snapshots."""
 
 from dataclasses import asdict
+from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation
+from urllib.parse import urlencode
 
 from .contracts import CONTEXT_KEYS, ContextValue, digest
 
@@ -11,8 +13,18 @@ FIELDS = (
     'us_policy_rate', 'gold_silver_ratio', 'us_equity_index', 'news_flag',
 )
 UNAVAILABLE = 'NO_ADMITTED_KEYLESS_SOURCE'
+DAY_MS = 86400000
+EPOCH = date(1970, 1, 1)
+FRED_ENDPOINT = 'https://fred.stlouisfed.org/graph/fredgraph.csv'
+SERIES = {'dollar_index': 'DTWEXBGS', 'us_policy_rate': 'DFEDTARU', 'us_equity_index': 'SP500'}
 POINT_KEYS = {'field', 'source', 'observation_ms', 'publication_ms',
               'ingested_ms', 'available_at_ms', 'value'}
+
+
+def source_url(field, day):
+    series = SERIES[field]
+    return FRED_ENDPOINT + '?' + urlencode(
+        dict(id=series, cosd=day.isoformat(), coed=day.isoformat()))
 
 
 def validate_point(point):
@@ -24,16 +36,20 @@ def validate_point(point):
         point[key] for key in ('observation_ms', 'publication_ms', 'ingested_ms', 'available_at_ms')
     )
     if (not all(type(t) is int for t in (observed, ingested, available))
-            or not 0 <= observed <= ingested <= available
-            or published is not None and (
-                type(published) is not int or not observed <= published <= ingested)
-            ):
+            or not 0 <= observed <= ingested <= available or observed % DAY_MS or published is not None):
         raise ValueError('MARKET_POINT_CLOCK')
+    try:
+        day = EPOCH + timedelta(days=observed // DAY_MS)
+    except OverflowError as exc:
+        raise ValueError('MARKET_POINT_CLOCK') from exc
+    field = point['field']
+    if field not in SERIES or point['source'] != source_url(field, day):
+        raise ValueError('MARKET_POINT_SOURCE_NOT_ADMITTED')
     try:
         value = Decimal(point['value'])
     except InvalidOperation as exc:
         raise ValueError('MARKET_POINT_VALUE') from exc
-    if not value.is_finite() or (point['field'] == 'news_flag' and value not in (0, 1)):
+    if not value.is_finite():
         raise ValueError('MARKET_POINT_VALUE')
 
 
@@ -57,7 +73,7 @@ def _state(fields, previous):
     return '|'.join(labels)
 
 
-def snapshot(points, decision_ms, *, supported=()):
+def snapshot(points, decision_ms):
     """Use only records available at the decision, preserving missing slots.
 
     The caller supplies its already-audited outer admission cutoff.
@@ -82,7 +98,7 @@ def snapshot(points, decision_ms, *, supported=()):
     for field, history in candidates.items():
         observations = sorted(history, reverse=True)
         if not observations:
-            fields[field] = _missing('NO_POINT_AVAILABLE_AT_DECISION' if field in supported else UNAVAILABLE)
+            fields[field] = _missing('NO_POINT_AVAILABLE_AT_DECISION' if field in SERIES else UNAVAILABLE)
             continue
         chosen = history[observations[0]]
         fields[field] = dict(state='AVAILABLE', reason=None, **{

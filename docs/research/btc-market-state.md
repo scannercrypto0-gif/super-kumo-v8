@@ -1,12 +1,12 @@
 # BTC market-state research
 
-Run the launcher from the repository on E: using the capture and trade windows you intend to study.
+Run the launcher from the repository on E:. The following command explicitly opts into public FRED capture before building an offline trade report.
 
 ```powershell
-E:\ATLAS\super-kumo-v8\tools\run_btc_market_state.ps1 -Start 2023-04-01 -End 2023-10-01 -Trades E:\ATLAS\reports\btc_backtest_1\btc-research-backtest.json -Report E:\ATLAS\reports\btc_market_state.json -SnapshotOut E:\ATLAS\reports\btc_market_snapshots.json
+E:\ATLAS\super-kumo-v8\tools\run_btc_market_state.ps1 -CapturePublicFred -Start 2023-04-01 -End 2023-10-01 -Trades E:\ATLAS\reports\btc_backtest_1\btc-research-backtest.json -Report E:\ATLAS\reports\btc_market_state.json -SnapshotOut E:\ATLAS\reports\btc_market_snapshots.json
 ```
 
-The capture end date is exclusive. To capture without a report, omit the trade, report and snapshot arguments. To build a report without any network calls, replace the two dates with `-Offline`. The report and optional standalone snapshot list are separate from the capture store.
+The capture end date is exclusive. To capture without a report, omit the trade, report and snapshot arguments. For the default offline report mode, omit `-CapturePublicFred` and both dates. The launcher uses the separate `btc_market_capture.py --capture-public-fred` command for the network step. The report runner, backtest, paper runner and tests do not import that command. Both Python CLIs enforce E: directly. They refuse warehouse paths and require report outputs outside the capture store.
 
 ## Sources and availability
 
@@ -18,14 +18,14 @@ The downloader uses the public FRED graph CSV route over HTTPS without credentia
 | `us_policy_rate` | [DFEDTARU](https://fred.stlouisfed.org/series/DFEDTARU), upper bound of the federal funds target range in percent |
 | `us_equity_index` | [SP500](https://fred.stlouisfed.org/series/SP500), S&P 500 daily closing index level |
 
-Gold, BTC dominance, BTC realized price, gold/silver ratio and the news flag are explicitly `UNAVAILABLE` because this contract admits no verified keyless source for those fields. Absence of news data does not imply a false news flag. The snapshot includes the existing observation context keys and reuses the existing BTC dominance slot.
+A point from any other source, series, field or observation day fails validation. Gold, BTC dominance, BTC realized price, gold/silver ratio and the news flag are explicitly `UNAVAILABLE` because this contract admits no verified keyless source for those fields. Absence of news data does not imply a false news flag. The snapshot includes the existing observation context keys and reuses the existing BTC dominance slot.
 
 Each source observation records its nominal observation date, source URI, ingestion clock and first usable time. The FRED CSV does not establish an observation's exact historical publication time, so publication is null and availability is no earlier than the completed capture. A download today cannot retroactively enrich a decision in 2023. Those old decisions stay missing unless there are qualifying earlier captures. This is an availability rule, not a certification of historical FRED vintages. The capture path does not fetch dates in the sealed Holdout. The trade report also refuses any input window or trade that reaches into Holdout.
 
 ## Resume and metrics
 
-Each date and series is an independent chunk in the MacroStore. The tool limits request starts to one per second, bounds responses and retries transient network errors with exponential backoff. It publishes only completed chunks. A later run verifies the stored CSV SHA-256 and the capture hash before skipping a chunk. These are local integrity digests, not publisher-issued checksums. A corrupt chunk causes a hard failure. No historical data is synthesized from remembered values.
+Each date and series is an independent chunk in the MacroStore. The tool limits request starts to one per second, bounds responses and retries transient network errors with exponential backoff. It fsyncs each scratch file before publishing a completed chunk, then fsyncs directory changes on supported systems. Directory durability is **DEGRADED** on Windows because the directory fsync primitive is unavailable there. Resume covers complete, verified chunks only. An interrupted, unpublished scratch file is ignored and its chunk is retrieved again. A later run verifies the stored CSV SHA-256 and the capture hash before skipping a chunk. These are local integrity digests, not publisher-issued checksums. A corrupt chunk causes a hard failure. No historical data is synthesized from remembered values.
 
 Version 1 groups trades by the direction of the latest two available U.S. equity and broad dollar observations. Missing comparisons are labelled `UNKNOWN`. Each trade uses the snapshot at its entry signal close. The optional list contains sealed snapshots for those decision times. State net return compounds in-state closed trade returns and drawdown is computed at those trade closes. The minimum sample is 20 trades per state. A group below that threshold is labelled through `minimum_sample_met=false`. These are retrospective diagnostic metrics and provide no trading authority, orders or promotion.
 
-Local tests use generated fixtures and an injected opener. They make no publisher calls. The owner's Windows execution, live endpoint responses and archived vintage coverage remain unverified.
+Local tests use generated fixtures and injected bytes. An interruption test kills a subprocess after scratch fsync and before publication. The tests never import the network capture command or make publisher calls. The owner's Windows execution, live endpoint responses and archived vintage coverage remain unverified.
