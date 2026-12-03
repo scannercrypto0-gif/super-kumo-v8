@@ -123,32 +123,33 @@ def evaluate(root, plan, digest, out, *, preflight, test_root=False):
     root = safe(root)
     preflight = safe(preflight)
     outside_warehouse(preflight, root)
+    reserved = False
     try:
         out = safe(out)
         outside_warehouse(out, root)
         verify_plan(plan, digest)
         need(out == safe(plan['ledger_path']), 'FROZEN_LEDGER_PATH_MISMATCH')
-    except (ValueError, TypeError, KeyError, OSError) as exc:
-        record_preflight(preflight, f'{type(exc).__name__}: {exc}')
+        out.mkdir(parents=True, exist_ok=True)
+        with exclusive(out):
+            raw_pin = out / 'frozen-plan.sha256'
+            write_immutable(raw_pin, (digest + '\n').encode())
+            reservation = safe(out / 'attempt-1.pending.json')
+            need(not reservation.exists(), 'FROZEN_TRIAL_BUDGET_EXHAUSTED')
+            write_immutable(reservation, canonical(dict(plan_sha256=digest, ordinal=1, state='PENDING')))
+            reserved = True
+            result = dict(schema='aql.btc.paired-evaluation.v1', plan_sha256=digest,
+                          source_class=EVIDENCE, grade='HISTORICAL_DESCRIPTIVE_ONLY',
+                          real_pit_oos='NOT_ATTESTED', promotion=False, orders=0, trading_authority='NONE')
+            try:
+                result.update(compare(HistoricalWarehouse(root, symbol=SYMBOL, test_root=test_root), plan))
+            except (ValueError, TypeError, KeyError, OSError, RuntimeError) as exc:
+                result.update(verdict='INCONCLUSIVE', failure=f'{type(exc).__name__}: {exc}')
+            result['result_sha256'] = seal(canonical(result))
+            write_immutable(out / 'attempt-1.result.json', canonical(result))
+    except (ValueError, TypeError, KeyError, OSError, RuntimeError) as exc:
+        if not reserved:
+            record_preflight(preflight, f'{type(exc).__name__}: {exc}')
         raise
-    out.mkdir(parents=True, exist_ok=True)
-    with exclusive(out):
-        raw_pin = out / 'frozen-plan.sha256'
-        write_immutable(raw_pin, (digest + '\n').encode())
-        reservation = safe(out / 'attempt-1.pending.json')
-        if reservation.exists():
-            record_preflight(preflight, 'FROZEN_TRIAL_BUDGET_EXHAUSTED')
-            raise ValueError('FROZEN_TRIAL_BUDGET_EXHAUSTED')
-        write_immutable(reservation, canonical(dict(plan_sha256=digest, ordinal=1, state='PENDING')))
-        result = dict(schema='aql.btc.paired-evaluation.v1', plan_sha256=digest,
-                      source_class=EVIDENCE, grade='HISTORICAL_DESCRIPTIVE_ONLY',
-                      real_pit_oos='NOT_ATTESTED', promotion=False, orders=0, trading_authority='NONE')
-        try:
-            result.update(compare(HistoricalWarehouse(root, symbol=SYMBOL, test_root=test_root), plan))
-        except (ValueError, TypeError, KeyError, OSError, RuntimeError) as exc:
-            result.update(verdict='INCONCLUSIVE', failure=f'{type(exc).__name__}: {exc}')
-        result['result_sha256'] = seal(canonical(result))
-        write_immutable(out / 'attempt-1.result.json', canonical(result))
     return result
 
 
