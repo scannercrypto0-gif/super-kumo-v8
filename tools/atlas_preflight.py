@@ -2,6 +2,7 @@
 
 import argparse
 import ast
+from hashlib import file_digest
 import os
 from pathlib import Path, PureWindowsPath
 import re
@@ -23,22 +24,30 @@ from tools.atlas_holdout import HOLDOUT_START_MS
 from tools.btc_pipeline_proof import END, START, read_slice
 from tools.btc_market_chunks import read_points
 from tools.merge_readiness.run_acceptance import verify_accepted_core_bytes
+from tools.warehouse_nine import check_prerequisites, owner_session_scope
 
 
-def local_main(repo=REPO):
-    command = ['git', '--no-optional-locks', '-C', str(repo), 'rev-parse']
-    env = dict(os.environ, GIT_NO_LAZY_FETCH='1', GIT_ALLOW_PROTOCOL='')
-    pins = []
-    for ref in ('HEAD', 'refs/remotes/origin/main'):
-        result = subprocess.run([*command, '--verify', ref + '^{commit}'], capture_output=True,
-                                text=True, timeout=10, env=env, check=False)
-        head = result.stdout.strip()
-        if result.returncode or not re.fullmatch(r'[a-f0-9]{40}', head):
-            return 'UNKNOWN', f'{ref} unavailable offline'
-        pins.append(head)
-    if pins[0] != pins[1]:
-        return 'FAIL', f'checkout {pins[0]} differs from cached main {pins[1]}'
-    return 'PASS', f'checkout matches cached main {pins[0]}; remote freshness unverified offline'
+def local_checkout(repo, expected_head):
+    need(isinstance(expected_head, str) and re.fullmatch(r'[a-f0-9]{40}', expected_head),
+         'PREFLIGHT_RELEASE_PIN_REQUIRED')
+    command = ['git', '--no-optional-locks', '-c', 'core.fsmonitor=false', '-C', str(repo)]
+    env = {name: value for name, value in os.environ.items() if not name.startswith('GIT_')}
+    env.update(GIT_NO_LAZY_FETCH='1', GIT_ALLOW_PROTOCOL='')
+
+    def git(*args):
+        result = subprocess.run([*command, *args], capture_output=True, text=True, timeout=30,
+                                env=env, check=False)
+        need(result.returncode == 0, 'PREFLIGHT_CHECKOUT_UNAVAILABLE')
+        return result.stdout.strip()
+
+    need(Path(git('rev-parse', '--show-toplevel')).resolve() == repo.resolve(),
+         'PREFLIGHT_CHECKOUT_ROOT_MISMATCH')
+    need(git('rev-parse', '--verify', 'HEAD') == expected_head, 'PREFLIGHT_CHECKOUT_HEAD_MISMATCH')
+    need(not re.search(r'^[a-zS] ', git('ls-files', '-v'), re.M),
+         'PREFLIGHT_CHECKOUT_INDEX_FLAGS')
+    need(not git('status', '--porcelain=v1', '--untracked-files=all', '--ignored'),
+         'PREFLIGHT_CHECKOUT_DIRTY')
+    return 'PASS', f'clean checkout matches owner-supplied release {expected_head}'
 
 
 def inventory(store):
@@ -73,43 +82,68 @@ def collector_evidence(parameters):
     return 'PASS', f"verified collector receipt for {result['source_day_ms']}"
 
 
-def macro_store(path):
-    need(safe(path).is_dir(), 'PREFLIGHT_MACRO_STORE_MISSING')
+def macro_capture_destination(path):
+    path = safe(path)
+    if not path.exists():
+        return 'PASS', 'MacroStore will be created by the opted-in capture'
+    need(path.is_dir(), 'PREFLIGHT_MACRO_STORE_NOT_DIRECTORY')
     count = sum(1 for _ in read_points(path))
-    need(count > 0, 'PREFLIGHT_MACRO_STORE_EMPTY')
-    return 'PASS', f'{count} validated public observations'
+    return 'PASS', f'{count} validated existing observations; empty is eligible for initial capture'
 
 
-def entrypoints(repo=REPO):
-    for relative in ('tools/ATLAS-WAREHOUSE-NINE.ps1', 'tools/ATLAS-SATURDAY-BUNDLE.ps1'):
+def entrypoints(repo, steps):
+    launchers = ['tools/ATLAS-SATURDAY-BUNDLE.ps1', 'tools/atlas-owner-runtime.ps1']
+    modules = ['tools/atlas_preflight.py', 'tools/atlas_holdout.py',
+               'tools/merge_readiness/run_acceptance.py']
+    if 'trial' in steps:
+        launchers += ['tools/ATLAS-WAREHOUSE-AUTH.ps1', 'tools/ATLAS-WAREHOUSE-NINE.ps1']
+        modules += ['tools/warehouse_nine.py', 'src/aql/warehouse/runner.py',
+                    'src/aql/warehouse/resume.py', 'src/aql/warehouse/source.py']
+    if 'backtest' in steps:
+        modules += ['tools/atlas_daily_health_evidence.py', 'tools/btc_pipeline_proof.py',
+                    'tools/btc_research_backtest.py', 'src/aql/warehouse/research_inventory.py']
+    if 'fred' in steps:
+        modules += ['tools/btc_market_capture.py', 'tools/btc_market_chunks.py',
+                    'src/aql/observation/market_state.py']
+    for relative in launchers:
         need(safe(repo / relative).is_file(), f'PREFLIGHT_LAUNCHER_MISSING {relative}')
-    for relative in ('tests/test_g1_completion.py', 'tests/test_research_warehouse_plan.py',
-                     'tests/test_atlas_saturday_bundle.py', 'tools/btc_research_backtest.py',
-                     'tools/warehouse_nine.py', 'tools/btc_market_capture.py'):
-        path = safe(repo / relative)
-        ast.parse(path.read_bytes(), filename=relative)
-    return 'PASS', 'launchers present; selected Python entry points and tests parse without importing'
+    for relative in modules:
+        ast.parse(safe(repo / relative).read_bytes(), filename=relative)
+    return 'PASS', 'selected launchers and Python dependencies present'
 
 
-def run(atlas, *, collector=(None,) * 5):
+def trial_prerequisites(atlas):
+    owner_session_scope('trial')
+    check_prerequisites(atlas, 'trial')
+    return 'PASS', 'scoped ETH authority, writer lock, reserve and retained archive census verified'
+
+
+def run(atlas, *, steps, expected_head, repo=REPO, collector=(None,) * 5):
     if not atlas.is_dir():
         print('FAIL E: E_DRIVE_OR_ATLAS_MISSING')
         return 2
+    need(steps and set(steps) <= {'trial', 'backtest', 'fred'}, 'PREFLIGHT_STEP_SCOPE')
     checks = [
         ('E:', lambda: disk(atlas)),
-        ('warehouse', lambda: inventory(HistoricalWarehouse(atlas / 'DataWarehouse'))),
         ('Holdout', lambda: ('PASS' if HOLDOUT_START_MS == 1795392000000 else 'FAIL',
                              str(HOLDOUT_START_MS))),
+        ('checkout', lambda: local_checkout(repo, expected_head)),
         ('pinned files', lambda: ('PASS', f"{verify_accepted_core_bytes()['exact_accepted_files']} accepted files matched")),
-        ('collector evidence', lambda: collector_evidence(collector)),
-        ('macro store', lambda: macro_store(atlas / 'MacroStore')),
-        ('main SHA', local_main),
-        ('entry points', entrypoints),
+        ('entry points', lambda: entrypoints(repo, steps)),
     ]
-    states = [check(label, operation) for label, operation in checks]
-    if any(status != 'PASS' for status in states):
-        print('STOP PREFLIGHT_BASE_REQUIREMENTS')
-        return 2
+    if 'trial' in steps:
+        checks.append(('ETH trial', lambda: trial_prerequisites(atlas)))
+    if 'backtest' in steps:
+        checks.extend([
+            ('collector evidence', lambda: collector_evidence(collector)),
+            ('warehouse', lambda: inventory(HistoricalWarehouse(atlas / 'DataWarehouse'))),
+        ])
+    if 'fred' in steps:
+        checks.append(('FRED destination', lambda: macro_capture_destination(atlas / 'MacroStore')))
+    for label, operation in checks:
+        if check(label, operation) != 'PASS':
+            print('STOP PREFLIGHT_BASE_REQUIREMENTS')
+            return 2
     return 0
 
 
@@ -122,6 +156,9 @@ def atlas_path(value):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--step', action='append', required=True, choices=('trial', 'backtest', 'fred'))
+    parser.add_argument('--expected-head', required=True)
+    parser.add_argument('--python-sha256', required=True)
     parser.add_argument('--collector-state')
     parser.add_argument('--collector-policy')
     parser.add_argument('--collector-policy-pin')
@@ -134,13 +171,20 @@ def main():
     sys.addaudithook(deny_socket)
     try:
         atlas = atlas_path('E:/ATLAS')
-        atlas_path(REPO)
+        need(atlas_path(REPO) == atlas / 'super-kumo-v8', 'PREFLIGHT_CHECKOUT_PATH')
+        python = atlas_path(sys.executable)
+        need(python == Path(sys._base_executable) and re.fullmatch(r'[0-9a-fA-F]{64}', args.python_sha256),
+             'PREFLIGHT_PYTHON_PIN_REQUIRED')
+        with python.open('rb') as stream:
+            need(file_digest(stream, 'sha256').hexdigest() == args.python_sha256.lower(),
+                 'PREFLIGHT_PYTHON_HASH_MISMATCH')
         warehouse = atlas / 'DataWarehouse'
-        paths = [atlas_path(value) if value else None
-                 for value in (args.collector_state, args.collector_policy)]
+        values = (args.collector_state, args.collector_policy) if 'backtest' in args.step else (None, None)
+        paths = [atlas_path(value) if value else None for value in values]
         need(all(path is None or not path.is_relative_to(warehouse) for path in paths),
              'PREFLIGHT_COLLECTOR_INSIDE_WAREHOUSE')
-        return run(atlas, collector=(*paths, args.collector_policy_pin,
+        return run(atlas, steps=args.step, expected_head=args.expected_head,
+                   collector=(*paths, args.collector_policy_pin,
                                     args.collector_source_day_ms, args.collector_receipt_pin))
     except (OSError, ValueError) as exc:
         print(f'STOP {exc}')

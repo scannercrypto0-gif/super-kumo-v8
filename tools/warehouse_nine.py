@@ -1,6 +1,7 @@
 """Resume the owner's ETH-first, nine-symbol public archive run."""
 
 import argparse
+from datetime import date
 import json
 from pathlib import Path
 from shutil import disk_usage
@@ -18,10 +19,10 @@ if __name__ == '__main__':
 from aql.research_warehouse_plan import CAP_BYTES, RESERVE_BYTES
 from aql.warehouse.commit import INTENT
 from aql.warehouse.resume import BackfillProgress, PROGRESS
-from aql.warehouse.engine import HistoricalWarehouse
+from aql.warehouse.engine import DAY, HistoricalWarehouse
 from aql.warehouse.runner import catalog_index, run
 from aql.warehouse.source import HOST, MAX_ZIP, NoRedirect, VisionHTTP, archive_window
-from aql.warehouse.storage import canonical, need, safe, seal
+from aql.warehouse.storage import _writer_lock, canonical, need, safe, seal
 from aql.warehouse.symbols import DEFAULT_SYMBOL, SPOT_SYMBOLS
 from tools.atlas_holdout import HOLDOUT_START_MS
 from tools.realtime_market_feed.close_io import write_immutable
@@ -138,6 +139,7 @@ def require_eth(marker, store, authority, *, full=False):
     reason = 'ETH_FULL_HISTORY_REQUIRED' if full else 'ETH_TRIAL_REQUIRED'
     need(marker.is_file(), reason)
     recorded = json.loads(marker.read_bytes())
+    need(type(recorded) is dict and type(recorded.get('last_open_ms')) is int, reason)
     current = eth_evidence(store, authority)
     receipts = recorded.get('receipts')
     need(isinstance(receipts, dict) and receipts
@@ -169,6 +171,61 @@ def require_eth(marker, store, authority, *, full=False):
                      for row in archives) == recorded['last_open_ms'] + 60_000
              and report['last_open_ms'] == recorded['last_open_ms'], reason)
 
+
+def owner_session_scope(mode):
+    # No accepted gap-free September 2017 ETH source exists for this session.
+    need(mode not in {'backfill', 'continue'}, 'ETH_FULL_HISTORY_BLOCKED_2017_09_GAP')
+
+
+def writer_lock(root):
+    lock = safe(root / 'catalog' / 'writer.lock')
+    need(lock.is_file() and lock.stat().st_nlink == 1, 'BTC_SHARED_LOCK_MUST_ALREADY_EXIST')
+    return _writer_lock(lock)
+
+
+def guard_existing(store):
+    """Inspect metadata before report reads and before writer recovery."""
+    need(not store.path(INTENT).exists(), 'NINE_PENDING_COMMIT_RECOVERY_BLOCKED')
+    need(all(archive_window(key, symbol=store.symbol)[1] <= HOLDOUT_START_MS
+             for key in catalog_index(store)), 'NINE_ARCHIVE_HOLDOUT')
+    for shard in store.path('bars').glob('????-??-??.sqlite'):
+        day = (date.fromisoformat(shard.stem) - date(1970, 1, 1)).days * DAY
+        need(day + DAY <= HOLDOUT_START_MS, 'NINE_SHARD_HOLDOUT')
+
+
+def load_authority(atlas):
+    path = safe(atlas / 'private' / 'warehouse-authority.json')
+    need(path.is_file() and path.stat().st_nlink == 1 and path.stat().st_size <= 4096,
+         'NINE_AUTHORITY_FILE_REQUIRED')
+    authority = json.loads(path.read_bytes())
+    need(authority == AUTHORITY, 'NINE_SOURCE_SCOPE_REQUIRED')
+    return authority
+
+
+def check_prerequisites(atlas, mode, *, symbols=(), factory=HistoricalWarehouse,
+                        free_space=lambda path: disk_usage(path).free):
+    root = safe(atlas / 'DataWarehouse')
+    need(root.is_dir(), 'WAREHOUSE_ROOT_REQUIRED')
+    need(free_space(atlas) > RESERVE_BYTES, 'WAREHOUSE_FREE_RESERVE')
+    authority = load_authority(atlas) if mode != 'report' else None
+    selected = requested_symbols(mode, symbols)
+    reports = safe(atlas / 'reports')
+    trial_marker = safe(reports / 'warehouse-nine-eth-trial.json')
+    full_marker = safe(reports / 'warehouse-nine-eth-full.json')
+    with writer_lock(root):
+        for symbol in selected:
+            store = factory(root, symbol=symbol)
+            guard_existing(store)
+            need(store.used() < CAP_BYTES, 'WAREHOUSE_BUDGET_EXCEEDED')
+        if mode != 'report':
+            eth = factory(root, symbol=SYMBOLS[0])
+            guard_existing(eth)
+            if mode != 'trial' or trial_marker.is_file():
+                require_eth(trial_marker, eth, authority)
+            if mode == 'continue' or (mode == 'backfill' and SYMBOLS[0] not in selected):
+                require_eth(full_marker, eth, authority, full=True)
+    return authority
+
 def execute(atlas, *, mode, symbols=(), archive_limit=1, factory=HistoricalWarehouse,
             source_factory=ScopedVision, free_space=lambda path: disk_usage(path).free,
             now_ms=None):
@@ -185,68 +242,59 @@ def execute(atlas, *, mode, symbols=(), archive_limit=1, factory=HistoricalWareh
     summary = dict(schema='aql.warehouse.nine.v1', mode=mode, orders=0, trading_authority='NONE',
                    total_estimate='UNKNOWN_WITHOUT_A_COMPLETE_PUBLISHER_LISTING_FOR_ALL_NINE',
                    symbol_reports=[])
-    if mode != 'report':
-        authority_path = safe(atlas / 'private' / 'warehouse-authority.json')
-        authority = json.loads(authority_path.read_bytes())
-        need(authority == AUTHORITY, 'NINE_SOURCE_SCOPE_REQUIRED')
-        eth = factory(root, symbol=SYMBOLS[0])
-        if mode != 'trial' or trial_marker.is_file():
-            require_eth(trial_marker, eth, authority)
-        if mode == 'continue' or (mode == 'backfill' and SYMBOLS[0] not in selected):
-            require_eth(full_marker, eth, authority, full=True)
-        lock = safe(root / 'catalog' / 'writer.lock')
-        need(lock.is_file() and lock.stat().st_nlink == 1, 'BTC_SHARED_LOCK_MUST_ALREADY_EXIST')
+    authority = check_prerequisites(atlas, mode, symbols=symbols, factory=factory,
+                                    free_space=free_space)
+    eth = factory(root, symbol=SYMBOLS[0]) if mode != 'report' else None
     reports.mkdir(exist_ok=True)
     try:
         for symbol in selected:
-            if mode == 'backfill' and symbol != SYMBOLS[0]:
-                require_eth(full_marker, eth, authority, full=True)
             free_before = free_space(atlas)
             need(free_before > RESERVE_BYTES, 'WAREHOUSE_FREE_RESERVE')
             store = factory(root, symbol=symbol)
-            if mode != 'report':
-                need(all(archive_window(key, symbol=symbol)[1] <= HOLDOUT_START_MS
-                         for key in catalog_index(store)), 'NINE_ARCHIVE_HOLDOUT')
-            need(store.used() < CAP_BYTES, 'WAREHOUSE_BUDGET_EXCEEDED')
-            if mode == 'report':
-                report = store.report()
-            elif mode == 'trial' and trial_marker.is_file():
-                report = store.report()
-            else:
-                if (store.root.exists() and store.path('catalog/warehouse-policy.json').is_file()
-                        and not store.path(INTENT).exists()):
+            with writer_lock(root):
+                guard_existing(store)
+                if mode == 'backfill' and symbol != SYMBOLS[0]:
+                    guard_existing(eth)
+                    require_eth(full_marker, eth, authority, full=True)
+                need(store.used() < CAP_BYTES, 'WAREHOUSE_BUDGET_EXCEEDED')
+                retained_only = mode == 'report' or (mode == 'trial' and trial_marker.is_file())
+                report = store.report() if retained_only else None
+                if not retained_only and store.path('catalog/warehouse-policy.json').is_file():
                     before = compact_report(store, store.report())
                     need(not before['gaps'] and not before['integrity_quarantine_records']
                          and not before['quarantine_zip_count'], 'NINE_EXISTING_INTEGRITY')
+            if not retained_only:
                 source = bounded_listing(source_factory(authority=authority, symbol=symbol),
                                          min(timestamp, HOLDOUT_START_MS), symbol)
-                report = run(store, source, now_ms=min(timestamp, HOLDOUT_START_MS), trial=True,
+                report = run(store, source, now_ms=min(timestamp, HOLDOUT_START_MS), trial=True, admission_check=guard_existing,
                              archive_limit=archive_limit if mode == 'trial' else 10000,
                              clock_ms=(lambda: time.time_ns() // 1_000_000) if now_ms is None else None)
-            item = dict(compact_report(store, report), free_bytes_before=free_before,
-                        cap_bytes=CAP_BYTES, reserve_bytes=RESERVE_BYTES)
-            summary['symbol_reports'].append(item)
-            if mode != 'report':
-                need(item['one_minute_rows'] and not item['gaps'] and not item['failures']
-                     and not item['integrity_quarantine_records'] and not item['quarantine_zip_count'],
-                     f'NINE_INTEGRITY_REFUSED_{symbol}')
-                if mode != 'trial':
-                    need(item['full_history_verified'], f'NINE_FULL_HISTORY_UNVERIFIED_{symbol}')
-                    if symbol == SYMBOLS[0]:
-                        evidence = dict(eth_evidence(store, authority),
-                                        first_open_ms=item['first_open_ms'], last_open_ms=item['last_open_ms'],
-                                        listing_snapshot_sha256=report['listing_snapshot_sha256'])
-                        if full_marker.exists():
-                            require_eth(full_marker, store, authority, full=True)
-                        else:
-                            write_immutable(full_marker, canonical(evidence))
-                else:
-                    ends = [archive_window(name, symbol=SYMBOLS[0])[1] for name in catalog_index(store)]
-                    need(ends and item['last_open_ms'] + 60_000 == max(ends),
-                         'ETH_TRIAL_TRAILING_MINUTES_MISSING')
-                    if not trial_marker.exists():
-                        write_immutable(trial_marker, canonical(dict(eth_evidence(store, authority),
-                            first_open_ms=item['first_open_ms'], last_open_ms=item['last_open_ms'])))
+            with writer_lock(root):
+                guard_existing(store)
+                item = dict(compact_report(store, report), free_bytes_before=free_before,
+                            cap_bytes=CAP_BYTES, reserve_bytes=RESERVE_BYTES)
+                summary['symbol_reports'].append(item)
+                if mode != 'report':
+                    need(item['one_minute_rows'] and not item['gaps'] and not item['failures']
+                         and not item['integrity_quarantine_records'] and not item['quarantine_zip_count'],
+                         f'NINE_INTEGRITY_REFUSED_{symbol}')
+                    if mode != 'trial':
+                        need(item['full_history_verified'], f'NINE_FULL_HISTORY_UNVERIFIED_{symbol}')
+                        if symbol == SYMBOLS[0]:
+                            evidence = dict(eth_evidence(store, authority),
+                                            first_open_ms=item['first_open_ms'], last_open_ms=item['last_open_ms'],
+                                            listing_snapshot_sha256=report['listing_snapshot_sha256'])
+                            if full_marker.exists():
+                                require_eth(full_marker, store, authority, full=True)
+                            else:
+                                write_immutable(full_marker, canonical(evidence))
+                    else:
+                        ends = [archive_window(name, symbol=SYMBOLS[0])[1] for name in catalog_index(store)]
+                        need(ends and item['last_open_ms'] + 60_000 == max(ends),
+                             'ETH_TRIAL_TRAILING_MINUTES_MISSING')
+                        if not trial_marker.exists():
+                            write_immutable(trial_marker, canonical(dict(eth_evidence(store, authority),
+                                first_open_ms=item['first_open_ms'], last_open_ms=item['last_open_ms'])))
             print(f'PASS {symbol}')
     except (ValueError, OSError, RuntimeError, sqlite3.Error) as exc:
         summary.update(status='STOP', reason=str(exc))
@@ -261,6 +309,7 @@ def execute(atlas, *, mode, symbols=(), archive_limit=1, factory=HistoricalWareh
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('mode', choices=('authorize', 'trial', 'continue', 'report', 'backfill'))
+    parser.add_argument('--preflight-only', action='store_true')
     parser.add_argument('--attest-owner-references', action='store_true')
     parser.add_argument('--symbols', nargs='*')
     parser.add_argument('--archive-limit', type=int, default=1)
@@ -270,12 +319,18 @@ def main():
         atlas = safe(ATLAS)
         need(atlas.resolve(strict=False) == atlas, 'ATLAS_OWNER_PATH_SCOPE')
         if args.mode == 'authorize':
+            need(not args.preflight_only, 'NINE_AUTHORIZE_PREFLIGHT_UNSUPPORTED')
             need(args.attest_owner_references, 'OWNER_REFERENCE_ATTESTATION_REQUIRED')
             ScopedVision(authority=AUTHORITY, symbol='ETHUSDT')
             private = safe(atlas / 'private')
             private.mkdir(parents=True, exist_ok=True)
             write_immutable(private / 'warehouse-authority.json', canonical(AUTHORITY))
             print('PASS authority')
+            return 0
+        owner_session_scope(args.mode)
+        if args.preflight_only:
+            check_prerequisites(atlas, args.mode, symbols=args.symbols)
+            print('PASS nine prerequisites')
             return 0
         result = execute(atlas, mode=args.mode, symbols=args.symbols, archive_limit=args.archive_limit)
         if result['status'] != 'PASS':

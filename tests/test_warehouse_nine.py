@@ -132,7 +132,7 @@ def test_owner_launchers_pin_e_and_disable_python_bytecode():
         assert not re.search(r'(?i)[cd]:[\\/]', text)
         if name.endswith('AUTH.ps1'):
             assert '[switch]$AttestOwnerReferences' in text and r'\$AttestOwnerReferences' not in text
-        assert "Test-Path -LiteralPath 'E:\\'" in text and '$Python -B' in text
+        assert "Test-Path -LiteralPath 'E:\\'" in text and '$Python -I -B' in text and 'Assert-AtlasRuntime' in text
 
 
 def test_trial_refuses_trailing_missing_minutes(tmp_path, setup):
@@ -179,3 +179,60 @@ def test_holdout_checked_before_discovery_and_archive_requests():
     nine.bounded_listing(source, cutoff, 'ETHUSDT')
     with pytest.raises(ValueError, match='NINE_ELIGIBLE_LISTING_EMPTY'):
         source.discover(now_ms=cutoff + DAY)
+
+
+@pytest.mark.parametrize('mode', ['backfill', 'continue'])
+def test_owner_session_refuses_known_eth_gap(mode):
+    with pytest.raises(ValueError, match='ETH_FULL_HISTORY_BLOCKED_2017_09_GAP'):
+        nine.owner_session_scope(mode)
+
+
+@pytest.mark.parametrize('mode', ['report', 'trial'])
+@pytest.mark.parametrize('pending', [False, True])
+def test_refuses_later_shard_or_pending_before_open(tmp_path, setup, mode, pending):
+    root, _ = setup
+    store = warehouse(root, symbol='ETHUSDT')
+    path = store.path(nine.INTENT if pending else 'bars/2026-11-23.sqlite')
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b'fixture must not be opened')
+
+    def deny(**_):
+        pytest.fail('discovery or download attempted')
+
+    expected = 'NINE_PENDING_COMMIT_RECOVERY_BLOCKED' if pending else 'NINE_SHARD_HOLDOUT'
+    with pytest.raises(ValueError, match=expected):
+        nine.execute(tmp_path, mode=mode, symbols=('ETHUSDT',), factory=warehouse,
+                     source_factory=deny, free_space=lambda _: 2*nine.RESERVE_BYTES)
+    assert path.read_bytes() == b'fixture must not be opened'
+    assert not (tmp_path / 'reports').exists()
+
+
+def test_pending_created_after_preflight_is_refused_before_recovery(tmp_path, setup):
+    root, _ = setup
+    store = warehouse(root, symbol='ETHUSDT')
+    path = store.path(nine.INTENT)
+
+    def open_source(**_):
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b'fixture recovery must not see this')
+        return nine.ScopedVision(authority=nine.AUTHORITY, symbol='ETHUSDT')
+
+    result = nine.execute(tmp_path, mode='trial', factory=warehouse,
+                          source_factory=open_source, free_space=lambda _: 2*nine.RESERVE_BYTES)
+    assert result['reason'] == 'NINE_PENDING_COMMIT_RECOVERY_BLOCKED'
+    assert path.read_bytes() == b'fixture recovery must not see this'
+    assert not store.path('catalog/warehouse-policy.json').exists()
+
+
+def test_report_refuses_retained_catalog_archive_before_raw_io(tmp_path, setup):
+    root, _ = setup
+    store = warehouse(root, symbol='ETHUSDT')
+    key = KEY.replace('BTCUSDT', 'ETHUSDT').replace('2024-01-01', '2026-11-23')
+    raw, manifest = fixture(nine.HOLDOUT_START_MS, key, count=2, unit=1000)
+    with store.writer():
+        store.import_archive(raw, manifest, key, observed_ms=nine.HOLDOUT_START_MS + DAY)
+    source_path = store.path(f'raw/{nine.seal(raw)}.zip')
+    source_path.unlink()
+    with pytest.raises(ValueError, match='NINE_ARCHIVE_HOLDOUT'):
+        nine.execute(tmp_path, mode='report', symbols=('ETHUSDT',), factory=warehouse,
+                     free_space=lambda _: 2*nine.RESERVE_BYTES)
