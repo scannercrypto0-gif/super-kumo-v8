@@ -25,9 +25,16 @@ The job is a JSON object with schema `aql.atlas.paper-runner-job.v1` and these f
 Use the same exact command without `--dry-run` to append modeled
 `PositionEvent` records to `btc-paper-position-events.jsonl` within the
 owner-approved output directory. Use the same job when resuming. Recovery
-checks the existing journal as a prefix of the deterministically recomputed
-events and appends only missing events. The native journal refuses torn writes
-and stale writer locks, which require operator inspection.
+checks the existing committed journal as a prefix of the recomputed events
+and appends missing records to a reserved staging journal. A process crash
+before atomic publication leaves the committed journal intact. On restart,
+the runner clears only its reserved staging files after acquiring the
+OS-released writer lock, then rebuilds the stage. A crash after publication
+leaves a completed journal, so rerunning is a no-op. Use this runner alone to
+write its named journal. A torn or orphan-locked **committed** journal from
+another writer still fails closed under the native integrity contract.
+Atomic replacement and native file persistence do not establish a physical
+power-loss guarantee on NTFS.
 
 The read-only path uses native 1m warehouse checks and existing 15m projections,
 then evaluates the exact strategy AST on closed candles. Entry/exit signals
@@ -36,6 +43,15 @@ reported as unobservable rather than credited from OHLCV; unfinished positions
 receive no invented exit. Entry context is the latest pinned snapshot
 available at the signal close, with explicitly unavailable fields when
 evidence is missing. Holdout requests fail before file reads.
+
+All owner data paths must be on `E:`. Signature verification uses ephemeral
+scratch beside the job, outside the warehouse. The report compares BTC-owned
+inventory before and after replay and journal publication. The inventory
+binds path types and sizes everywhere and file bytes only for canonical daily
+SQLite shards ending at or before Holdout. Raw archives, undated files,
+sidecars and later shards are metadata-only, so an equal inventory digest
+does not attest their bytes. The report names registered taker fees, half
+spread and slippage per side as modeled costs.
 
 The model is retrospective, with zero orders, no venue interactions, and
 trading authority `NONE`. It supplies no live, PIT, OOS or performance proof.

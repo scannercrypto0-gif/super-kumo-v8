@@ -9,6 +9,7 @@ from decimal import Decimal, localcontext
 import hashlib
 import json
 from pathlib import Path
+import shutil
 import sys
 
 if __name__ == '__main__':
@@ -21,8 +22,10 @@ from aql.observation.position_journal import DurablePositionJournal
 from aql.observation.positions import PositionEvent
 from aql.paper_sim.contracts import Policy, need, sha
 from aql.research_timeframes import project_finalized_1m
-from aql.warehouse.commit import INTENT
+from aql.warehouse.commit import INTENT, remove_scratch
 from aql.warehouse.engine import DAY, HistoricalWarehouse
+from aql.warehouse.research_inventory import deny_socket, owner_path, scoped_inventory
+from aql.warehouse.storage import _writer_lock, durable_replace
 from research_wp_r0.indicator_library_v2 import IndicatorRegistryV2
 from research_wp_r0.strategy_definition import StrategyDefinition
 from tools.atlas_holdout import HOLDOUT_START_MS
@@ -125,17 +128,7 @@ def _warehouse_bars(warehouse, start, end):
     _window(start, end)
     days = range(start // DAY * DAY, end, DAY)
 
-    def shard_pins():
-        need(not warehouse.path(INTENT).exists(), 'WAREHOUSE_COMMIT_PENDING')
-        pins = []
-        for day in days:
-            path = warehouse.path(warehouse._shard_name(day))
-            need(path.is_file() and path.stat().st_nlink == 1, 'WAREHOUSE_SHARD_MISSING')
-            with path.open('rb') as stream:
-                pins.append(hashlib.file_digest(stream, 'sha256').hexdigest())
-        return pins
-
-    before = shard_pins()
+    need(not warehouse.path(INTENT).exists(), 'WAREHOUSE_COMMIT_PENDING')
     source = []
     for day in days:
         for row in warehouse._existing(day):
@@ -147,7 +140,7 @@ def _warehouse_bars(warehouse, start, end):
                                    available_at_ms=row['available_at_ms'],
                                    **{k: row[k] for k in ('o', 'h', 'l', 'c', 'v')}))
     need(len(source) == (end - start) // MINUTE, 'WAREHOUSE_MINUTE_GAP')
-    need(before == shard_pins(), 'WAREHOUSE_CHANGED_DURING_READ')
+    need(not warehouse.path(INTENT).exists(), 'WAREHOUSE_COMMIT_PENDING')
     bars = []
     for i in range(0, len(source), STEP // MINUTE):
         row = project_finalized_1m(source[i:i + STEP // MINUTE], '15m')
@@ -218,11 +211,12 @@ def _events(definition, policy, bars, snapshots, run_sha):
     return events
 
 
-def _registered(job):
+def _registered(job, *, temporary_root=None):
     receipt, output = verify_qualified_scope(
         job['authorization'], job['authorization_sha256'], trust_pin=job['trust_sha256'],
         trust_approval_path=job['owner_trust_approval'],
         trust_approval_pin=job['owner_trust_approval_sha256'],
+        temporary_root=temporary_root,
     )
     recorded = read(output / (job['authorization_sha256'] + '.json'), job['registration_sha256'])
     need(recorded == receipt and recorded['status'] == 'REGISTERED_QUALIFIED_PAPER',
@@ -231,12 +225,43 @@ def _registered(job):
     return recorded, output, Policy(**authorization['policy'])
 
 
-def run(job, *, dry_run):
+def _publish_events(output, events, verify_inventory):
+    """Publish one verified journal generation with an automatically released OS lock."""
+    path = _safe_generated_path(output / 'btc-paper-position-events.jsonl', generated=False)
+    pending = _safe_generated_path(path.with_suffix('.pending'), generated=False)
+    sidecar = _safe_generated_path(path.with_name(path.name + '.writer.lock'), generated=False)
+    pending_sidecar = _safe_generated_path(pending.with_name(pending.name + '.writer.lock'),
+                                          generated=False)
+    with _writer_lock(path.with_suffix('.runner.lock')):
+        # A stopped runner can leave artifacts only under its reserved staging names.
+        # An orphan/torn production journal from a foreign writer still fails closed.
+        need(not sidecar.exists(), 'JOURNAL_FOREIGN_WRITER_OR_ORPHAN')
+        remove_scratch(pending_sidecar)
+        remove_scratch(pending)
+        prior = list(DurablePositionJournal(path).ledger.events.values())
+        need(prior == events[:len(prior)], 'JOURNAL_REPLAY_PREFIX_CONFLICT')
+        verify_inventory()
+        if prior == events:
+            return
+        if path.exists():
+            shutil.copyfile(path, pending)
+        staging = DurablePositionJournal(pending)
+        for event in events[len(prior):]:
+            staging.append(event)
+        need(list(DurablePositionJournal(pending).ledger.events.values()) == events,
+             'JOURNAL_STAGING_REPLAY_CONFLICT')
+        verify_inventory()
+        need(not sidecar.exists() and list(DurablePositionJournal(path).ledger.events.values()) == prior,
+             'JOURNAL_CONCURRENT_CHANGE')
+        durable_replace(pending, path)
+
+
+def _run(job, *, dry_run, temporary_root=None):
     need(type(job) is dict and set(job) == JOB_FIELDS and
          job['schema'] == 'aql.atlas.paper-runner-job.v1', 'JOB_SCHEMA')
     start, end = job['start_ms'], job['end_ms']
     _window(start, end)
-    registration, output, policy = _registered(job)
+    registration, output, policy = _registered(job, temporary_root=temporary_root)
     definition = StrategyDefinition.from_dict(job['definition'], registry=IndicatorRegistryV2())
     need(definition.digest == registration['strategy_sha256'], 'EXACT_STRATEGY_VERSION_REQUIRED')
     warehouse = HistoricalWarehouse(job['warehouse_root'], test_root=True)
@@ -244,22 +269,52 @@ def run(job, *, dry_run):
          'JOURNAL_WAREHOUSE_OVERLAP')
     source = job['market_snapshots']
     snapshots = [] if source is None else _read_snapshots(source)
-    bars = _warehouse_bars(warehouse, start, end)
-    run_sha = digest(dict(job=job, registration=registration, bars=bars))
-    with localcontext() as ctx:
-        ctx.prec = 36
-        events = _events(definition, policy, bars, snapshots, run_sha)
-    if not dry_run:
-        journal = DurablePositionJournal(_safe_generated_path(
-            output / 'btc-paper-position-events.jsonl', generated=False))
-        prior = list(journal.ledger.events.values())
-        need(prior == events[:len(prior)], 'JOURNAL_REPLAY_PREFIX_CONFLICT')
-        for event in events[len(prior):]:
-            journal.append(event)
+    before = scoped_inventory(warehouse)
+
+    def verify_inventory():
+        after = scoped_inventory(warehouse)
+        need(before == after, 'WAREHOUSE_RESEARCH_INVENTORY_CHANGED')
+        return after
+
+    try:
+        bars = _warehouse_bars(warehouse, start, end)
+        run_sha = digest(dict(job=job, registration=registration, bars=bars))
+        with localcontext() as ctx:
+            ctx.prec = 36
+            events = _events(definition, policy, bars, snapshots, run_sha)
+        if not dry_run:
+            _publish_events(output, events, verify_inventory)
+    finally:
+        after = verify_inventory()
     report = dict(status='RETROSPECTIVE_PAPER_MODEL_ONLY', source_class='RETROSPECTIVE_NON_PIT',
                   trading_authority='NONE', orders=0, start_ms=start, end_exclusive_ms=end,
-                  bar_count=len(bars), run_sha256=run_sha, events=[asdict(event) for event in events])
+                  bar_count=len(bars), run_sha256=run_sha, events=[asdict(event) for event in events],
+                  warehouse_inventory_before=before, warehouse_inventory_after=after,
+                  cost_assumptions=dict(taker_fee_bps_per_side=policy.taker_fee_bps,
+                                        half_spread_bps_per_side=policy.half_spread_bps,
+                                        slippage_bps_per_side=policy.slippage_bps,
+                                        fill='SIMULATED_NEXT_OPEN', maker_execution=False))
     return dict(report, report_sha256=digest(report))
+
+
+def run(job_path, job_pin, *, dry_run):
+    """Owner entry point. Guard all operator paths before replay."""
+    job_path = owner_path(job_path)
+    job = read(job_path, job_pin)
+    need(type(job) is dict and set(job) == JOB_FIELDS, 'JOB_SCHEMA')
+    _window(job['start_ms'], job['end_ms'])
+    warehouse = owner_path(job['warehouse_root'])
+    need(not job_path.parent.is_relative_to(warehouse), 'SIGNATURE_SCRATCH_WAREHOUSE_OVERLAP')
+    for key in ('authorization', 'owner_trust_approval'):
+        owner_path(job[key])
+    if job['market_snapshots'] is not None:
+        owner_path(job['market_snapshots']['path'])
+    authorization = read(job['authorization'], job['authorization_sha256'])
+    for key in ('trust', 'bundle', 'plan', 'factory_result', 'output_root'):
+        owner_path(authorization[key])
+    for path in authorization['protected_roots']:
+        owner_path(path)
+    return _run(job, dry_run=dry_run, temporary_root=job_path.parent)
 
 
 def main():
@@ -268,13 +323,8 @@ def main():
     parser.add_argument('--job-sha256', required=True)
     parser.add_argument('--dry-run', action='store_true')
     args = parser.parse_args()
-
-    def deny_socket(event, _):
-        if event.startswith('socket.'):
-            raise RuntimeError('PAPER_RUNNER_SOCKET_DENIED')
-
     sys.addaudithook(deny_socket)
-    print(json.dumps(run(read(args.job, args.job_sha256), dry_run=args.dry_run), sort_keys=True))
+    print(json.dumps(run(args.job, args.job_sha256, dry_run=args.dry_run), sort_keys=True))
 
 
 if __name__ == '__main__':
