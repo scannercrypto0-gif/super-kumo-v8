@@ -1,11 +1,12 @@
 [CmdletBinding()]
 param(
-    [switch]$SkipTopUp,
+    [switch]$NineTrial,
+    [switch]$NineFullEth,
+    [switch]$NineContinue,
     [switch]$SkipBacktest,
-    [switch]$SkipFred,
-    [string]$AuthorizationFile = 'E:\ATLAS\private\btc-warehouse-authority.json',
-    [ValidateRange(1,10000)][int]$ArchiveLimit = 12,
-    [string]$Python = 'python'
+    [switch]$CapturePublicFred,
+    [ValidateRange(1,3)][int]$ArchiveLimit = 1,
+    [string]$Python = 'E:\ATLAS\venv\Scripts\python.exe'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -40,21 +41,21 @@ $script:failed = $false
 function Invoke-Step([string]$Name, [bool]$Skip, [scriptblock]$Command) {
     if ($Skip) {
         $results[$Name] = 'SKIPPED_BY_OWNER'
-        Write-Output "PASS $Name (skipped by owner)"
+        Write-Output "SKIP $Name"
     } elseif ($script:failed) {
         $results[$Name] = 'NOT_RUN_AFTER_FAILURE'
         Write-Output "FAIL $Name (not run after prior failure)"
     } else {
         try {
             $global:LASTEXITCODE = 0
-            & $Command | Out-Null
+            & $Command
             if ($LASTEXITCODE -ne 0) { throw "CHILD_EXIT_$LASTEXITCODE" }
             $results[$Name] = 'PASS'
             Write-Output "PASS $Name"
         } catch {
             $results[$Name] = 'FAIL'
             $script:failed = $true
-            Write-Output "FAIL $Name"
+            Write-Output "FAIL $Name $($_.Exception.Message)"
         }
     }
 }
@@ -64,12 +65,19 @@ foreach ($name in @('TEMP', 'TMP', 'TMPDIR', 'BINANCE_LIVE_TEST', 'PYTHONDONTWRI
     $previous[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
 }
 try {
+    $shell = (Get-Process -Id $PID).Path
     $tools = Assert-AtlasPath $PSScriptRoot
+    if ($SkipBacktest -and -not ($NineTrial -or $NineFullEth -or $NineContinue -or $CapturePublicFred)) {
+        throw 'NO_STEPS_SELECTED'
+    }
+    $Python = Assert-AtlasPath $Python
+    if (-not (Test-Path -LiteralPath $Python -PathType Leaf)) { throw 'ATLAS_PYTHON_MISSING' }
     $root = Assert-AtlasPath 'E:\ATLAS\DataWarehouse'
     $reports = Assert-AtlasPath 'E:\ATLAS\reports'
     $scratch = Assert-AtlasPath 'E:\ATLAS\reports\saturday-tmp'
     $research = Assert-AtlasPath 'E:\ATLAS\reports\btc_backtest_1'
-    $summaryPath = Assert-AtlasPath 'E:\ATLAS\reports\saturday-summary.json'
+    $summaryName = 'saturday-summary-' + [Guid]::NewGuid().ToString('N') + '.json'
+    $summaryPath = Assert-AtlasPath (Join-Path $reports $summaryName)
     New-Item -ItemType Directory -Force -Path $reports, $scratch | Out-Null
     $env:TEMP = $scratch
     $env:TMP = $scratch
@@ -77,20 +85,22 @@ try {
     $env:BINANCE_LIVE_TEST = '0'
     $env:PYTHONDONTWRITEBYTECODE = '1'
 
-    Invoke-Step 'warehouse-top-up' ([bool]$SkipTopUp) {
-        $authority = Assert-AtlasPath $AuthorizationFile
-        if ($authority.StartsWith($root + '\', [StringComparison]::OrdinalIgnoreCase)) {
-            throw 'AUTHORIZATION_INSIDE_WAREHOUSE'
-        }
-        & (Join-Path $tools 'ATLAS-WAREHOUSE-ONE-SHOT.ps1') -Mode Backfill -Root $root `
-            -Python $Python -AuthorizationFile $authority -ArchiveLimit $ArchiveLimit
+    Invoke-Step 'nine-eth-trial' (-not $NineTrial) {
+        & $shell -NoProfile -NonInteractive -File (Join-Path $tools 'ATLAS-WAREHOUSE-NINE.ps1') -TrialOnly -Python $Python -ArchiveLimit $ArchiveLimit
+    }
+    Invoke-Step 'nine-eth-full' (-not $NineFullEth) {
+        & $shell -NoProfile -NonInteractive -File (Join-Path $tools 'ATLAS-WAREHOUSE-NINE.ps1') -Symbols ETHUSDT -Python $Python
+    }
+    Invoke-Step 'nine-continue' (-not $NineContinue) {
+        & $shell -NoProfile -NonInteractive -File (Join-Path $tools 'ATLAS-WAREHOUSE-NINE.ps1') -Continue -Python $Python
     }
     Invoke-Step 'research-backtest' ([bool]$SkipBacktest) {
-        & $Python -B (Join-Path $tools 'btc_research_backtest.py') --root $root --out $research
+        & $Python -I -B (Join-Path $tools 'btc_research_backtest.py') --root $root --out $research
     }
-    Invoke-Step 'fred-capture' ([bool]$SkipFred) {
-        & (Join-Path $tools 'run_btc_market_state.ps1') -CapturePublicFred `
-            -Start '2023-04-01' -End '2023-10-01'
+    Invoke-Step 'fred-capture' (-not $CapturePublicFred) {
+        $macro = Assert-AtlasPath 'E:\ATLAS\MacroStore'
+        & $Python -I -B (Join-Path $tools 'btc_market_capture.py') --capture-public-fred `
+            --store $macro --start '2023-04-01' --end '2023-10-01'
     }
 
     $summary = [ordered]@{ status = $(if ($script:failed) { 'FAIL' } else { 'PASS' });
@@ -99,15 +109,11 @@ try {
     try {
         $summary | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $temporary -Encoding UTF8
         $summaryPath = Assert-AtlasPath $summaryPath
-        if (Test-Path -LiteralPath $summaryPath -PathType Leaf) {
-            [IO.File]::Replace($temporary, $summaryPath, $null)
-        } else {
-            [IO.File]::Move($temporary, $summaryPath)
-        }
+        [IO.File]::Move($temporary, $summaryPath)
     } finally {
         if (Test-Path -LiteralPath $temporary) { Remove-Item -LiteralPath $temporary }
     }
-    Write-Output 'PASS summary'
+    Write-Output "PASS summary $summaryPath"
     if ($script:failed) { exit 2 }
 } catch {
     Write-Output "STOP $($_.Exception.Message)"
