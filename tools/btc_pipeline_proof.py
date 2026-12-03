@@ -12,7 +12,7 @@ if __name__ == '__main__':
     sys.path[:0] = [str(REPO / 'src'), str(REPO)]
 
 from aql.warehouse.engine import DAY, HistoricalWarehouse
-from aql.warehouse.gap_registry import read, require_contiguous
+from aql.warehouse.gap_registry import BTC_CENSUS_SCOPE, read, require_contiguous
 from aql.warehouse.research_inventory import INVENTORY_SCOPE, owner_path, scoped_inventory
 from aql.warehouse.storage import canonical, need, seal
 from research_wp_r0.ema_development_replay import replay_ema_development
@@ -90,6 +90,7 @@ def run(warehouse):
                 holdout_start_ms=HOLDOUT_START_MS, trade_equity_sha256=hashes[0],
                 repeat_trade_equity_sha256=hashes[1], warehouse_inventory_before=before,
                 warehouse_inventory_after=after, warehouse_inventory_scope=INVENTORY_SCOPE,
+                coverage_census_scope=BTC_CENSUS_SCOPE,
                 strategy='EMA_8_21_CROSS_LONG_ONLY', execution='SIMULATED_NEXT_OPEN',
                 fee_bps_per_side=FEE_BPS, slippage_bps_per_side=SLIPPAGE_BPS,
                 execution_cost_basis='PLACEHOLDERS', orders=0, trading_authority='NONE',

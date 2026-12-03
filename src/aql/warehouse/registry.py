@@ -26,7 +26,20 @@ def sealed_document(path):
     return json.loads(raw)
 
 
+def read_scope(warehouse):
+    from .commit import INTENT
+    from .gap_census import scope
+
+    need(not warehouse.path(INTENT).exists(), 'REGISTRY_UNCOMMITTED_OR_MISSING_ROWS')
+    return scope(warehouse)
+
+
 def evidence(warehouse):
+    """Verify research lineage after a metadata-only Holdout census."""
+    return _evidence(warehouse, census=read_scope(warehouse))
+
+
+def _evidence(warehouse, *, census=None):
     """Verify original lineage and every physical row against committed sources."""
     from .engine import parse_archive
     from .september_correction import verify_derivative
@@ -37,17 +50,20 @@ def evidence(warehouse):
     candidates, records, sources = {}, [], []
     expected_days = set()
     cache = OrderedDict()
-    for path in sorted(warehouse.path('catalog').glob('*.json')):
-        if not re.fullmatch(r'[0-9a-f]{64}', path.stem):
-            continue
-        record = json.loads(path.read_bytes())
+    if census is None:
+        documents = ((path.stem, json.loads(path.read_bytes()))
+                     for path in sorted(warehouse.path('catalog').glob('*.json'))
+                     if re.fullmatch(r'[0-9a-f]{64}', path.stem))
+    else:
+        documents = sorted((record['source_zip_sha256'], record)
+                           for receipts in census[1].values() for record in receipts)
+    for pin, record in documents:
         if record.get('schema') != 'aql.research.warehouse-source.v1':
             continue
         body = {k: v for k, v in record.items() if k != 'receipt_sha256'}
         need(record.get('receipt_sha256') == seal(canonical(body))
-             and record.get('source_zip_sha256') == path.stem,
+             and record.get('source_zip_sha256') == pin,
              'REGISTRY_SOURCE_IDENTITY')
-        pin = path.stem
         raw = warehouse.path(f'raw/{pin}.zip').read_bytes()
         check = warehouse.path(f"raw/{record['checksum_sha256']}.CHECKSUM").read_bytes()
         need(seal(raw) == pin and seal(check) == record['checksum_sha256'],
@@ -91,9 +107,12 @@ def evidence(warehouse):
         if len(cache) > 2:
             cache.popitem(last=False)
 
-    physical_days = {int(datetime.strptime(p.stem, '%Y-%m-%d').replace(
-        tzinfo=timezone.utc).timestamp()*1000)
-        for p in warehouse.path('bars').glob('????-??-??.sqlite')}
+    if census is None:
+        physical_days = {int(datetime.strptime(p.stem, '%Y-%m-%d').replace(
+            tzinfo=timezone.utc).timestamp()*1000)
+            for p in warehouse.path('bars').glob('????-??-??.sqlite')}
+    else:
+        physical_days = {day for day, _ in census[0]}
     need(physical_days == expected_days, 'REGISTRY_UNCOMMITTED_OR_MISSING_ROWS')
     # At most two native archives and one daily shard in memory, independent of
     # warehouse history length. Overlapping sources must agree on exact rows.
@@ -141,7 +160,8 @@ def evidence(warehouse):
                          before=record.get('before'), after=record, evidence_sha256=path.stem)
             candidates[seal(canonical(event))] = event
     from .source import MAX_ZIP
-    for path in sorted(warehouse.path('quarantine').glob('*.zip')):
+    quarantine = sorted(warehouse.path('quarantine').glob('*.zip')) if census is None else ()
+    for path in quarantine:
         match = re.fullmatch(r'([0-9a-f]{64})-([0-9a-f]{64})\.zip', path.name)
         need(match is not None and path.stat().st_size <= MAX_ZIP,
              'REGISTRY_QUARANTINE_IDENTITY')
@@ -203,7 +223,8 @@ def _snapshot(warehouse, *, synchronize, physical_report=None):
     # The archive publisher may call this after all intended files are in place.
     need(not synchronize or warehouse.locked, 'WRITER_LOCK_REQUIRED')
     events = history(warehouse, recover=synchronize)
-    candidates, sources = evidence(warehouse)
+    census = None if synchronize else read_scope(warehouse)
+    candidates, sources = _evidence(warehouse, census=census)
     present = {e['event_id'] for e in events}
     need(present <= candidates.keys(), 'REGISTRY_MISSING_LINEAGE')
     missing = sorted(candidates.keys() - present)
@@ -222,7 +243,9 @@ def _snapshot(warehouse, *, synchronize, physical_report=None):
             events.append(event)
     else:
         need(not missing, 'REGISTRY_COMMITTED_EVIDENCE_PENDING_SYNC')
-    report = physical_report if physical_report is not None else warehouse._physical_report()
+    report = physical_report
+    if report is None:
+        report = warehouse._physical_report(shards=None if census is None else census[0])
     first, last = report['stored_first_open_ms'], report['stored_last_open_ms']
     covered = []
     if first is not None:

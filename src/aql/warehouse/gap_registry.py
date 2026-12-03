@@ -15,6 +15,11 @@ MINUTE = 60_000
 WARNING_BPS = 100
 POINTER = 'catalog/gap-registry.current'
 SCHEMA = 'aql.warehouse.gap-registry.v1'
+PHASES = {'trial', 'backfill', 'continue'}
+BTC_CENSUS_SCOPE = (
+    'Generated pre-Holdout shard census without an independently pinned persistent ledger. '
+    'Raw archive and later shard bytes are outside this verification.'
+)
 
 
 
@@ -111,14 +116,34 @@ def required_partitions(listing):
         for month in monthly)}
 
 
+
+def discovery_path(phase):
+    need(phase in PHASES, 'GAP_REGISTRY_ACQUISITION_IDENTITY')
+    return f'catalog/gap-discovery-{phase}.current'
+
+
+def checkpoint_discovery(store, phase, listing_pin):
+    """Save the actual discovery pin before acquisition or ledger publication."""
+    atomic_state(store, discovery_path(phase),
+                 dict(symbol=store.symbol, phase=phase, listing_sha256=listing_pin))
+
+
+def discovery_checkpoint(store, phase):
+    checkpoint = read_state(store.path(discovery_path(phase)), 'GAP_REGISTRY_DISCOVERY_CHECKPOINT')
+    need(checkpoint.get('symbol') == store.symbol and checkpoint.get('phase') == phase,
+         'GAP_REGISTRY_DISCOVERY_CHECKPOINT')
+    return checkpoint['listing_sha256']
+
 def acquisition(store, pin, records):
     if pin is None:
         return None
     evidence = sealed_object(store, 'receipts', pin)
     need(evidence['schema'] == 'aql.warehouse.gap-acquisition.v1'
          and evidence['symbol'] == store.symbol
-         and evidence['phase'] in {'trial', 'backfill', 'continue'}, 'GAP_REGISTRY_ACQUISITION_IDENTITY')
+         and evidence['phase'] in PHASES, 'GAP_REGISTRY_ACQUISITION_IDENTITY')
     listing_pin = evidence['listing_sha256']
+    need(listing_pin == discovery_checkpoint(store, evidence['phase']),
+         'GAP_REGISTRY_DISCOVERY_LISTING_MISMATCH')
     listing = sealed_object(store, 'catalog', listing_pin)
     need(listing['schema'] == 'aql.warehouse.source-listing.v1'
          and isinstance(listing['authority'], dict)
@@ -285,12 +310,8 @@ def publish(store, report, *, complete=False):
 
 
 def record_discovery_failure(store, phase, error):
-    previous_listing = None
-    if store.path(POINTER).exists():
-        state = read_state(store.path(POINTER), 'GAP_REGISTRY_POINTER_HASH_MISMATCH')
-        evidence_pin = state.get('acquisition_sha256')
-        if evidence_pin is not None:
-            previous_listing = sealed_object(store, 'receipts', evidence_pin)['listing_sha256']
+    previous_listing = (discovery_checkpoint(store, phase)
+                        if store.path(discovery_path(phase)).exists() else None)
     event = store.document('receipts', dict(schema='aql.warehouse.gap-discovery-failure.v1',
                            symbol=store.symbol, listing_sha256=previous_listing,
                            error_type=type(error).__name__, orders=0, trading_authority='NONE'))
@@ -328,6 +349,7 @@ def read(store, *, strict_scope=False):
         ledger = build(store, coverage(store, shards), records, source_sha, None, [],
                        scoped_btc=True)
         need(not store.path(INTENT).exists(), 'GAP_REGISTRY_CHANGED')
+        ledger['verification_scope'] = BTC_CENSUS_SCOPE
         return dict(ledger, gap_registry_sha256=seal(canonical(ledger)))
     need(store.path(POINTER).is_file(), 'GAP_REGISTRY_REQUIRED')
     pointer = read_state(store.path(POINTER), 'GAP_REGISTRY_POINTER_HASH_MISMATCH')
@@ -338,6 +360,8 @@ def read(store, *, strict_scope=False):
     proof = acquisition(store, pointer.get('acquisition_sha256'), records)
     expected = build(store, coverage(store, shards), records, source_sha, proof, recorded_incidents(store))
     need(ledger == expected, 'GAP_REGISTRY_FACTS_MISMATCH')
+    from .registry import snapshot
+    snapshot(store)
     need(not store.path(INTENT).exists() and
          read_state(store.path(POINTER), 'GAP_REGISTRY_POINTER_HASH_MISMATCH') == pointer,
          'GAP_REGISTRY_CHANGED')

@@ -275,18 +275,23 @@ class HistoricalWarehouse(Warehouse):
         return result
 
     def report(self):
-        from .registry import snapshot
-        physical = self._physical_report()
+        from .registry import read_scope, snapshot
+        # A locked report is part of existing ingestion/recovery accounting.
+        shards = None if self.locked else read_scope(self)[0]
+        physical = self._physical_report(shards=shards)
         registry = snapshot(self, synchronize=self.locked, physical_report=physical)
         physical['stored_bytes'] = self.used()
         return dict(physical, registry=registry)
 
-    def _physical_report(self):
+    def _physical_report(self, *, shards=None):
         segments, count, previous, gaps = [], 0, None, []
         first = last = None
         source_bytes = csv_bytes = 0
-        for p in sorted(self.path('bars').glob('????-??-??.sqlite')):
-            day = int(datetime.strptime(p.stem, '%Y-%m-%d').replace(tzinfo=timezone.utc).timestamp() * 1000)
+        if shards is None:
+            shards = [(int(datetime.strptime(path.stem, '%Y-%m-%d').replace(
+                tzinfo=timezone.utc).timestamp() * 1000), path)
+                for path in sorted(self.path('bars').glob('????-??-??.sqlite'))]
+        for day, _ in shards:
             for row in self._existing(day):
                 t = row['open_ms']
                 if first is None:

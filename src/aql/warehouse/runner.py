@@ -103,7 +103,7 @@ def run(warehouse, source, *, now_ms, archive_limit=12, daily_only=False, rechec
     with backfill_writer(warehouse, catalog_index, trial=trial,
                          admission_check=admission_check) as (checkpoint, index):
         if document_gaps:
-            from .gap_registry import lock_contract, record_discovery_failure
+            from .gap_registry import checkpoint_discovery, lock_contract, record_discovery_failure
             lock_contract(warehouse)
         try:
             listing = source.discover(now_ms=now_ms)
@@ -116,7 +116,9 @@ def run(warehouse, source, *, now_ms, archive_limit=12, daily_only=False, rechec
         snapshot = dict(schema='aql.warehouse.source-listing.v1', observed_ms=now_ms,
                         archives=listing, authority=source.authority,
                         source_class='RETROSPECTIVE_NON_PIT')
-        warehouse.document('catalog', snapshot)
+        listing_pin = warehouse.document('catalog', snapshot).stem
+        if document_gaps:
+            checkpoint_discovery(warehouse, gap_phase, listing_pin)
         if progress: progress(dict(event='SOURCE_LISTING_READY',archive_objects=len(listing),
             first_period_ms=min(r['start_ms'] for r in listing),
             latest_complete_period_end_ms=max(r['end_ms'] for r in listing)))
@@ -235,7 +237,7 @@ def run(warehouse, source, *, now_ms, archive_limit=12, daily_only=False, rechec
                       source_listing_first_ms=min(r['start_ms'] for r in listing),
                       source_listing_last_complete_end_ms=max(r['end_ms'] for r in listing),
                       latest_source_daily_end_ms=max((r['end_ms'] for r in daily), default=None),
-                      listing_snapshot_sha256=seal(canonical(snapshot)),
+                      listing_snapshot_sha256=listing_pin,
                       this_run=results, failures=failures,
                       status='RUN_BLOCKED' if failures else 'BOUNDED_RUN_FINISHED',
                       full_history_verified=full,

@@ -69,13 +69,25 @@ Inspect the real BTC census without writes:
 
 Legacy native queries that need the original whole-store registry refuse
 a mixed pre-/post-Holdout store before opening payloads. The dedicated
-BTC readers and census use only eligible shards. ETH trial and full
+BTC readers and census use only eligible shards. The BTC census is
+generated from the current shard keys and hashes. It has no independently
+pinned persistent ledger. Equality of the scoped inventory fingerprints
+covers eligible shard bytes and path metadata. Raw archives and later
+shard bytes are outside that comparison. ETH trial and full
 acquisition proofs pin their specific ledger, listing and receipt set.
+Before fetching ZIPs, discovery writes a separate phase checkpoint that
+pins the original listing. Completion must use that pin. The trust
+boundary includes the retained discovery checkpoint, source receipts and
+publisher checksums. Consistently replacing the ledger, witness and
+active pointer does not replace the checkpoint. The check does not
+authenticate a store whose trusted anchors have all been replaced.
 Later phases independently verify the immutable prior trial from its
 original bytes. Standalone ETH correction refuses; use authorized
 nine-coin acquisition.
 
 For operators, use the [Saturday runbook](saturday-runbook.md). Pending
 commits, undated quarantine ZIPs, and archive or shard ranges crossing
-Holdout still stop before payload reads. Same-host publisher XML support
+Holdout still stop before payload reads. This applies to direct native
+reports and registry snapshots and to the legacy report command. The
+writer's existing ingestion and recovery accounting stays separate. Same-host publisher XML support
 and owner-device execution are unverified.

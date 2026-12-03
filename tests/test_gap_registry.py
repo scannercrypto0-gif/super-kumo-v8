@@ -72,6 +72,7 @@ def test_zero_row_acquisition_still_records_listing_and_status(tmp_path):
         listing = store.document('catalog', dict(schema='aql.warehouse.source-listing.v1',
                                  authority={}, observed_ms=START+DAY,
                                  archives=[dict(key=KEY, start_ms=START, end_ms=START+DAY)]))
+        gap_registry.checkpoint_discovery(store, 'trial', listing.stem)
         gap_registry.publish(store, dict(listing_snapshot_sha256=listing.stem, gap_phase='trial',
                                         pending_source_partitions=[KEY], acquisition_plan_exhausted=False,
                                         failures=[]))
@@ -148,6 +149,7 @@ def test_btc_census_enumerates_real_gaps_and_excludes_later_bytes(tmp_path, monk
     monkeypatch.setattr(Path, 'open', forbid_later)
     before = inventory(store)
     ledger = gap_registry.read(store)
+    assert 'without an independently pinned persistent ledger' in ledger['verification_scope']
     assert ledger['rows'] == 37
     assert len(ledger['gaps']) == 35
     assert [gap['start_ms'] for gap in ledger['gaps']] == [START+minute*60_000 for minute in omitted]
@@ -163,6 +165,7 @@ def test_partial_listing_separates_pending_and_verified_gaps_and_refuses_false_e
             authority={}, observed_ms=START+2*DAY,
             archives=[dict(key=KEY, start_ms=START, end_ms=START+DAY),
                       dict(key=second, start_ms=START+DAY, end_ms=START+2*DAY)]))
+        gap_registry.checkpoint_discovery(store, 'trial', listing.stem)
         report = dict(listing_snapshot_sha256=listing.stem, gap_phase='trial',
                       pending_source_partitions=[second], acquisition_plan_exhausted=False, failures=[])
         gap_registry.publish(store, report)
@@ -184,6 +187,7 @@ def test_discovery_failure_with_prior_listing_preserves_scope(gapped):
         listing = store.document('catalog', dict(schema='aql.warehouse.source-listing.v1',
             authority={}, observed_ms=START+DAY,
             archives=[dict(key=KEY, start_ms=START, end_ms=START+DAY)]))
+        gap_registry.checkpoint_discovery(store, 'backfill', listing.stem)
         gap_registry.publish(store, dict(listing_snapshot_sha256=listing.stem, gap_phase='backfill',
                                          pending_source_partitions=[], acquisition_plan_exhausted=True,
                                          failures=[]), complete=True)
@@ -207,6 +211,7 @@ def test_resealed_listing_witness_cannot_claim_unacquired_partition(gapped):
             authority={}, observed_ms=START+2*DAY,
             archives=[dict(key=KEY, start_ms=START, end_ms=START+DAY),
                       dict(key=second, start_ms=START+DAY, end_ms=START+2*DAY)]))
+        gap_registry.checkpoint_discovery(store, 'backfill', listing.stem)
         pin = gap_registry.publish(store, dict(listing_snapshot_sha256=listing.stem,
             gap_phase='backfill', pending_source_partitions=[second],
             acquisition_plan_exhausted=False, failures=[]))
@@ -223,4 +228,60 @@ def test_resealed_listing_witness_cannot_claim_unacquired_partition(gapped):
         atomic_state(store, gap_registry.POINTER, dict(schema=gap_registry.SCHEMA, sha256=forged_ledger,
                                                      acquisition_sha256=forged_witness))
     with pytest.raises(ValueError, match='EXHAUSTION_MISMATCH'):
+        gap_registry.read(store)
+
+
+def test_missing_committed_row_with_fully_resealed_ledger_refuses(gapped):
+    from contextlib import closing
+    import sqlite3
+
+    store, _, _ = gapped
+    shard = store.path('bars/2024-01-01.sqlite')
+    with store.writer():
+        with closing(sqlite3.connect(shard)) as connection:
+            connection.execute('DELETE FROM finalized_bars WHERE open_ms = ?', (START+60_000,))
+            connection.commit()
+        pin = gap_registry.publish(store, {})
+    changed = gap_registry.read_artifact(store, pin)
+    assert changed['rows'] == 11
+    assert changed['gaps'][0]['start_ms'] == START+60_000
+    with pytest.raises(ValueError, match='REGISTRY_UNCOMMITTED_OR_MISSING_ROWS'):
+        gap_registry.read(store)
+
+
+def test_shortened_resealed_listing_cannot_replace_discovery_checkpoint(gapped):
+    from aql.warehouse.commit import atomic_state
+    from aql.warehouse.gap_census import coverage, scope
+
+    store, _, _ = gapped
+    second = KEY.replace('2024-01-01', '2024-01-02')
+    first_entry = dict(key=KEY, start_ms=START, end_ms=START+DAY)
+    listing = dict(schema='aql.warehouse.source-listing.v1', authority={}, observed_ms=START+2*DAY,
+                   archives=[first_entry, dict(key=second, start_ms=START+DAY, end_ms=START+2*DAY)])
+    with store.writer():
+        original = store.document('catalog', listing).stem
+        gap_registry.checkpoint_discovery(store, 'backfill', original)
+        gap_registry.publish(store, dict(listing_snapshot_sha256=original, gap_phase='backfill',
+            pending_source_partitions=[second], acquisition_plan_exhausted=False, failures=[]))
+        assert gap_registry.read(store)['acquisition']['pending_source_partitions'] == [second]
+
+        shortened = store.document('catalog', dict(listing, archives=[first_entry])).stem
+        shards, index = scope(store)
+        records, source_pin = gap_registry.sources(store, index, verify=False)
+        witness = gap_registry.acquire_evidence(store, dict(listing_snapshot_sha256=shortened,
+            gap_phase='backfill', pending_source_partitions=[], acquisition_plan_exhausted=True,
+            failures=[]), records)
+        # Build internally consistent forged artifacts, then restore the real
+        # pre-acquisition checkpoint that the attacker did not control.
+        gap_registry.checkpoint_discovery(store, 'backfill', shortened)
+        proof = gap_registry.acquisition(store, witness, records)
+        forged = gap_registry.build(store, coverage(store, shards), records, source_pin, proof, [])
+        assert forged['status'] == 'ACQUIRED_WITH_GAPS'
+        raw = gap_registry.canonical(forged)
+        pin = gap_registry.seal(raw)
+        store.write_once(f'catalog/{pin}.gap-registry.json', raw)
+        atomic_state(store, gap_registry.POINTER,
+                     dict(schema=gap_registry.SCHEMA, sha256=pin, acquisition_sha256=witness))
+        gap_registry.checkpoint_discovery(store, 'backfill', original)
+    with pytest.raises(ValueError, match='DISCOVERY_LISTING_MISMATCH'):
         gap_registry.read(store)

@@ -176,6 +176,8 @@ def require_eth(marker, store, authority, *, full=False, current_only=False):
     else:
         need(store.path(gap_registry.POINTER).is_file(), reason)
         ledger = gap_registry.historical_trial(store, pin)
+        from aql.warehouse.registry import snapshot
+        snapshot(store)
     proof = ledger['acquisition']
     actual = eth_evidence(store, authority)
     receipts = {row['zip_sha256']: row['receipt_sha256'] for row in ledger['source_archives']}

@@ -93,6 +93,22 @@ def test_eth_trial_then_failure_on_third_symbol_stops_and_resumes(tmp_path, setu
     marker.write_bytes(nine.canonical(body))
     with pytest.raises(ValueError, match='ETH_TRIAL_REQUIRED'):
         nine.execute(tmp_path, mode='continue', **kwargs)
+    from contextlib import closing
+    import sqlite3
+
+    eth = warehouse(root, symbol='ETHUSDT')
+    full_marker = tmp_path / 'reports' / 'warehouse-nine-eth-gap-acquisition.json'
+    evidence = json.loads(full_marker.read_bytes())
+    with eth.writer():
+        with closing(sqlite3.connect(eth.path('bars/2024-01-01.sqlite'))) as connection:
+            connection.execute('DELETE FROM finalized_bars WHERE open_ms = ?', (START + 60_000,))
+            connection.commit()
+        forged = nine.gap_registry.publish(eth, dict(
+            listing_snapshot_sha256=evidence['listing_snapshot_sha256'], gap_phase='backfill',
+            pending_source_partitions=[], acquisition_plan_exhausted=True, failures=[]), complete=True)
+    full_marker.write_bytes(nine.canonical(dict(evidence, gap_registry_sha256=forged)))
+    with pytest.raises(ValueError, match='REGISTRY_UNCOMMITTED_OR_MISSING_ROWS'):
+        nine.require_eth(full_marker, eth, nine.AUTHORITY, full=True)
 
 
 def test_missing_trial_and_low_capacity_fail_before_source(tmp_path, setup):
@@ -316,9 +332,12 @@ def test_full_eth_retries_after_ledger_publication_interruption(tmp_path, setup,
     assert nine.execute(tmp_path, mode='trial', **options)['status'] == 'PASS'
     store = warehouse(setup[0], symbol='ETHUSDT')
     trial_pin = nine.gap_registry.read(store)['gap_registry_sha256']
+    write_state = nine.gap_registry.atomic_state
     with monkeypatch.context() as interrupted:
-        def stop(*_args, **_kwargs):
-            raise OSError('simulated gap pointer interruption')
+        def stop(warehouse, relative, body):
+            if relative == nine.gap_registry.POINTER:
+                raise OSError('simulated gap pointer interruption')
+            return write_state(warehouse, relative, body)
 
         interrupted.setattr(nine.gap_registry, 'atomic_state', stop)
         failed = nine.execute(tmp_path, mode='backfill', symbols=('ETHUSDT',), **options)
