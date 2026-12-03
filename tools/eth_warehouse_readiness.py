@@ -2,7 +2,8 @@
 
 import argparse
 import json
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
+import re
 import sys
 
 if __name__ == '__main__':
@@ -25,6 +26,7 @@ def readiness(store):
     used = store.used()
     capacity['new_data_budget_bytes'] = min(max(0, store.cap - used),
                                              capacity['new_data_budget_bytes'])
+    capacity['status'] = 'READY' if capacity['new_data_budget_bytes'] else 'STOP_CAPACITY'
     return dict(status='ETH_OFFLINE_PLAN' if capacity['new_data_budget_bytes'] else 'STOP_CAPACITY',
                 symbol=SYMBOL, interval='1m', warehouse_root=str(store.root), used_bytes=used,
                 capacity=capacity, downloads=0, orders=0, trading_authority='NONE',
@@ -47,17 +49,33 @@ def verify_retained(archive_id, archive, checksum):
     opened = [row['open_ms'] for row in rows]
     need(all(right == left + 60_000 for left, right in zip(opened, opened[1:])),
          'ETH_READINESS_INTERNAL_GAP')
-    return dict(archive=archive_id, sha256=seal(raw), rows=len(rows),
+    complete = opened[0] == start and opened[-1] + 60_000 == end
+    return dict(status='COMPLETE_ARCHIVE' if complete else 'STOP_ARCHIVE_BOUNDARY',
+                archive=archive_id, sha256=seal(raw), rows=len(rows),
                 first_open_ms=opened[0], last_open_ms=opened[-1],
                 missing_prefix_minutes=(opened[0]-start)//60_000,
                 missing_suffix_minutes=(end-opened[-1])//60_000-1)
 
 
+def owner_windows_path(value):
+    win = PureWindowsPath(value)
+    need(win.is_absolute() and win.is_relative_to(PureWindowsPath('E:/ATLAS'))
+         and not any(part == '..' or part.endswith(('.', ' ')) or ':' in part
+                     or re.search(r'~[0-9]+(?:\.|$)', part) for part in win.parts[1:]),
+         'ETH_READINESS_OWNER_E_PATH')
+    return win
+
+
 def owner_path(value):
+    win = owner_windows_path(value)
+    need(sys.platform == 'win32', 'ETH_READINESS_OWNER_E_PATH')
     path = safe(value)
-    need(sys.platform == 'win32' and path.drive.upper() == 'E:' and path.is_absolute()
-         and path.resolve(strict=False) == path, 'ETH_READINESS_OWNER_E_PATH')
+    need(owner_windows_path(path.resolve(strict=False)) == win, 'ETH_READINESS_OWNER_E_PATH')
     return path
+
+
+def exit_status(report):
+    return 0 if report['status'] == 'ETH_OFFLINE_PLAN' else 2
 
 
 def main():
@@ -76,12 +94,18 @@ def main():
             raise RuntimeError('ETH_READINESS_SOCKET_DENIED')
 
     sys.addaudithook(deny_socket)
-    report = readiness(HistoricalWarehouse(owner_path(args.root), symbol=SYMBOL))
-    if args.archive_id is not None:
-        report['retained_archive'] = verify_retained(args.archive_id, owner_path(args.zip),
-                                                     owner_path(args.checksum))
+    try:
+        report = readiness(HistoricalWarehouse(owner_path(args.root), symbol=SYMBOL))
+        if args.archive_id is not None:
+            retained = verify_retained(args.archive_id, owner_path(args.zip), owner_path(args.checksum))
+            report['retained_archive'] = retained
+            if report['status'] == 'ETH_OFFLINE_PLAN' and retained['status'] != 'COMPLETE_ARCHIVE':
+                report['status'] = retained['status']
+    except (OSError, ValueError) as exc:
+        report = dict(status='STOP_READINESS', reason=str(exc), ETH_DECISION='PENDING')
     print(json.dumps(report, sort_keys=True, indent=2))
+    return exit_status(report)
 
 
 if __name__ == '__main__':
-    main()
+    raise SystemExit(main())
