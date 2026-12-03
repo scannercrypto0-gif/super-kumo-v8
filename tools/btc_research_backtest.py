@@ -13,8 +13,10 @@ if __name__ == '__main__':
     repo = Path(__file__).resolve().parents[1]
     sys.path[:0] = [str(repo / 'src'), str(repo)]
 
-from aql.warehouse.storage import canonical, need, safe, seal
-from aql.warehouse.research_inventory import deny_socket, owner_path, scoped_inventory as inventory
+from aql.warehouse.storage import canonical, need, seal
+from aql.warehouse.research_inventory import (
+    INVENTORY_SCOPE, deny_socket, owner_path, refuse_pending_commit, scoped_inventory as inventory,
+)
 from research_wp_r0.ema_first_backtest import ema_crossover_decisions
 from tools.btc_pipeline_proof import (
     END, FEE_BPS, MINUTE, SLIPPAGE_BPS, START, SYMBOL, HistoricalWarehouse, read_slice,
@@ -102,14 +104,19 @@ def run(warehouse, *, start=START, end=END, fee_bps=FEE_BPS, slippage_bps=SLIPPA
     need(warehouse.symbol == SYMBOL and not warehouse.locked, 'PIPELINE_READ_ONLY_BTC_REQUIRED')
     need(all(math.isfinite(cost) and 0 <= cost < 10000 for cost in (fee_bps, slippage_bps)),
          'BACKTEST_INVALID_COSTS')
+    refuse_pending_commit(warehouse)
     before = inventory(warehouse)
     try:
+        refuse_pending_commit(warehouse)
         bars, _ = read_slice(warehouse, start, end)
+        refuse_pending_commit(warehouse)
         metrics = simulate(bars, fee_bps, slippage_bps)
     finally:
+        refuse_pending_commit(warehouse)
         after = inventory(warehouse)
         need(before == after, 'PIPELINE_WAREHOUSE_CHANGED')
-    report = dict(metrics, status='RESEARCH_ONLY', orders=0, trading_authority='NONE',
+    refuse_pending_commit(warehouse)
+    report = dict(metrics, inventory_scope=INVENTORY_SCOPE, status='RESEARCH_ONLY', orders=0, trading_authority='NONE',
                   label='NOT evidence for live trading; in-sample only; no promotion',
                   source_class='RETROSPECTIVE_NON_PIT', symbol=SYMBOL, interval='1m',
                   bar_count=len(bars), first_open_ms=bars[0][0], last_open_ms=bars[-1][0],
@@ -127,8 +134,8 @@ def run(warehouse, *, start=START, end=END, fee_bps=FEE_BPS, slippage_bps=SLIPPA
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--root', required=True, type=Path)
-    parser.add_argument('--out', required=True, type=Path)
+    parser.add_argument('--root', required=True)
+    parser.add_argument('--out', required=True)
     parser.add_argument('--start-ms', type=int, default=START)
     parser.add_argument('--end-ms', type=int, default=END, help='Exclusive end')
     parser.add_argument('--fee-bps', type=float, default=FEE_BPS, help='Per side, default 10')
@@ -138,11 +145,13 @@ def main():
     root, out = owner_path(args.root), owner_path(args.out)
     sys.addaudithook(deny_socket)
     warehouse = HistoricalWarehouse(root, symbol=SYMBOL)
-    need(not out.is_relative_to(warehouse.root), 'BACKTEST_OUTPUT_INSIDE_WAREHOUSE')
+    need(not out.is_relative_to(root), 'BACKTEST_OUTPUT_INSIDE_WAREHOUSE')
     report = run(warehouse, start=args.start_ms, end=args.end_ms,
                  fee_bps=args.fee_bps, slippage_bps=args.slippage_bps)
+    out = owner_path(args.out)
+    need(not out.is_relative_to(owner_path(args.root)), 'BACKTEST_OUTPUT_INSIDE_WAREHOUSE')
+    target = owner_path(out / 'btc-research-backtest.json')
     out.mkdir(parents=True, exist_ok=True)
-    target = safe(out / 'btc-research-backtest.json')
     with NamedTemporaryFile(dir=out, prefix='.btc-backtest-', delete=False) as temporary:
         temporary.write(canonical(report) + b'\n')
     try:
