@@ -119,3 +119,25 @@ def test_owner_launchers_pin_e_and_disable_python_bytecode():
         text = (tools / name).read_text()
         assert not re.search(r'(?i)[cd]:[\\/]', text)
         assert "Test-Path -LiteralPath 'E:\\'" in text and '$Python -B' in text
+
+
+def test_trial_refuses_trailing_missing_minutes(tmp_path, setup):
+    _, _btc = setup
+    archive = KEY.replace('BTCUSDT', 'ETHUSDT')
+    raw, manifest = fixture(key=archive, count=1439)
+
+    class TruncatedDay:
+        symbol = 'ETHUSDT'
+        authority = nine.AUTHORITY
+
+        def discover(self, **_):
+            return [dict(key=archive, size=len(raw), start_ms=START, end_ms=START + DAY)]
+
+        def acquire(self, store, _archive, *, expected_size):
+            return store.write_once('raw/synthetic.zip', raw), manifest
+
+    result = nine.execute(tmp_path, mode='trial', factory=warehouse,
+                          source_factory=lambda **_: TruncatedDay(),
+                          free_space=lambda _: 2*nine.RESERVE_BYTES, now_ms=START + DAY)
+    assert result['reason'] == 'ETH_TRIAL_TRAILING_MINUTES_MISSING'
+    assert not (tmp_path / 'reports' / 'warehouse-nine-eth-trial.json').exists()

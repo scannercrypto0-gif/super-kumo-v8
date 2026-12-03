@@ -18,8 +18,8 @@ if __name__ == '__main__':
 from aql.research_warehouse_plan import CAP_BYTES, RESERVE_BYTES
 from aql.warehouse.commit import INTENT
 from aql.warehouse.engine import HistoricalWarehouse
-from aql.warehouse.runner import run
-from aql.warehouse.source import HOST, NoRedirect, VisionHTTP
+from aql.warehouse.runner import catalog_index, run
+from aql.warehouse.source import HOST, NoRedirect, VisionHTTP, archive_window
 from aql.warehouse.storage import canonical, need, safe, seal
 from aql.warehouse.symbols import DEFAULT_SYMBOL, SPOT_SYMBOLS
 from tools.realtime_market_feed.close_io import write_immutable
@@ -134,8 +134,12 @@ def execute(atlas, *, mode, symbols=(), archive_limit=1, factory=HistoricalWareh
                      f'NINE_INTEGRITY_REFUSED_{symbol}')
                 if mode != 'trial':
                     need(item['full_history_verified'], f'NINE_FULL_HISTORY_UNVERIFIED_{symbol}')
-                elif not trial_marker.exists():
-                    write_immutable(trial_marker, canonical(dict(item, status='TRIAL_PASSED')))
+                else:
+                    ends = [archive_window(name, symbol=SYMBOLS[0])[1] for name in catalog_index(store)]
+                    need(ends and item['last_open_ms'] + 60_000 == max(ends),
+                         'ETH_TRIAL_TRAILING_MINUTES_MISSING')
+                    if not trial_marker.exists():
+                        write_immutable(trial_marker, canonical(dict(item, status='TRIAL_PASSED')))
             print(f'PASS {symbol}')
     except (ValueError, OSError, RuntimeError, sqlite3.Error) as exc:
         summary.update(status='STOP', reason=str(exc))
