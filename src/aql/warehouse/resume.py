@@ -91,11 +91,13 @@ def validate_bootstrap_layout(warehouse):
 
 
 @contextmanager
-def backfill_writer(warehouse, catalog_index, *, trial=False):
+def backfill_writer(warehouse, catalog_index, *, trial=False, admission_check=None):
     if trial:
         marker, body = bootstrap_paths(warehouse)
 
     def admit(exists, *, under_lock=False):
+        if admission_check is not None:
+            admission_check(warehouse)
         if warehouse.path(PROGRESS).exists():
             BackfillProgress(warehouse).validate(catalog_index(warehouse))
             return

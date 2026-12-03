@@ -132,7 +132,7 @@ def test_owner_launchers_pin_e_and_disable_python_bytecode():
         assert not re.search(r'(?i)[cd]:[\\/]', text)
         if name.endswith('AUTH.ps1'):
             assert '[switch]$AttestOwnerReferences' in text and r'\$AttestOwnerReferences' not in text
-        assert "Test-Path -LiteralPath 'E:\\'" in text and '$Python -B' in text
+        assert "Test-Path -LiteralPath 'E:\\'" in text and '$Python -I -B' in text and 'Assert-AtlasRuntime' in text
 
 
 def test_trial_refuses_trailing_missing_minutes(tmp_path, setup):
