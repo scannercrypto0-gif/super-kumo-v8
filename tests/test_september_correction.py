@@ -163,15 +163,17 @@ def test_apply_replay_restart_and_retained_runner_preserve_august_and_gap(policy
 
 
 def test_crash_after_some_september_shards_recovers_without_touching_august(policy,tmp_path,monkeypatch):
+    from aql.warehouse import commit
+
     w=warehouse(tmp_path);initialize(w,policy,monkeypatch)
-    replace=sc.os.replace
+    replace=commit.durable_replace
     def crash(source,target):
         if Path(target).name == '2017-09-03.sqlite':raise OSError('TEST_ONLY_POWER_INTERRUPTION')
         return replace(source,target)
-    monkeypatch.setattr(sc.os,'replace',crash)
+    monkeypatch.setattr(commit,'durable_replace',crash)
     with pytest.raises(OSError,match='POWER_INTERRUPTION'):
         sc.apply_correction(w,observed_ms=sc.END)
-    monkeypatch.setattr(sc.os,'replace',replace)
+    monkeypatch.setattr(commit,'durable_replace',replace)
     result=sc.apply_correction(warehouse(tmp_path),observed_ms=sc.END+86400000)
     assert result['september_rows'] == 42780 and result['august_unchanged']
     assert result['september_gaps'] == [sc.GAP]

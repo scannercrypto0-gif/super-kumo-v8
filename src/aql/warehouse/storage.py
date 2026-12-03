@@ -34,6 +34,31 @@ def canonical(obj):
     return json.dumps(obj, sort_keys=True, separators=(',', ':'), allow_nan=False).encode()
 
 
+def sync_directory(path):
+    if os.name != 'nt':
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+
+def durable_replace(source, target):
+    if os.name == 'nt':
+        # CPython's Windows replace primitive, with MOVEFILE_WRITE_THROUGH.
+        import ctypes
+        from ctypes import wintypes
+
+        move = ctypes.WinDLL('kernel32', use_last_error=True).MoveFileExW
+        move.argtypes = (wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD)
+        move.restype = wintypes.BOOL
+        if not move(str(source), str(target), 0x1 | 0x8):
+            raise ctypes.WinError(ctypes.get_last_error())
+        return
+    os.replace(source, target)
+    sync_directory(target.parent)
+
+
 def safe(path):
     path = Path(path).absolute()
     for item in (path, *path.parents):
@@ -142,14 +167,18 @@ class Warehouse:
              'WAREHOUSE_FREE_RESERVE')
 
     @contextmanager
-    def writer(self):
+    def writer(self, *, admission=None):
         self._symbol_namespace()
         safe(self.root)
+        if admission is not None:
+            admission(self.root.exists())
         shared = safe(self.base_root / 'catalog' / 'writer.lock')
         shared.parent.mkdir(parents=True, exist_ok=True)
         with ExitStack() as locks:
             locks.enter_context(_writer_lock(shared))
             self._symbol_namespace()
+            if admission is not None:
+                admission(self.root.exists(), under_lock=True)
             target = self.path('catalog/writer.lock')
             if self.symbol != DEFAULT_SYMBOL:
                 target.parent.mkdir(parents=True, exist_ok=True)
@@ -158,6 +187,9 @@ class Warehouse:
             try:
                 for d in LAYOUT:
                     self.path(d).mkdir(exist_ok=True)
+                for directory in {self.root, self.root.parent, self.base_root,
+                                  self.base_root.parent}:
+                    sync_directory(directory)
                 self.budget(0)
                 policy = self.path('catalog/warehouse-policy.json')
                 expected = canonical(dict(schema='aql.warehouse.policy.v1', root=str(self.root),
@@ -169,6 +201,12 @@ class Warehouse:
                     self.write_once('catalog/warehouse-policy.json', expected)
                 else:
                     need(policy.read_bytes() == expected, 'WAREHOUSE_POLICY_DRIFT')
+                from .commit import recover_archive, stop_if_pending
+                try:
+                    recover_archive(self)
+                except (OSError, ValueError) as exc:
+                    stop_if_pending(self, exc)
+                    raise
                 yield self
             finally:
                 self.locked = False
@@ -188,7 +226,7 @@ class Warehouse:
             out.write(raw)
             out.flush()
             os.fsync(out.fileno())
-        os.replace(temp, p)
+        durable_replace(temp, p)
         return p
 
     def document(self, section, body):

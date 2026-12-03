@@ -5,10 +5,12 @@ from pathlib import Path
 import time
 import sqlite3
 
-from .engine import HistoricalWarehouse, DAY
+from .engine import HistoricalWarehouse, DAY, parse_archive
 from .source import VisionHTTP, archive_window
 from .symbols import DEFAULT_SYMBOL, SPOT_SYMBOLS
 from .storage import canonical, need, seal
+from .resume import acquire_archive, backfill_writer
+from .commit import stop_if_pending
 
 
 def catalog_index(warehouse):
@@ -72,17 +74,29 @@ def period_covered(warehouse, start, end, *, inception=None, permitted_gaps=()):
     return True
 
 
-def run(warehouse, source, *, now_ms, archive_limit=12, daily_only=False, recheck_publisher=False, progress=None, clock_ms=None, continue_on_source_error=False, source_plan=None, recheck_rejected=False):
+def retained_minutes_covered(warehouse, minutes):
+    # Compare the rows that actually belonged to the archive. Gaps in its
+    # source period belong to daily fallback, not repeated monthly replay.
+    ranges = []
+    for opened in minutes:
+        if ranges and ranges[-1][1] == opened:
+            ranges[-1][1] = opened + 60000
+        else:
+            ranges.append([opened, opened + 60000])
+    return all(period_covered(warehouse, start, end) for start, end in ranges)
+
+
+def run(warehouse, source, *, now_ms, archive_limit=12, daily_only=False, recheck_publisher=False, progress=None, clock_ms=None, continue_on_source_error=False, source_plan=None, recheck_rejected=False, trial=False):
     need(getattr(source, 'symbol', DEFAULT_SYMBOL) == warehouse.symbol,
          'WAREHOUSE_SOURCE_SYMBOL_MISMATCH')
     if continue_on_source_error:
         from .resilient import run as resilient_run
         return resilient_run(warehouse, source, now_ms=now_ms, archive_limit=archive_limit,
             daily_only=daily_only, recheck_publisher=recheck_publisher,
-            progress=progress, clock_ms=clock_ms, source_plan=source_plan, recheck_rejected=recheck_rejected)
+            progress=progress, clock_ms=clock_ms, source_plan=source_plan, recheck_rejected=recheck_rejected, trial=trial)
     need(source_plan is None, 'EXACT_PLAN_REQUIRES_RESILIENT_RUNNER')
     need(type(archive_limit) is int and 1 <= archive_limit <= 10000, 'ARCHIVE_RUN_BOUND')
-    with warehouse.writer():
+    with backfill_writer(warehouse, catalog_index, trial=trial) as (checkpoint, index):
         listing = source.discover(now_ms=now_ms)
         for item in listing:
             archive_window(item["key"], symbol=warehouse.symbol)
@@ -96,7 +110,6 @@ def run(warehouse, source, *, now_ms, archive_limit=12, daily_only=False, rechec
         monthly = [r for r in listing if '/monthly/' in r['key']]
         latest_month = max((r['end_ms'] for r in monthly), default=0)
         daily = [r for r in listing if '/daily/' in r['key']]
-        index = catalog_index(warehouse)
         allowed_gaps = admitted_gap_ranges(warehouse,index)
         admitted = [c for records in index.values() for c in records]
         inception = min((c['first_open_ms'] for c in admitted),default=None)
@@ -123,20 +136,17 @@ def run(warehouse, source, *, now_ms, archive_limit=12, daily_only=False, rechec
             receipts = index.get(item['key'], [])
             if receipts and not recheck_publisher:
                 c = receipts[0]
-                need(seal(warehouse.path(f"raw/{c['source_zip_sha256']}.zip").read_bytes()) ==
-                     c['source_zip_sha256'], 'RETAINED_RAW_CORRUPT')
-                # Only replay verified complete shard records; an interrupted
-                # archive without a receipt is deliberately imported again.
-                if period_covered(warehouse,item['start_ms'],item['end_ms'],
-                                  inception=inception,permitted_gaps=allowed_gaps):
+                raw = warehouse.path(f"raw/{c['source_zip_sha256']}.zip").read_bytes()
+                checksum = warehouse.path(f"raw/{c['checksum_sha256']}.CHECKSUM").read_bytes()
+                need(seal(raw) == c['source_zip_sha256'] and seal(checksum) == c['checksum_sha256'],
+                     'RETAINED_RAW_CORRUPT')
+                rows, _ = parse_archive(raw, checksum, item['key'], c['observed_ms'],
+                                        symbol=warehouse.symbol)
+                if retained_minutes_covered(warehouse, (row['open_ms'] for row in rows)):
                     continue
-                # Recover an absent/partial shard from the retained verified
-                # original before trying another network source. Partial listing
-                # months replay idempotently; no pre-listing bars are fabricated.
-                retained = warehouse.path(f"raw/{c['source_zip_sha256']}.zip")
-                checksum = warehouse.path(f"raw/{c['checksum_sha256']}.CHECKSUM")
-                result = warehouse.import_archive(retained.read_bytes(), checksum.read_bytes(),
-                                                   item['key'], observed_ms=c['observed_ms'],
+                # Reconcile only missing committed rows from the verified original.
+                result = warehouse.import_archive(raw, checksum, item['key'],
+                                                   observed_ms=c['observed_ms'],
                                                    derivation=c.get('derivation'))
                 results.append(result)
                 if progress: progress(dict(event='RETAINED_ARCHIVE_RECONCILED',**result))
@@ -144,7 +154,7 @@ def run(warehouse, source, *, now_ms, archive_limit=12, daily_only=False, rechec
             examined += 1
             path = None
             try:
-                path, checksum = source.acquire(warehouse, item['key'], expected_size=item['size'])
+                path, checksum = acquire_archive(source, warehouse, item)
                 imported_at = clock_ms() if clock_ms else now_ms
                 need(type(imported_at) is int and imported_at >= now_ms,'BACKFILL_CLOCK_REGRESSION')
                 result = warehouse.import_archive(path.read_bytes(), checksum, item['key'],
@@ -152,9 +162,11 @@ def run(warehouse, source, *, now_ms, archive_limit=12, daily_only=False, rechec
                 results.append(result)
                 record = json.loads(warehouse.path(f"catalog/{result['source_sha256']}.json").read_bytes())
                 index.setdefault(item['key'],[]).append(record)
+                checkpoint.refresh(index)
                 inception = min(inception,record['first_open_ms']) if inception is not None else record['first_open_ms']
                 if progress: progress(dict(event='ARCHIVE_IMPORTED',**result))
             except (ValueError, OSError) as exc:
+                stop_if_pending(warehouse, exc)
                 failure = dict(key=item['key'], error_type=type(exc).__name__, reason=str(exc))
                 if path is not None and str(exc) == 'NATIVE_TIME_OR_MARKET_FIELDS':
                     from .diagnose import diagnose_archive
@@ -217,7 +229,10 @@ def main():
     p.add_argument('--authorization', type=Path)
     p.add_argument('--recheck-publisher', action='store_true')
     p.add_argument('--archive-limit', type=int, default=12)
+    p.add_argument('--trial', action='store_true', help='resume an existing root only with valid backfill progress')
     a = p.parse_args()
+    if a.trial and a.mode != 'backfill':
+        p.error('--trial requires backfill')
     warehouse = HistoricalWarehouse(a.root, symbol=a.symbol)
     if a.mode == 'report':
         result = warehouse.report()
@@ -226,9 +241,9 @@ def main():
         source = VisionHTTP(authority=json.loads(a.authorization.read_bytes()), symbol=warehouse.symbol)
         result = run(warehouse, source, now_ms=time.time_ns() // 1_000_000,
                      archive_limit=a.archive_limit, daily_only=a.mode == 'daily',
-                     recheck_publisher=a.recheck_publisher,clock_ms=lambda:time.time_ns()//1000000)
+                     recheck_publisher=a.recheck_publisher, trial=a.trial, clock_ms=lambda:time.time_ns()//1000000)
     print(json.dumps(result, sort_keys=True, indent=2))
-    if result.get('failures'):
+    if result.get('failures') or (a.mode == 'backfill' and result.get('internal_gaps')):
         raise SystemExit(2)
 
 
