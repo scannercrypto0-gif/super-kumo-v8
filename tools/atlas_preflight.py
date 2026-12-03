@@ -1,9 +1,9 @@
-"""Inspect local Saturday prerequisites. No downloads or file publication."""
+"""Verify the base requirements for the Saturday bundle without network or writes."""
 
 import argparse
-from importlib import import_module
+import ast
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import re
 from shutil import disk_usage
 import subprocess
@@ -16,34 +16,46 @@ if __name__ == '__main__':
 
 from aql.research_warehouse_plan import RESERVE_BYTES
 from aql.warehouse.engine import HistoricalWarehouse
+from aql.warehouse.research_inventory import deny_socket, owner_path, refuse_pending_commit
 from aql.warehouse.storage import need, safe
+from tools.atlas_daily_health_evidence import verify_daily_success
 from tools.atlas_holdout import HOLDOUT_START_MS
+from tools.btc_pipeline_proof import END, START, read_slice
+from tools.btc_market_chunks import read_points
 from tools.merge_readiness.run_acceptance import verify_accepted_core_bytes
 
 
-def local_main():
-    result = subprocess.run(
-        ['git', '--no-optional-locks', '-C', str(REPO), 'rev-parse', '--verify',
-         'refs/remotes/origin/main^{commit}'], capture_output=True, text=True, timeout=10,
-        env=dict(os.environ, GIT_NO_LAZY_FETCH='1', GIT_ALLOW_PROTOCOL=''), check=False)
-    head = result.stdout.strip()
-    if result.returncode or not re.fullmatch(r'[a-f0-9]{40}', head):
-        return 'UNKNOWN', 'cached origin/main unavailable'
-    return 'PASS', f'cached origin/main {head}; remote freshness unverified offline'
+def local_main(repo=REPO):
+    command = ['git', '--no-optional-locks', '-C', str(repo), 'rev-parse']
+    env = dict(os.environ, GIT_NO_LAZY_FETCH='1', GIT_ALLOW_PROTOCOL='')
+    pins = []
+    for ref in ('HEAD', 'refs/remotes/origin/main'):
+        result = subprocess.run([*command, '--verify', ref + '^{commit}'], capture_output=True,
+                                text=True, timeout=10, env=env, check=False)
+        head = result.stdout.strip()
+        if result.returncode or not re.fullmatch(r'[a-f0-9]{40}', head):
+            return 'UNKNOWN', f'{ref} unavailable offline'
+        pins.append(head)
+    if pins[0] != pins[1]:
+        return 'FAIL', f'checkout {pins[0]} differs from cached main {pins[1]}'
+    return 'PASS', f'checkout matches cached main {pins[0]}; remote freshness unverified offline'
 
 
-def inventory(root):
-    store = HistoricalWarehouse(root)
-    need(store.root.is_dir(), "PREFLIGHT_WAREHOUSE_MISSING")
-    count = sum(1 for _ in store._owned_paths())
-    return 'PASS', f'{count} BTC-owned inventory paths readable as metadata'
+def inventory(store):
+    refuse_pending_commit(store)
+    try:
+        bars, gaps = read_slice(store, START, END)
+        need(not gaps and len(bars) == (END - START) // 60_000, 'PREFLIGHT_BTC_COVERAGE')
+    finally:
+        refuse_pending_commit(store)
+    return 'PASS', f'{len(bars)} verified BTC minutes in the research window'
 
 
 def check(label, operation):
     try:
         status, reason = operation()
-    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
-        status, reason = 'FAIL', str(exc).splitlines()[0]
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError, SyntaxError) as exc:
+        status, reason = 'FAIL', (str(exc).splitlines() or [type(exc).__name__])[0]
     print(f'{status} {label}: {reason}')
     return status
 
@@ -53,62 +65,86 @@ def disk(atlas):
     return ('PASS' if free > RESERVE_BYTES else 'FAIL'), f'{free} free bytes; reserve {RESERVE_BYTES}'
 
 
-def presence(path, *, file=False):
-    if path is None:
-        return 'UNKNOWN', 'no collector evidence file supplied'
-    exists = safe(path).is_file() if file else safe(path).is_dir()
-    return ('PASS', 'present; contents not attested') if exists else ('UNKNOWN', 'path not found')
+def collector_evidence(parameters):
+    if not all(value is not None for value in parameters):
+        return 'UNKNOWN', 'collector state, policy, policy pin, source day and receipt pin required'
+    result = verify_daily_success(*parameters)
+    need(result['status'] == 'VERIFIED', 'PREFLIGHT_COLLECTOR_UNVERIFIED')
+    return 'PASS', f"verified collector receipt for {result['source_day_ms']}"
 
 
-def imports():
-    for module in ('tests.test_g1_completion', 'tests.test_research_warehouse_plan',
-                   'tests.test_atlas_saturday_bundle'):
-        try:
-            import_module(module)
-        except ImportError as exc:
-            return 'FAIL', f'import failed: {exc.name}'
-    return 'PASS', 'selected test modules imported; tests not executed'
+def macro_store(path):
+    need(safe(path).is_dir(), 'PREFLIGHT_MACRO_STORE_MISSING')
+    points = read_points(path)
+    need(points, 'PREFLIGHT_MACRO_STORE_EMPTY')
+    return 'PASS', f'{len(points)} validated public observations'
 
 
-def run(atlas, *, collector=None):
+def entrypoints(repo=REPO):
+    for relative in ('tools/ATLAS-WAREHOUSE-NINE.ps1', 'tools/ATLAS-SATURDAY-BUNDLE.ps1'):
+        need(safe(repo / relative).is_file(), f'PREFLIGHT_LAUNCHER_MISSING {relative}')
+    for relative in ('tests/test_g1_completion.py', 'tests/test_research_warehouse_plan.py',
+                     'tests/test_atlas_saturday_bundle.py', 'tools/btc_research_backtest.py',
+                     'tools/warehouse_nine.py', 'tools/btc_market_capture.py'):
+        path = safe(repo / relative)
+        ast.parse(path.read_bytes(), filename=relative)
+    return 'PASS', 'launchers present; selected Python entry points and tests parse without importing'
+
+
+def run(atlas, *, collector=(None,) * 5):
     if not atlas.is_dir():
         print('FAIL E: E_DRIVE_OR_ATLAS_MISSING')
         return 2
     checks = [
         ('E:', lambda: disk(atlas)),
-        ('warehouse', lambda: inventory(atlas / 'DataWarehouse')),
+        ('warehouse', lambda: inventory(HistoricalWarehouse(atlas / 'DataWarehouse'))),
         ('Holdout', lambda: ('PASS' if HOLDOUT_START_MS == 1795392000000 else 'FAIL',
                              str(HOLDOUT_START_MS))),
         ('pinned files', lambda: ('PASS', f"{verify_accepted_core_bytes()['exact_accepted_files']} accepted files matched")),
-        ('collector evidence', lambda: presence(collector, file=True)),
-        ('macro store', lambda: presence(atlas / 'MacroStore')),
+        ('collector evidence', lambda: collector_evidence(collector)),
+        ('macro store', lambda: macro_store(atlas / 'MacroStore')),
         ('main SHA', local_main),
-        ('test imports', imports),
+        ('entry points', entrypoints),
     ]
     states = [check(label, operation) for label, operation in checks]
-    return 2 if 'FAIL' in states else 0
+    if any(status != 'PASS' for status in states):
+        print('STOP PREFLIGHT_BASE_REQUIREMENTS')
+        return 2
+    return 0
+
+
+def atlas_path(value):
+    path = owner_path(value)
+    need(PureWindowsPath(path).is_relative_to(PureWindowsPath('E:/ATLAS')),
+         'PREFLIGHT_ATLAS_PATH_REQUIRED')
+    return path
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--collector-evidence', type=Path)
+    parser.add_argument('--collector-state')
+    parser.add_argument('--collector-policy')
+    parser.add_argument('--collector-policy-pin')
+    parser.add_argument('--collector-source-day-ms', type=int)
+    parser.add_argument('--collector-receipt-pin')
     args = parser.parse_args()
     if sys.platform != 'win32' or not Path('E:/').is_dir():
         print('STOP E_DRIVE_MISSING')
         return 2
-    atlas = safe(Path('E:/ATLAS'))
-    collector = safe(args.collector_evidence) if args.collector_evidence else None
-    need(collector is None or (collector.resolve(strict=False) == collector
-                              and collector.is_relative_to(atlas)
-                              and not collector.is_relative_to(atlas / 'DataWarehouse')),
-         'PREFLIGHT_COLLECTOR_E_PATH_REQUIRED')
-
-    def deny_socket(event, _):
-        if event.startswith('socket.'):
-            raise RuntimeError('PREFLIGHT_SOCKET_DENIED')
-
     sys.addaudithook(deny_socket)
-    return run(atlas, collector=collector)
+    try:
+        atlas = atlas_path('E:/ATLAS')
+        atlas_path(REPO)
+        warehouse = atlas / 'DataWarehouse'
+        paths = [atlas_path(value) if value else None
+                 for value in (args.collector_state, args.collector_policy)]
+        need(all(path is None or not path.is_relative_to(warehouse) for path in paths),
+             'PREFLIGHT_COLLECTOR_INSIDE_WAREHOUSE')
+        return run(atlas, collector=(*paths, args.collector_policy_pin,
+                                    args.collector_source_day_ms, args.collector_receipt_pin))
+    except (OSError, ValueError) as exc:
+        print(f'STOP {exc}')
+        return 2
 
 
 if __name__ == '__main__':
