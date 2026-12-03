@@ -166,22 +166,24 @@ class VisionHTTP:
         if restart_incomplete:
             from .commit import remove_scratch
             remove_scratch(part)
-            if not warehouse.path(f'catalog/{pin}.json').exists():
-                if final.exists() and (
-                    not 0 < final.stat().st_size <= MAX_ZIP
-                    or (expected_size is not None and final.stat().st_size != expected_size)
-                    or seal(final.read_bytes()) != pin
-                ):
-                    remove_scratch(final)
-                retained_checksum = warehouse.path(checksum_relative)
-                if retained_checksum.exists() and (
-                    retained_checksum.stat().st_size != len(checksum)
-                    or retained_checksum.read_bytes() != checksum
-                ):
-                    remove_scratch(retained_checksum)
+        may_discard = restart_incomplete and not warehouse.path(f'catalog/{pin}.json').exists()
         if final.exists():
-            need(seal(final.read_bytes()) == pin, 'RETAINED_RAW_CORRUPT')
-        else:
+            size = final.stat().st_size
+            need(size <= MAX_ZIP, 'RETAINED_RAW_SIZE_CONFLICT')
+            if seal(final.read_bytes()) == pin:
+                need(size > 0 and (expected_size is None or size == expected_size),
+                     'RETAINED_RAW_SIZE_CONFLICT')
+            else:
+                need(may_discard, 'RETAINED_RAW_CORRUPT')
+                remove_scratch(final)
+        if may_discard:
+            retained_checksum = warehouse.path(checksum_relative)
+            if retained_checksum.exists() and (
+                retained_checksum.stat().st_size != len(checksum)
+                or retained_checksum.read_bytes() != checksum
+            ):
+                remove_scratch(retained_checksum)
+        if not final.exists():
             offset = part.stat().st_size if part.exists() else 0
             need(offset <= MAX_ZIP, 'PART_BOUND')
             headers = {'Range': f'bytes={offset}-'} if offset else {}

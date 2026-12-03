@@ -270,3 +270,30 @@ def test_publication_error_stops_without_quarantine_or_registry_sync(tmp_path, m
                    continue_on_source_error=resilient)['failures']
     assert restarted.requested == restarted.keys[1:]
     assert not target.path(commit.INTENT).exists()
+
+
+@pytest.mark.parametrize('resilient', [False, True])
+def test_checksum_valid_zip_with_conflicting_listing_size_is_preserved(tmp_path, resilient):
+    source = FakeFetcher('BTCUSDT')
+    key = source.keys[0]
+    raw, checksum = source.payloads[key]
+    target = warehouse(tmp_path / 'resume')
+    with target.writer():
+        retained = target.write_once(f'raw/{seal(raw)}.zip', raw)
+    before = retained.stat()
+
+    def opener(request, timeout):
+        assert request.full_url.endswith('.CHECKSUM'), 'verified ZIP must not be fetched'
+        return Response(checksum)
+
+    vision = VisionHTTP(authority=AUTH, opener=opener)
+    item = {**source.discover(now_ms=NOW)[0], 'size': len(raw) + 1}
+    vision.discover = lambda **_: [item]
+    result = run(target, vision, now_ms=NOW, continue_on_source_error=resilient)
+
+    assert [failure['reason'] for failure in result['failures']] == ['RETAINED_RAW_SIZE_CONFLICT']
+    assert result['one_minute_rows'] == 0
+    assert not target.path(f'catalog/{seal(raw)}.json').exists()
+    assert retained.read_bytes() == raw
+    after = retained.stat()
+    assert (after.st_mtime_ns, after.st_ino) == (before.st_mtime_ns, before.st_ino)
