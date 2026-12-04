@@ -56,3 +56,14 @@ closes. They establish lifecycle wiring.
 
 The retrospective reader, Holdout constant and qualification verifier are
 unchanged. This draft contains no path admitting real post-cutoff observations.
+
+## Audit follow-up
+
+The owner confirmed the separation design at 20:12 on December 4. A
+prospective start, real custody admission and activation still require
+separate authorization. This branch includes the #414 evidence fixes
+and #417 EDGE binding for combined synthetic review. The test runs both
+reports over the same real journal bytes. Regime remains UNKNOWN until
+the admitted opportunity carries a verified classifier and input pin.
+The Scanner eligibility bit remains a synthetic route input. Production
+Scanner opportunity receipts and outage admission are still pending.

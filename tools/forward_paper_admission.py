@@ -121,11 +121,14 @@ def _run(root, grant, grant_pin, close, close_pin, *, job=None):
     _require(type(close['scanner_offered']) is bool, 'FORWARD_SCANNER_SCOPE')
     observation = Observation(str(end), 'BTCUSDT', end-1, decision, source['bars'][-1]['c'],
                               close['scanner_offered'], True, custody_sha256=close_pin)
+    signal = _eval_strategy(definition, bars)[-1][1]
     output = _safe_generated_path(namespace / 'journal', generated=False)
     _require(output.is_dir(), 'FORWARD_JOURNAL_NAMESPACE')
     with exclusive(output):
         journal = DurablePositionJournal(output / f'{grant_pin}.jsonl')
         status = apply_synthetic(journal, observation, strategy_sha256=definition.digest,
                                  symbol='BTCUSDT', holding_ms=grant['holding_ms'], max_age_ms=grant['max_age_ms'],
-                                 decide=lambda _: _eval_strategy(definition, bars)[-1][1] == 'ENTRY_SIGNAL')
+                                 decide=lambda _: signal == 'ENTRY_SIGNAL',
+                                 exit_decision=lambda _: signal == 'EXIT_SIGNAL',
+                                 route=lambda admitted: admitted.scanner_offered)
     return dict(evidence, status=status, lab=synthetic_lab_readback(journal))

@@ -511,3 +511,17 @@ def test_synthetic_first_close_custody_to_admission_and_paper(tmp_path, monkeypa
     assert outcome['lab']['positions'][0]['entry_price'] == '107'
     assert outcome['orders'] == 0 and outcome['trading_authority'] == 'NONE'
     assert run(evidence=last) == outcome
+
+
+    from aql.observation.strategy_regime_results import _pin, journal_pin, report as edge_report
+    journal = DurablePositionJournal(journals / f'{digest(grant)}.jsonl')
+    run_scope = dict(strategy_sha256=grant['strategy_sha256'], profile_sha256='a'*64,
+                     classifier_sha256='b'*64, evaluation_sha256='c'*64,
+                     journal_sha256=journal_pin(journal), evidence_class='SYNTHETIC_TEST',
+                     fee_bps=0, execution_price_basis='JOURNALED_PRICE_SLIPPAGE_UNATTESTED')
+    edge = edge_report(journal, strategy_sha256=grant['strategy_sha256'], months=['2023-04'],
+                       evidence_class='SYNTHETIC_TEST', fee_bps=0, minimum=2,
+                       run=run_scope, expected_run_sha256=_pin(run_scope))
+    assert edge['rows'][-1]['coin_regime'] == 'UNKNOWN'
+    assert edge['rows'][-1]['closed_trades'] == 1
+    assert edge['slippage_basis'] == 'UNATTESTED'
