@@ -58,3 +58,32 @@ an acquisition PASS. A gap-free research window is a separate check.
 Use the [warehouse gap registry](nine-coin-download.md) for artifact paths
 and mandatory research reads. No repair or second-source fill runs in
 this session.
+
+## Offline census and acquired-alt research
+
+After the checkout and interpreter checks above, the owner can inspect the
+BTC pre-Holdout gap census before the BTC backtest.
+
+```powershell
+& 'E:\ATLAS\Python\python.exe' -I -B 'E:\ATLAS\super-kumo-v8\tools\btc_pipeline_proof.py' --root E:\ATLAS\DataWarehouse --gap-census
+```
+
+PASS means exit zero and a JSON coverage census. It is generated from the
+admitted shards. STOP on cutoff, inventory or warehouse integrity errors.
+Preserve the evidence and rerun after the underlying prerequisite is resolved.
+
+After ETH acquisition and its offline Report step pass, follow the command
+in [offline alt EMA research](alt-ema-research.md). PASS means exit zero
+with an immutable JSON report SHA. With explicit gap reporting, check the
+gap ranges and insufficient-warmup sections. STOP on unverified coverage,
+cutoff or immutable output conflict. Resolve the prerequisite and retry
+with the same window, or select a new output name for changed inputs.
+
+## Remaining owner inputs
+
+Provide the audited release and trusted Python pins, E: capacity, verified
+archive authority and exact collector evidence. FRED and archive capture
+require their explicit opt-ins. Live Paper activation is outside this
+session checklist. It requires a separately admitted release, a genuinely
+qualified and signed exact strategy registration and owner trust, approved
+live feed and clock scope, and verified entry-to-exit readback.
