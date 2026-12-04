@@ -83,6 +83,8 @@ def verify_plan(plan, digest):
 def compare(warehouse, plan):
     need(warehouse.symbol == SYMBOL and not warehouse.locked, 'FROZEN_READ_ONLY_BTC_REQUIRED')
     start, end = plan['windows']['evaluation']
+    from aql.warehouse.gap_census import request_window
+    request_window(start, end)
     refuse_pending_commit(warehouse)
     before = inventory(warehouse)
     try:

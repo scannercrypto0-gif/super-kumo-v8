@@ -26,6 +26,7 @@ from aql.paper_sim.contracts import Policy, need, sha
 from aql.research_timeframes import project_finalized_1m
 from aql.warehouse.commit import remove_scratch
 from aql.warehouse.engine import DAY, HistoricalWarehouse
+from aql.warehouse.gap_registry import require_contiguous
 from aql.warehouse.research_inventory import (
     INVENTORY_SCOPE, deny_socket, owner_path, owner_windows_path, refuse_pending_commit, scoped_inventory,
 )
@@ -83,6 +84,7 @@ def _read_snapshots(reference):
 def _warehouse_bars(warehouse, start, end):
     """Only open requested days; verify native digests and reject every missing minute."""
     _window(start, end)
+    registered = require_contiguous(warehouse, start, end)
     days = range(start // DAY * DAY, end, DAY)
 
     refuse_pending_commit(warehouse)
@@ -98,6 +100,7 @@ def _warehouse_bars(warehouse, start, end):
                                    **{k: row[k] for k in ('o', 'h', 'l', 'c', 'v')}))
     need(len(source) == (end - start) // MINUTE, 'WAREHOUSE_MINUTE_GAP')
     refuse_pending_commit(warehouse)
+    need(require_contiguous(warehouse, start, end) == registered, 'GAP_REGISTRY_CHANGED')
     bars = []
     for i in range(0, len(source), STEP // MINUTE):
         row = project_finalized_1m(source[i:i + STEP // MINUTE], '15m')

@@ -257,7 +257,8 @@ def test_eth_derivation_rejects_out_of_scope_original(monkeypatch, eth_source, m
         sc.derive_eth(raw, checksum)
 
 
-def test_eth_candidate_cannot_admit_while_decision_pending(tmp_path, eth_source):
+def test_eth_candidate_cannot_admit_while_decision_pending(tmp_path, monkeypatch, eth_source):
+    monkeypatch.setattr(sc, 'ETH_DECISION', 'PENDING')
     raw, checksum, _ = eth_source
     target = warehouse(tmp_path / 'trial', symbol='ETHUSDT')
     candidate, local_check, lineage = sc.derive_eth(raw, checksum)
@@ -279,8 +280,10 @@ def test_eth_candidate_rejects_other_symbol_or_month(tmp_path, monkeypatch, eth_
         sc.verify_derivative(target, candidate, local_check, key, lineage)
 
 
-def test_eth_exact_derivation_ingest_and_native_readback(tmp_path, monkeypatch, eth_source):
-    monkeypatch.setattr(sc, 'ETH_DECISION', 'SYNTHETIC_TEST_ONLY')
+def test_eth_exact_derivation_ingest_and_native_readback(tmp_path, eth_source):
+    assert sc.ETH_DECISION == 'ACCEPT_AND_DOCUMENT_GAPS'
+    with pytest.raises(ValueError, match='ETH_CORRECTION_REQUIRE_AUTHORIZED_NINE_ACQUISITION'):
+        sc.apply_eth_correction(warehouse(tmp_path, symbol='ETHUSDT'), observed_ms=sc.END)
     original, checksum, csv = eth_source
     target = warehouse(tmp_path, symbol='ETHUSDT')
     with pytest.raises(ValueError, match='NATIVE_TIME_OR_MARKET_FIELDS'):
@@ -288,10 +291,34 @@ def test_eth_exact_derivation_ingest_and_native_readback(tmp_path, monkeypatch, 
     with target.writer():
         archived = target.write_once(f'raw/{sc.ETH_ZIP_PIN}.zip', original)
         manifest = target.write_once(f'raw/{sc.ETH_CHECKSUM_PIN}.CHECKSUM', checksum)
-    result = sc.apply_eth_correction(target, observed_ms=sc.END)
-    lineage = result['lineage']
+    from aql.warehouse import gap_registry
+    from aql.warehouse.runner import catalog_index, run
+    from tools.warehouse_nine import guard_existing, quarantine_census
+
+    class Publisher:
+        symbol = sc.ETH_SYMBOL
+        authority = {'scope': 'synthetic fixture'}
+
+        def discover(self, *, now_ms):
+            return [dict(key=sc.ETH_KEY, size=len(original), start_ms=sc.START, end_ms=sc.END)]
+
+        def acquire(self, _store, key, *, expected_size):
+            assert key == sc.ETH_KEY and expected_size == len(original)
+            return archived, checksum
+
+    with target.writer():
+        historical = target.document('quarantine', dict(
+            key=sc.ETH_KEY, reason='NATIVE_TIME_OR_MARKET_FIELDS',
+            native_diagnostic=dict(source_zip_sha256=sc.ETH_ZIP_PIN,
+                                   checksum_sha256=sc.ETH_CHECKSUM_PIN)))
+    old_note = historical.read_bytes()
+    assert quarantine_census(target)['integrity_quarantine_records'] == 0
+    report = run(target, Publisher(), now_ms=sc.END, admission_check=guard_existing,
+                 document_gaps=True)
+    assert report['acquisition_plan_exhausted'] and not report['full_history_verified']
+    lineage = catalog_index(target)[sc.ETH_KEY][0]['derivation']
     assert lineage['symbol'] == 'ETHUSDT' and lineage['source_key'] == sc.ETH_KEY
-    assert lineage['authorizing_decision'] == 'SYNTHETIC_TEST_ONLY'
+    assert lineage['authorizing_decision'] == 'ACCEPT_AND_DOCUMENT_GAPS'
     assert lineage['missing_open_time_ranges'] == [sc.GAP]
     assert lineage['missing_minutes'] == 420 and lineage['provisional_pending_final_g0']
     assert lineage['trading_authority'] == 'NONE' and lineage['pit_oos'] == 'NOT_ATTESTED'
@@ -314,5 +341,11 @@ def test_eth_exact_derivation_ingest_and_native_readback(tmp_path, monkeypatch, 
         row['constituent_sha256'] for row in expected
     ]
     assert [row['open_ms'] for row in actual] == [row['open_ms'] for row in expected]
-    report = target.report()
     assert report['one_minute_rows'] == 42780 and report['internal_gaps'] == [sc.GAP]
+    ledger = gap_registry.read(target)
+    assert ledger['status'] == 'ACQUIRED_WITH_GAPS'
+    assert ledger['incidents'][0]['source'] == sc.ETH_KEY
+    assert historical.read_bytes() == old_note
+    assert ledger['missing_candles'] == 420
+    assert ledger['source_archives'][0]['anomaly']['native_csv_line'] == 8160
+    assert ledger['source_archives'][0]['publisher_zip_sha256'] == sc.ETH_ZIP_PIN

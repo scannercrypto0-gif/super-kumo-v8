@@ -129,8 +129,10 @@ def test_quarantine_bytes_have_verified_event_identity(tmp_path):
         assert state['event_watermark'] == 1
         assert history(w)[0]['event_type'] == 'CORRUPT_SOURCE_QUARANTINED'
     (tmp_path/name).write_bytes(b'TAMPERED')
-    with pytest.raises(ValueError, match='QUARANTINE_DIGEST'):
+    with pytest.raises(ValueError, match='UNDATED_QUARANTINE'):
         w.report()
+    with w.writer(), pytest.raises(ValueError, match='QUARANTINE_DIGEST'):
+        w.rebuild_registry()
 
 
 def test_shard_without_source_receipt_is_never_research_eligible(tmp_path, monkeypatch):
@@ -167,3 +169,41 @@ def test_platform_independent_canonical_snapshot(tmp_path):
     with w.writer():
         w.import_archive(raw, check, KEY, observed_ms=START+DAY)
     assert w.report()['registry']['snapshot_sha256'] == 'f20ac5e8852b7a29501ec10f1d5eb420dc194fd03df11716c6d53b5aba1107a0'
+
+
+@pytest.mark.parametrize('endpoint', ['report', 'snapshot', 'evidence', 'legacy_cli'])
+@pytest.mark.parametrize('later', ['shard', 'source'])
+def test_read_endpoints_refuse_holdout_before_opening_any_payload(tmp_path, monkeypatch, endpoint, later):
+    from pathlib import Path
+
+    from aql.warehouse import registry, runner
+    from tools.atlas_holdout import HOLDOUT_START_MS
+
+    w, _, _ = populate(tmp_path)
+    later_key = KEY.replace('2024-01-01', '2026-11-23')
+    raw, check = fixture(start=HOLDOUT_START_MS, key=later_key, count=1, unit=1000)
+    with w.writer():
+        w.import_archive(raw, check, later_key, observed_ms=HOLDOUT_START_MS + DAY)
+    if later == 'source':
+        w.path('bars/2026-11-23.sqlite').unlink()
+    else:
+        w.path(f'catalog/{seal(raw)}.json').unlink()
+    open_file = Path.open
+
+    def forbid_payload(path, *args, **kwargs):
+        assert path.suffix not in {'.zip', '.CHECKSUM', '.sqlite'}
+        return open_file(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, 'open', forbid_payload)
+    monkeypatch.setattr(w, '_existing', lambda *_: pytest.fail('opened SQLite shard'))
+    monkeypatch.setattr(runner, 'HistoricalWarehouse', lambda *_args, **_kwargs: w)
+    with pytest.raises(ValueError, match='HOLDOUT'):
+        if endpoint == 'report':
+            w.report()
+        elif endpoint == 'snapshot':
+            registry.snapshot(w)
+        elif endpoint == 'evidence':
+            registry.evidence(w)
+        else:
+            monkeypatch.setattr(sys, 'argv', [sys.argv[0], 'report'])
+            runner.main()

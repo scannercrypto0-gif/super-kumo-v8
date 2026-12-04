@@ -99,7 +99,9 @@ def test_detached_snapshot_containing_sealed_holdout_never_traversed(tmp_path):
     raw, checksum = fixture(start=holdout, key=key, unit=1000)
     with wh.writer():
         wh.import_archive(raw, checksum, key, observed_ms=holdout + DAY)
-    args = options(tmp_path, wh.report()["registry"]["snapshot_sha256"])
+        # Seal the synthetic mixed-window source through the ingestion path.
+        registry_pin = wh.report()["registry"]["snapshot_sha256"]
+    args = options(tmp_path, registry_pin)
     with pytest.raises(ValueError, match="017_DETACHED_ROOT_CONTAINS_SEALED_HOLDOUT_USE_EXPORT"):
         execute(args)
 

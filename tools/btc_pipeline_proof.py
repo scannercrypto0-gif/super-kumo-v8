@@ -1,7 +1,6 @@
 """Read the legacy BTCUSDT April–September slice and run the existing research replay."""
 
 import argparse
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -13,6 +12,8 @@ if __name__ == '__main__':
     sys.path[:0] = [str(REPO / 'src'), str(REPO)]
 
 from aql.warehouse.engine import DAY, HistoricalWarehouse
+from aql.warehouse.gap_registry import BTC_CENSUS_SCOPE, read, require_contiguous
+from aql.warehouse.research_inventory import INVENTORY_SCOPE, owner_path, scoped_inventory
 from aql.warehouse.storage import canonical, need, seal
 from research_wp_r0.ema_development_replay import replay_ema_development
 from tools.atlas_holdout import HOLDOUT_START_MS
@@ -27,21 +28,8 @@ SLIPPAGE_BPS = 5
 
 
 def inventory(warehouse):
-    """Hash BTC-owned paths and bytes, without decoding any later shards."""
-    need(warehouse.root.is_dir(), 'PIPELINE_BTC_WAREHOUSE_REQUIRED')
-    digest = hashlib.sha256()
-    for path in sorted(warehouse._owned_paths()):
-        relative = path.relative_to(warehouse.root).as_posix()
-        if path.is_dir():
-            item = [relative, 'directory']
-        else:
-            need(path.is_file() and path.stat().st_nlink == 1, 'PIPELINE_INVENTORY_FILE')
-            with path.open('rb') as stream:
-                size = os.fstat(stream.fileno()).st_size
-                contents = hashlib.file_digest(stream, 'sha256').hexdigest()
-            item = [relative, size, contents]
-        digest.update(canonical(item) + b'\n')
-    return digest.hexdigest()
+    """Census every path before hashing only eligible dated shard payloads."""
+    return scoped_inventory(warehouse)
 
 
 def read_slice(warehouse, start, end):
@@ -49,6 +37,12 @@ def read_slice(warehouse, start, end):
          'PIPELINE_HOLDOUT_REFUSED')
     need(warehouse.symbol == SYMBOL and START <= start < end <= END
          and start % MINUTE == end % MINUTE == 0, 'PIPELINE_BTC_WINDOW_SCOPE')
+    try:
+        registered = require_contiguous(warehouse, start, end)
+    except ValueError as exc:
+        if str(exc) in {'GAP_REGISTRY_EMPTY', 'GAP_REGISTRY_WINDOW_UNVERIFIED'}:
+            raise ValueError('PIPELINE_MINUTE_CENSUS_OR_GAP count=0; unverified window') from exc
+        raise
     bars, gaps = [], []
     cursor = start
     for day in range(start // DAY * DAY, end, DAY):
@@ -65,6 +59,7 @@ def read_slice(warehouse, start, end):
         gaps.append([cursor, end])
     need(not gaps and len(bars) == (end - start) // MINUTE,
          f'PIPELINE_MINUTE_CENSUS_OR_GAP count={len(bars)} internal_gaps_intersection={gaps}')
+    need(require_contiguous(warehouse, start, end) == registered, 'GAP_REGISTRY_CHANGED')
     return bars, gaps
 
 
@@ -94,7 +89,8 @@ def run(warehouse):
                 last_close_ms=bars[-1][1], end_exclusive_ms=END,
                 holdout_start_ms=HOLDOUT_START_MS, trade_equity_sha256=hashes[0],
                 repeat_trade_equity_sha256=hashes[1], warehouse_inventory_before=before,
-                warehouse_inventory_after=after,
+                warehouse_inventory_after=after, warehouse_inventory_scope=INVENTORY_SCOPE,
+                coverage_census_scope=BTC_CENSUS_SCOPE,
                 strategy='EMA_8_21_CROSS_LONG_ONLY', execution='SIMULATED_NEXT_OPEN',
                 fee_bps_per_side=FEE_BPS, slippage_bps_per_side=SLIPPAGE_BPS,
                 execution_cost_basis='PLACEHOLDERS', orders=0, trading_authority='NONE',
@@ -107,6 +103,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--root', type=Path, required=True,
                         help='Legacy BTCUSDT warehouse root')
+    parser.add_argument('--gap-census', action='store_true', help='Print verified pre-Holdout BTC coverage')
     args = parser.parse_args()
     os.environ['BINANCE_LIVE_TEST'] = '0'
 
@@ -115,7 +112,8 @@ def main():
             raise RuntimeError('PIPELINE_SOCKET_DENIED')
 
     sys.addaudithook(deny_socket)
-    report = run(HistoricalWarehouse(args.root, symbol=SYMBOL, test_root=True))
+    store = HistoricalWarehouse(owner_path(args.root), symbol=SYMBOL)
+    report = read(store) if args.gap_census else run(store)
     print(json.dumps(report, sort_keys=True, indent=2, allow_nan=False))
 
 

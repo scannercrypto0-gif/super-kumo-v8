@@ -78,6 +78,11 @@ def test_other_symbol_keeps_files_and_failures_isolated(tmp_path):
     assert eth.root == root / "by-symbol" / "ETHUSDT"
     assert report["registry"]["dataset_id"] == "BINANCE_VISION:SPOT:ETHUSDT:1m:RETROSPECTIVE_NON_PIT"
     assert not period_covered(eth, START, START + 300_000)
+    from aql.warehouse.gap_registry import publish
+    with pytest.raises(ValueError, match="GAP_REGISTRY_REQUIRED"):
+        eth.query("1m", START, START + 60_000, cutoff_ms=START + DAY)
+    with eth.writer():
+        publish(eth, eth.report(), complete=False)
     with pytest.raises(ValueError, match="SOURCE_GAP"):
         eth.query("5m", START, START + 300_000, cutoff_ms=START + DAY)
     assert eth.query("1m", START, START + 60_000, cutoff_ms=START + DAY)[0]["symbol"] == "ETHUSDT"

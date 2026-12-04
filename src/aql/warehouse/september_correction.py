@@ -24,7 +24,7 @@ ETH_NAME = 'ETHUSDT-1m-2017-09.zip'
 ETH_KEY = 'data/spot/monthly/klines/ETHUSDT/1m/' + ETH_NAME
 ETH_ZIP_PIN = '6b3e1f5b06de675e502583b3fb9b41c52453767dd02905a3af844be334b28eb0'
 ETH_CHECKSUM_PIN = '69495e83b6f587c32441256de7a93518699e331d7315c865cdb2dfb21e0b202a'
-ETH_DECISION = 'PENDING'
+ETH_DECISION = 'ACCEPT_AND_DOCUMENT_GAPS'
 AUGUST_SHARDS = {
  '2017-08-17.sqlite':'c1c7acd9dcf10478f183a122931213075026b897cd0d5b4c43812e40c1becaee',
  '2017-08-18.sqlite':'df1039822deb07cb42888a92012d9ae12c77e7d66b24bb56f66741c8323b1e1c',
@@ -134,20 +134,20 @@ def _require_eth_decision():
     need(ETH_DECISION and ETH_DECISION != 'PENDING', 'ETH_CORRECTION_OWNER_DECISION_PENDING')
 
 
-def apply_eth_correction(warehouse, *, observed_ms):
+def prepare_eth_archive(warehouse, raw, checksum):
+    """Retain publisher evidence and derive only the exact authorized timestamp."""
     need(warehouse.symbol == ETH_SYMBOL, 'DERIVATION_SCOPE_REQUIRED')
     _require_eth_decision()
-    need(warehouse.root.is_dir() and warehouse.path('catalog/warehouse-policy.json').is_file(),
-         'EXISTING_WAREHOUSE_REQUIRED_NO_REBUILD')
-    with warehouse.writer():
-        original, checksum = _retained_originals(warehouse, ETH_ZIP_PIN, ETH_CHECKSUM_PIN)
-        derived, local_check, lineage = derive_eth(original, checksum)
-        parse_archive(derived, local_check, ETH_KEY, observed_ms, symbol=ETH_SYMBOL)
-        manifest = warehouse.write_once(f"catalog/{seal(canonical(lineage))}.derivation.json",
-                                        canonical(lineage))
-        result = warehouse.import_archive(derived, local_check, ETH_KEY,
-                                          observed_ms=observed_ms, derivation=lineage)
-        return dict(lineage=lineage, derivation_manifest=manifest.name, import_result=result)
+    derivative, local_check, lineage = derive_eth(raw, checksum)
+    warehouse.write_once(f'raw/{ETH_ZIP_PIN}.zip', raw)
+    warehouse.write_once(f'raw/{ETH_CHECKSUM_PIN}.CHECKSUM', checksum)
+    warehouse.write_once(f"catalog/{seal(canonical(lineage))}.derivation.json", canonical(lineage))
+    return derivative, local_check, lineage
+
+
+def apply_eth_correction(warehouse, *, observed_ms):
+    _require_eth_decision()
+    raise ValueError('ETH_CORRECTION_REQUIRE_AUTHORIZED_NINE_ACQUISITION')
 
 
 def apply_correction(warehouse, *, observed_ms, task_inspection=None):

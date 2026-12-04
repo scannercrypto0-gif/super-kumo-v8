@@ -52,6 +52,9 @@ def scoped_inventory(warehouse):
     Raw objects, undated files, SQLite sidecars and later shards are metadata
     only. A canonical daily shard's name determines its UTC partition.
     """
+    from .gap_census import scope
+
+    scope(warehouse, allow_later=warehouse.symbol == 'BTCUSDT')
     need(warehouse.root.is_dir(), 'RESEARCH_WAREHOUSE_REQUIRED')
     digest = hashlib.sha256()
     for path in sorted(warehouse._owned_paths()):

@@ -68,8 +68,10 @@ def test_core_does_not_traverse_a_source_containing_holdout(tmp_path):
     raw, checksum = fixture(start=holdout, key=key, unit=1000)
     with wh.writer():
         wh.import_archive(raw, checksum, key, observed_ms=holdout + DAY)
+        # Seal the synthetic mixed-window source through the ingestion path.
+        registry_pin = wh.report()["registry"]["snapshot_sha256"]
     args = authorized(tmp_path, with_source=False)
-    args.registry_sha256 = wh.report()["registry"]["snapshot_sha256"]
+    args.registry_sha256 = registry_pin
     with pytest.raises(ValueError, match="CORE017_SOURCE_CONTAINS_SEALED_HOLDOUT_STOP"):
         export_and_prepare(args, fixture_source=True)
     assert not args.escrow_root.exists()

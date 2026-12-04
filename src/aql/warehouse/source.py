@@ -59,6 +59,8 @@ class NoRedirect(HTTPRedirectHandler):
 
 
 class VisionHTTP:
+    listing_host = LIST_HOST
+
     def __init__(self, *, authority, opener=None, budget=None, symbol=DEFAULT_SYMBOL):
         self._symbol = require_symbol(symbol)
         self._key_pattern = archive_key_pattern(self.symbol)
@@ -76,7 +78,7 @@ class VisionHTTP:
         return self._symbol
 
     def open(self, url, headers=None):
-        need(url.startswith(HOST + 'data/spot/') or url.startswith(LIST_HOST + '?'),
+        need(url.startswith(HOST + 'data/spot/') or url.startswith(self.listing_host + '?'),
              'SOURCE_HOST_DENIED')
         if self.budget: self.budget.check()
         delay = max(0, 0.25 - (time.monotonic() - self.last))
@@ -123,7 +125,7 @@ class VisionHTTP:
                 args = {'list-type': '2', 'prefix': prefix, 'max-keys': '1000'}
                 if token:
                     args['continuation-token'] = token
-                raw = self.small(LIST_HOST + '?' + urlencode(args), MAX_XML)
+                raw = self.small(self.listing_host + '?' + urlencode(args), MAX_XML)
                 need(b'<!DOCTYPE' not in raw and b'<!ENTITY' not in raw, 'LIST_XML_UNSAFE')
                 root = ET.fromstring(raw)
                 def txt(node, key):
