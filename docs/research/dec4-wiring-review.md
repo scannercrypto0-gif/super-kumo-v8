@@ -1,0 +1,41 @@
+# ATLAS wiring review
+
+Pinned main `da6edea0c9793a474fa70f9b830a1d66b1eda374`, December 4, 2026.
+CONNECTED identifies a code path crossed by a test. The tests cited here
+use generated inputs unless a separate owner evidence record is verified.
+SYNTHETIC-ONLY identifies a tested rehearsal with fixture authority.
+WAIT identifies a guarded path with prerequisites. MISSING identifies
+a handoff absent from the pinned main.
+
+| Hop | Status | Code and test evidence | What the operation still needs |
+| --- | --- | --- | --- |
+| Public download → warehouse sections | CONNECTED | `tools/warehouse_nine.py::execute`, `gap_catalog.SECTION_COINS`, symbol-specific `HistoricalWarehouse`. `tests/test_warehouse_nine.py::test_eth_trial_then_failure_on_third_symbol_stops_and_resumes` exercises ordering and resume with fake publisher bytes. | Execute the authorized E: trial and validate publisher listing, checksums and retained receipts before full ETH and continuation. Only the existing nine acquisition symbols are enabled. |
+| Warehouse → gap registry | CONNECTED | `gap_registry.publish/read`, `runner.run`; `tests/test_gap_registry.py::test_shortened_resealed_listing_cannot_replace_discovery_checkpoint` and `test_missing_committed_row_with_fully_resealed_ledger_refuses`. | Check actual per-coin coverage reports and retain discovery checkpoints. The live BTC census and native publisher responses remain unverified here. |
+| Gap registry → research readers | CONNECTED | `HistoricalWarehouse.query`, `gap_research.research_sections`, `btc_pipeline_proof.read_slice`; `tests/test_gap_registry.py::test_mandatory_registry_overlap_and_no_fill` verifies strict refusal and segmented reads. | Choose pre-Holdout windows, review actual registered gaps, and keep strict readers on contiguous windows. |
+| Reader → backtest | CONNECTED | `tools/btc_research_backtest.py::run/simulate`; `tests/test_btc_research_backtest.py::test_read_only_report_is_deterministic_and_refuses_holdout`. `warehouse_gap_research.py` produces segmented EMA decisions. | Use the separately reviewed alt simulation command for per-section entry and outcome metrics. The main BTC simulation is fixed to its admitted April–September 2023 scope. |
+| FRED → market-state snapshots | CONNECTED | `btc_market_capture` invokes `btc_market_chunks.capture_days`; `btc_market_state.performance` builds decision-time snapshots. `tests/test_btc_market_state.py` exercises capture recovery, source provenance and availability from fixtures. | Opt into the keyless FRED launcher. Preserve actual availability dates. A new capture cannot enrich an earlier decision retroactively. |
+| Backtest + snapshots → regime report | CONNECTED | `tools/btc_market_state.py::performance/main`; `tests/test_btc_market_state.py` exercises causal state joins. Existing runbook capture step stops at observation capture. | Add the runbook link with the backtest artifact and both output paths. Rebuild #395 for a native-ingestion-to-report test. Treat UNKNOWN and small-sample rows as report outcomes. |
+| Regime report → Core | MISSING | `tools/atlas_017_owner_one_shot.py::execute` consumes pinned warehouse export, and `tests/test_atlas_017_owner_one_shot.py` exercises that route. The market-state report is a separate descriptive artifact. | Define an admitted pinned context input, availability contract, and test that carries that context through Core without changing scientific or authority gates. |
+| Core → Scanner → Factory | SYNTHETIC-ONLY | `tools/atlas_h_generic_secretary_bridge.py::deliver_generic_research_wait` and `tests/test_atlas_b_full_synthetic_secretary_e2e_v1.py` exercise the generated chain. `tools/realtime_market_feed/test_atlas_integration.py::test_core_scanner_and_factory_record_wait_without_running_strategy` exercises refusal on the forward lane. | Pin exact strategy versions, admit source and trust evidence, and verify real Factory outputs and exact signal identities for the intended experiment. |
+| Factory → Lab / Shadow | SYNTHETIC-ONLY | `tools/atlas_shadow_cycle.py::evaluate/execute_attempt` and `tools/btc_frozen_plan.py::compare` provide reviewed evaluation paths. Frozen evaluation has fixture coverage in `tests/test_btc_frozen_plan.py`. | Rebuild #396 for Shadow CLI dispatch and #397 for the combined synthetic qualification rehearsal. Collect independent prospective evidence for any qualified lane. |
+| Lab / Shadow → registered Paper | WAIT | `tools/atlas_paper_registration.py::verify_qualified_scope`; `atlas_paper_runner._registered`; `tests/paper_sim/test_atlas_paper_runner.py::test_registration_requires_existing_exact_receipt`. | Provide independently verified qualified Paper registration plus owner trust approval for the exact strategy and warehouse scope. Synthetic qualification cannot authorize warehouse replay. |
+| Paper → events → retrospective outcome | SYNTHETIC-ONLY | `atlas_paper_runner._warehouse_bars/_events/_publish_events`, `DurablePositionJournal`; `test_signed_registration_and_restart_after_real_process_exit`. | With the gate intact, verify evidence for the intended strategy and perform bounded replay. A terminal open position remains open. #399 adds synthetic cross-component replay and report readback. |
+| Secretary → price routing to open Paper positions | MISSING | Secretary's research bridge routes WAIT. Existing replay evaluates prices internally. `test_atlas_b_full_synthetic_secretary_e2e_v1.py` exercises the synthetic Secretary route. | Add a qualified, verified closed-price consumer that binds candles to admitted open positions, with deduplication, restart, gap and closure tests. |
+| Paper / Secretary outcomes → notifications and outbox | MISSING | Main publishes replay results in `atlas_paper_runner._run`; its Paper fixture tests exercise journal and result creation. The offline outbox implementation is in #398. | Review the exact #399 report/readback handoff before connecting verified events to #398. Delivery needs its own explicit authorization and retry/idempotency tests. |
+| Daily / realtime → outcome reconciliation | WAIT | `tools/realtime_market_feed/atlas_integration.py::reconcile_daily_bar/build_registry_proposal`; `test_daily_overlap_proposal_is_read_only_and_hash_pinned` exercises read-only proposals. | Admit exact live source evidence, join matched closes to Paper positions and reconcile their outcomes with a restart test. Registry proposals do not settle Paper positions. |
+
+## Shortest Paper path
+
+A generated rehearsal can exercise strategy signal, simulated entry, quote
+monitoring, close and outcome readback. #399 extends that test through
+the Secretary WAIT path. #398 is the separate offline output handoff.
+For warehouse-backed replay, the owner must choose exact qualified strategy
+versions and provide independently verified registration and trust for the
+approved scope. For a forward run, the verified close-to-position route
+and outcome reconciliation must also pass. The #395–#397 rebuilds improve
+research/report wiring and evidence rehearsals without granting either approval.
+
+The review records the backend paths and their evidence. The live keyless
+sources, owner E: runtime, exact registration package, and production outcome
+delivery remain unverified. Holdout remains `1795392000000`, orders remain
+`0`, and trading authority remains `NONE`.
