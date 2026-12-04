@@ -43,6 +43,25 @@ contract. Any distinct live Paper lane needs separate design and approval
 that preserves the warehouse/research Holdout and the qualification gate.
 The matrix records the missing route without implementing it.
 
+#394 documents macro-source limitations and #401 records earlier BTC
+pipeline evidence and audit defects. Both are documentation inputs. The
+#395 rebuild adds the descriptive market-state join. Review #396 before
+#397, which includes the Shadow bridge and the real-evidence handoff.
+#399 provides synthetic wiring evidence. #398 provides the offline outbox.
+Their roles in the live chain are pending the owner's decision.
+
+### Owner decisions
+
+- Which exact strategy versions, symbols, intervals and scopes should
+  undergo independent qualification and owner trust approval?
+- Which release, host, symbols, interval, operating window and expiry should
+  the Binance public WebSocket Paper lane be authorized to use?
+- Who verifies the continuous lane's clock evidence, and what age or drift
+  triggers a stop?
+- Should a separately scoped live-only lane be designed for review, with
+  the existing Holdout and qualification controls preserved, or should
+  December 5 stop after the authorized warehouse and research steps?
+
 The review records the backend paths and their evidence. The live keyless
 sources, owner E: runtime, exact registration package, and production outcome
 delivery remain unverified. Holdout remains `1795392000000`, orders remain
