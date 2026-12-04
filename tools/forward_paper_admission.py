@@ -61,15 +61,29 @@ def require_partition(snapshot, left, end):
                  'FORWARD_PARTITION_RUNS')
 
 
-def verify_opportunity(receipt, pin, *, observation_pin, strategy_pin, decision):
+def verify_opportunity(receipt, pin, *, observation_pin, strategy_pin, decision, bar):
+    from src.aql.g1_integrity import fingerprint
+    from tools.scanner_strategy_f.g1_g2_explicit_opportunity import verify_opportunity as verify_scanner
     _require(type(receipt) is dict and _is_pin(pin) and digest(receipt) == pin
-             and set(receipt) == {'schema', 'observation_sha256', 'strategy_sha256', 'decision_ms', 'outcome'}
+             and set(receipt) == {'schema', 'observation_sha256', 'strategy_sha256', 'decision_ms', 'outcome', 'native_receipt'}
              and receipt['schema'] == 'aql.forward-synthetic-scanner-receipt.v1'
              and receipt['observation_sha256'] == observation_pin
              and receipt['strategy_sha256'] == strategy_pin and receipt['decision_ms'] == decision
              and receipt['outcome'] in {'OFFERED', 'FILTERED', 'TECHNICAL_NON_RECEIPT'},
              'FORWARD_SCANNER_RECEIPT')
-    return receipt['outcome'] == 'OFFERED'
+    if receipt['outcome'] != 'OFFERED':
+        _require(receipt['native_receipt'] is None, 'FORWARD_SCANNER_RECEIPT')
+        return False
+    native = verify_scanner(receipt['native_receipt'])
+    expected = dict(version=1, symbol='BTCUSDT', interval='1m', bar_open=bar['open_ms'],
+                    bar_close=bar['close_exclusive_ms']-1, is_final=True,
+                    **dict(zip(('open', 'high', 'low', 'close', 'volume'),
+                               (float(bar[key]) for key in 'ohlcv'))))
+    offered = native['decision_state'] in {'ENTRY_SIGNAL', 'EXIT_SIGNAL'}
+    _require(native['strategy_definition_sha256'] == strategy_pin and native['decision_ms'] == decision
+             and native['g1_content_digest'] == fingerprint(expected)
+             and (receipt['outcome'] == 'OFFERED') == offered, 'FORWARD_SCANNER_NATIVE_BINDING')
+    return offered
 
 
 def run_synthetic(grant, grant_pin, close, close_pin, *, job=None):
@@ -179,7 +193,7 @@ def _run(root, grant, grant_pin, close, close_pin, *, job=None):
     observation_pin = digest(evidence)
     offered = verify_opportunity(close['scanner_receipt'], close['scanner_receipt_sha256'],
                                  observation_pin=observation_pin, strategy_pin=definition.digest,
-                                 decision=decision)
+                                 decision=decision, bar=source['bars'][-1])
     definition_config = grant['classifier_parameters']
     _require(Definition(**definition_config).pin == grant['classifier_sha256'], 'FORWARD_CLASSIFIER_PIN')
     regime_evidence = dict(classifier=definition_config, classified_close_ms=end-1,

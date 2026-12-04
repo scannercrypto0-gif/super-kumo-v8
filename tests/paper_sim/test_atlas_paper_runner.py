@@ -440,7 +440,7 @@ def test_synthetic_first_close_custody_to_admission_and_paper(tmp_path, monkeypa
     grant = dict(dataset_id=dataset, mode=lane.ACTIVATE, evidence_class='SYNTHETIC_TEST',
                  issued_ms=START-1, start_ms=START, expires_ms=END,
                  producer_sha256=producer, registration_sha256=job['registration_sha256'],
-                 strategy_sha256=job['definition']['digest'], holding_ms=lane.STEP, max_age_ms=30, profile_sha256='a'*64, classifier_sha256=classifier_pin, classifier_parameters=classifier,
+                 strategy_sha256=job['definition']['digest'], holding_ms=lane.STEP, max_age_ms=3000, profile_sha256='a'*64, classifier_sha256=classifier_pin, classifier_parameters=classifier,
                  evaluation_sha256='c'*64, exit_policy='STRATEGY_OR_HOLDING',
                  execution='SYNTHETIC_CLOSE_SLIPPAGE_UNATTESTED', fee_bps=0)
 
@@ -458,11 +458,29 @@ def test_synthetic_first_close_custody_to_admission_and_paper(tmp_path, monkeypa
         observed = dict(dataset_id=dataset, evidence_class='SYNTHETIC_TEST', mode=lane.ACTIVATE,
                         source_snapshot_sha256=snap['sha256'], event_ms=end-1, received_ms=received,
                         effective_available_ms=effective, orders=0, trading_authority='NONE')
+        from tools.scanner_strategy_f.test_g1_g2_explicit_opportunity import OpportunityBridgeTests
+        bridge = OpportunityBridgeTests()
+        bridge.setUp()
+        try:
+            price = float(99 + count)
+            bridge.now = end
+            bridge.bar = type(bridge.bar)(symbol='BTCUSDT', interval='1m',
+                                          bar_open=end-60000, bar_close=end-1, open=price, high=price,
+                                          low=price, close=price, volume=1.0, is_final=True,
+                                          source='binance_ws', ingested_at=end+1000,
+                                          state=type(bridge.bar.state).RECEIVED).with_checksum()
+            bridge.commit()
+            native = bridge.emit(decision=bridge.decision(decision_cutoff_ms=end+2010,
+                                 strategy_definition_sha256=grant['strategy_sha256'],
+                                 decision_state='ENTRY_SIGNAL'),
+                                 decision_ms=end+2010) if offered else None
+        finally:
+            bridge.doCleanups()
         scanner = dict(schema='aql.forward-synthetic-scanner-receipt.v1',
                        observation_sha256=digest(observed), strategy_sha256=grant['strategy_sha256'],
-                       decision_ms=end+10, outcome='OFFERED' if offered else 'FILTERED')
+                       decision_ms=end+2010, outcome='OFFERED' if offered else 'FILTERED', native_receipt=native)
         return dict(dataset_id=dataset, grant_sha256=digest(grant), start_ms=START,
-                    end_ms=end, decision_ms=end+10, clock=clock, source_class=lane.WS,
+                    end_ms=end, decision_ms=end+2010, clock=dict(clock, observed_at_ms=end+2010), source_class=lane.WS,
                     feed_sha256=snap['sha256'], feed_database=str(target), scanner_receipt=scanner, scanner_receipt_sha256=digest(scanner))
 
     first = sealed_close(8, True)
