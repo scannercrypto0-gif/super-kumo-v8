@@ -71,13 +71,28 @@ def snapshot(definition, prices_by_symbol, *, symbol, close_ms, decision_ms, exp
                               close_ms=close_ms, decision_ms=decision_ms)
                for name, items in observations.items()}
     start = close_ms - definition.period * definition.interval_ms
-    admitted = {name: sorted([list(point) for point in items
-                              if isinstance(point, (list, tuple)) and len(point) == 3
-                              and type(point[0]) is int and type(point[1]) is int
-                              and start <= point[0] <= close_ms and point[0] <= point[1] <= decision_ms
-                              and isinstance(point[2], str)], key=lambda row: tuple(row))
-                for name, items in observations.items()}
-    evidence_pin = sha256(json.dumps(admitted, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+    admitted = {}
+    rejected = {}
+    for name, items in observations.items():
+        rows, rejections = [], []
+        for point in items:
+            if not isinstance(point, (list, tuple)) or len(point) != 3:
+                rejections.append('ROW_SHAPE')
+                continue
+            closed, available, price = point
+            if type(closed) is not int or type(available) is not int or not 0 <= closed <= available:
+                rejections.append('INVALID_CLOCK')
+                continue
+            if not start <= closed <= close_ms or available > decision_ms:
+                continue
+            if not isinstance(price, str):
+                rejections.append('INVALID_PRICE_TYPE')
+                continue
+            rows.append([closed, available, price])
+        admitted[name] = sorted(rows)
+        rejected[name] = sorted(rejections)
+    commitment = dict(eligible_rows=admitted, rejections=rejected)
+    evidence_pin = sha256(json.dumps(commitment, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
     return dict(schema='aql.directional-regime.v1', status='PROPOSED', definition_sha256=definition.pin,
-                decision_ms=decision_ms, classified_close_ms=close_ms, price_evidence_sha256=evidence_pin, symbol=symbol, market_regime=regimes['BTCUSDT'],
+                decision_ms=decision_ms, classified_close_ms=close_ms, price_evidence_sha256=evidence_pin, price_evidence_rejections=rejected, symbol=symbol, market_regime=regimes['BTCUSDT'],
                 coin_regime=regimes[symbol])

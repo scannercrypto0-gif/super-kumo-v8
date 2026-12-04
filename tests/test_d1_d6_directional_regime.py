@@ -33,3 +33,8 @@ def test_bad_clocks_duplicate_and_missing_intermediate_are_unknown():
     assert result(prices[:1] + prices[2:])['coin_regime'] == 'UNKNOWN'
     assert result([(59999, False, '100')] + prices[1:])['coin_regime'] == 'UNKNOWN'
     assert result([(59999, 59000, '100')] + prices[1:])['coin_regime'] == 'UNKNOWN'
+
+    malformed = result(prices + [(179999, None, '102')])
+    assert malformed['coin_regime'] == 'UNKNOWN'
+    assert malformed['price_evidence_rejections']['ETHUSDT'] == ['INVALID_CLOCK']
+    assert malformed['price_evidence_sha256'] != valid['price_evidence_sha256']
