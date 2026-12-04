@@ -17,23 +17,31 @@ a handoff absent from the pinned main.
 | Backtest + snapshots → regime report | CONNECTED | `tools/btc_market_state.py::performance/main`; `tests/test_btc_market_state.py` exercises causal state joins. Existing runbook capture step stops at observation capture. | Add the runbook link with the backtest artifact and both output paths. Rebuild #395 for a native-ingestion-to-report test. Treat UNKNOWN and small-sample rows as report outcomes. |
 | Regime report → Core | MISSING | `tools/atlas_017_owner_one_shot.py::execute` consumes pinned warehouse export, and `tests/test_atlas_017_owner_one_shot.py` exercises that route. The market-state report is a separate descriptive artifact. | Define an admitted pinned context input, availability contract, and test that carries that context through Core without changing scientific or authority gates. |
 | Core → Scanner → Factory | SYNTHETIC-ONLY | `tools/atlas_h_generic_secretary_bridge.py::deliver_generic_research_wait` and `tests/test_atlas_b_full_synthetic_secretary_e2e_v1.py` exercise the generated chain. `tools/realtime_market_feed/test_atlas_integration.py::test_core_scanner_and_factory_record_wait_without_running_strategy` exercises refusal on the forward lane. | Pin exact strategy versions, admit source and trust evidence, and verify real Factory outputs and exact signal identities for the intended experiment. |
-| Factory → Lab / Shadow | SYNTHETIC-ONLY | `tools/atlas_shadow_cycle.py::evaluate/execute_attempt` and `tools/btc_frozen_plan.py::compare` provide reviewed evaluation paths. Frozen evaluation has fixture coverage in `tests/test_btc_frozen_plan.py`. | Rebuild #396 for Shadow CLI dispatch and #397 for the combined synthetic qualification rehearsal. Collect independent prospective evidence for any qualified lane. |
+| Factory → Lab / Shadow | SYNTHETIC-ONLY | `tools/atlas_shadow_cycle.py::evaluate/execute_attempt` and `tools/btc_frozen_plan.py::compare` provide reviewed evaluation paths. Frozen evaluation has fixture coverage in `tests/test_btc_frozen_plan.py`. | Rebuild #396 for Shadow CLI dispatch and #397 for the per-strategy Factory evidence handoff. Collect independent prospective evidence for any qualified lane. |
 | Lab / Shadow → registered Paper | WAIT | `tools/atlas_paper_registration.py::verify_qualified_scope`; `atlas_paper_runner._registered`; `tests/paper_sim/test_atlas_paper_runner.py::test_registration_requires_existing_exact_receipt`. | Provide independently verified qualified Paper registration plus owner trust approval for the exact strategy and warehouse scope. Synthetic qualification cannot authorize warehouse replay. |
 | Paper → events → retrospective outcome | SYNTHETIC-ONLY | `atlas_paper_runner._warehouse_bars/_events/_publish_events`, `DurablePositionJournal`; `test_signed_registration_and_restart_after_real_process_exit`. | With the gate intact, verify evidence for the intended strategy and perform bounded replay. A terminal open position remains open. #399 adds synthetic cross-component replay and report readback. |
 | Secretary → price routing to open Paper positions | MISSING | Secretary's research bridge routes WAIT. Existing replay evaluates prices internally. `test_atlas_b_full_synthetic_secretary_e2e_v1.py` exercises the synthetic Secretary route. | Add a qualified, verified closed-price consumer that binds candles to admitted open positions, with deduplication, restart, gap and closure tests. |
 | Paper / Secretary outcomes → notifications and outbox | MISSING | Main publishes replay results in `atlas_paper_runner._run`; its Paper fixture tests exercise journal and result creation. The offline outbox implementation is in #398. | Review the exact #399 report/readback handoff before connecting verified events to #398. Delivery needs its own explicit authorization and retry/idempotency tests. |
 | Daily / realtime → outcome reconciliation | WAIT | `tools/realtime_market_feed/atlas_integration.py::reconcile_daily_bar/build_registry_proposal`; `test_daily_overlap_proposal_is_read_only_and_hash_pinned` exercises read-only proposals. | Admit exact live source evidence, join matched closes to Paper positions and reconcile their outcomes with a restart test. Registry proposals do not settle Paper positions. |
 
-## Shortest Paper path
+## Live Paper sequence
 
-A generated rehearsal can exercise strategy signal, simulated entry, quote
-monitoring, close and outcome readback. #399 extends that test through
-the Secretary WAIT path. #398 is the separate offline output handoff.
-For warehouse-backed replay, the owner must choose exact qualified strategy
-versions and provide independently verified registration and trust for the
-approved scope. For a forward run, the verified close-to-position route
-and outcome reconciliation must also pass. The #395–#397 rebuilds improve
-research/report wiring and evidence rehearsals without granting either approval.
+1. Verify the acquired warehouse and its per-coin registry.
+2. Add Factory dispatch for the exact strategy version and its verified
+   warehouse scope. Retain the real Factory result and strategy test evidence.
+3. Use the existing independent qualification, signed registration and
+   owner trust checks. Real prospective PIT/OOS evidence is still required.
+4. Verify scope and clock evidence for the public WebSocket. Add the
+   closed-candle route through Scanner to the qualified strategy.
+5. Add durable entry and exit routing, journal readback, and restart
+   reconciliation. Review #399 and #398 after their roles are decided.
+
+The existing Paper runner rejects candles at or after Holdout. The proposed
+December 5, 2026 live candles fall after that cutoff. The same runner
+cannot execute the proposed live experiment under its current input
+contract. Any distinct live Paper lane needs separate design and approval
+that preserves the warehouse/research Holdout and the qualification gate.
+The matrix records the missing route without implementing it.
 
 The review records the backend paths and their evidence. The live keyless
 sources, owner E: runtime, exact registration package, and production outcome
