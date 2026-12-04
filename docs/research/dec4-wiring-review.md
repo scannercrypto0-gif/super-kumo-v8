@@ -69,8 +69,8 @@ delivery remain unverified. Holdout remains `1795392000000`, orders remain
 
 ## Separate forward-observed lane
 
-AUDIT's interpretation awaits a recorded owner decision. Implementation and
-testing are synthetic only until that decision. Holdout `1795392000000`
+AUDIT’s interpretation has owner design approval. Implementation and
+testing stay synthetic until separate operational authorization. Holdout `1795392000000`
 and the original reader guards apply to retrospective access exactly as
 before. The forward lane has its own admission boundary and no call into
 warehouse replay or protected historical payload I/O.
@@ -97,3 +97,46 @@ authority remains NONE.
 Saturday acquisition and offline research depend on their own audited
 release, pins and evidence. They can proceed independently of the new
 methodology and live-lane drafts.
+## Integrated operating map for D1–D6
+
+| Hop | Readiness | Producer → interface → consumer | Next implementation |
+| --- | --- | --- | --- |
+| 1. Acquisition | CONNECTED | `warehouse_nine.execute` → symbol receipts and sealed gap ledger → `gap_research.research_sections` | Run the existing E: commands with approved archive authority and retain actual coverage evidence. |
+| 2. Factory backtest | PARTIAL | `research_sections` → verified contiguous bars → `btc_research_backtest.simulate`; `atlas_shadow_cycle.evaluate` → pinned native Factory request | Bind Discovery and the Definition/DNA profile to the exact Factory request and its warehouse lineage. #407 adds alt research. #410 adds historical paired dispatch. |
+| 3. Strategy tests | PARTIAL | `tests/test_btc_frozen_plan.py` → synthetic paired evidence → Factory review | Retain per-version tests with the real Factory result, code and data pins. |
+| 4. Qualification | OWNER-BLOCKED | Factory and independent evidence → `pit_oos_readiness.qualification` and signed scope → `atlas_paper_registration.verify_qualified_scope` | Use #411’s evidence handoff. Each exact Base or Shadow needs independent verification and owner trust. |
+| 5. Live feed | PARTIAL | Public Binance candles → `tools/realtime_market_feed` observation and clock evidence → forward consumer | Pin feed scope and require verified freshness and clock evidence. Keep FRED, news, liquidity and volatility as separate context. |
+| 6. Scanner | PARTIAL | Core observation → Scanner opportunity → registered strategy decides | Route common opportunity identities and record deliberate filters separately from missing deliveries. Keep monitoring subscriptions independent of Scanner eligibility. |
+| 7. Live Paper entry | MISSING | Qualified decision → existing Paper position event contract → durable position journal | Add closed-observation admission and exact signed scope verification. The existing `atlas_paper_runner._events` rejects timestamps at or after Holdout and uses retrospective prices. |
+| 8. Monitoring and Lab | MISSING | Eligible later observations → Secretary position routing → journal readback → Lab | Persist interruption and exit intent, restore active positions from journal, deduplicate, and close only with eligible observed prices. #399 offers a fixture pattern and #398 offers offline reporting ideas. |
+
+Discovery precedes a hash-bound Definition and DNA profile with a holding
+policy. Each Shadow is a copy with exact parent lineage and a separate
+Factory and qualification run. Begin with one eligible BTC strategy and a
+naturally occurring Paper trade. Add one qualified Shadow after verified
+exit/readback. The design can compare Base with up to four children. If
+there is no qualified strategy, wait or observe infrastructure without
+activating Paper.
+
+Freeze a causal closed-price classifier for R1 uptrend, R2 downtrend, R3
+sideways and UNKNOWN. Classify both BTC market context and the traded
+coin. Freeze thresholds only after owner approval. Per-coin regime is
+the grouping key for the EDGE report. Macro/news missingness is
+UNAVAILABLE. Keep each evidence class separate, and report sample and
+coverage, Wilson win-rate interval, net expectancy, drawdown and monthly
+returns with their accounting bases. The EDGE report does not qualify
+or promote a strategy.
+
+Any live-only lane must preserve the existing Holdout and qualification
+contracts. Restart restores open positions from the same journal.
+Feed loss or a failed clock check blocks affected decisions. An exit due
+during interruption remains pending or unresolved until the declared
+recovery policy admits an observation. Orders remain zero and trading
+authority remains NONE.
+
+The owner confirmed the design on December 4 at 20:12. The historical
+Holdout remains sealed and unchanged. The separate Live Paper lane may only
+admit newly observed data after a separately authorized start. This design
+decision supplies no operating start, host activation or live run.
+
+PR #406 is the combined document candidate. PR #413 remains held.
