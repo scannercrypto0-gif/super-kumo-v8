@@ -437,11 +437,24 @@ def test_synthetic_first_close_custody_to_admission_and_paper(tmp_path, monkeypa
     from aql.observation.directional_regime import Definition
     classifier = dict(period=60, threshold_bps=50)
     classifier_pin = Definition(**classifier).pin
+    from research_wp_r0.strategy_dna_v2 import StrategyDNAV2
+    from research_wp_r0.strategy_dna_v2_example import example
+    from research_wp_r0.strategy_profile import profile_pin
+
+    definition = StrategyDefinition(job['definition']['definition'], registry=IndicatorRegistryV2())
+    dna = StrategyDNAV2(dict(example()[1].spec, v1_digest=definition.digest), v1_definition=definition)
+    profile = dict(schema='aql.strategy-profile.v2', definition_sha256=definition.digest,
+                   dna_sha256=dna.digest, category='SWING', primary=['trend'], preferred=['strength'],
+                   market_regimes=['R1'], coin_regimes=['R1'], holding_ms=lane.STEP,
+                   exit_recovery='FIRST_ELIGIBLE_OBSERVATION')
+    profile_sha = profile_pin(definition, dna, profile)
+    evaluation_sha = json.loads(Path(job['authorization']).read_bytes())['factory_result_sha256']
     grant = dict(dataset_id=dataset, mode=lane.ACTIVATE, evidence_class='SYNTHETIC_TEST',
                  issued_ms=START-1, start_ms=START, expires_ms=END,
                  producer_sha256=producer, registration_sha256=job['registration_sha256'],
-                 strategy_sha256=job['definition']['digest'], holding_ms=lane.STEP, max_age_ms=3000, profile_sha256='a'*64, classifier_sha256=classifier_pin, classifier_parameters=classifier,
-                 evaluation_sha256='c'*64, exit_policy='STRATEGY_OR_HOLDING',
+                 strategy_sha256=job['definition']['digest'], holding_ms=lane.STEP, max_age_ms=3000, profile_sha256=profile_sha, classifier_sha256=classifier_pin, classifier_parameters=classifier,
+                 evaluation_sha256=evaluation_sha, profile=profile, dna=dna.spec,
+                 exit_policy='STRATEGY_OR_HOLDING', exit_recovery=profile['exit_recovery'],
                  execution='SYNTHETIC_CLOSE_SLIPPAGE_UNATTESTED', fee_bps=0)
 
     def sealed_close(count, offered):
@@ -511,6 +524,25 @@ def test_synthetic_first_close_custody_to_admission_and_paper(tmp_path, monkeypa
         run(scope=dict(grant, strategy_sha256='0'*64))
     with pytest.raises(ValueError, match='OBSERVATION_CANNOT_ACTIVATE'):
         run(scope=dict(grant, mode=lane.OBSERVE))
+    bad = [
+        (dict(profile=dict(profile, category='SCALPING')), 'FORWARD_PROFILE_PIN'),
+        (dict(dna=dict(dna.spec, strategy_version='different')), 'PROFILE_DNA_DEFINITION_MISMATCH|PROFILE_SCOPE'),
+        (dict(holding_ms=2 * lane.STEP), 'FORWARD_PROFILE_POLICY'),
+        (dict(exit_recovery='UNSPECIFIED'), 'FORWARD_PROFILE_POLICY'),
+        (dict(exit_policy='IMMEDIATE'), 'FORWARD_ACTIVATION_POLICY'),
+        (dict(evaluation_sha256='0'*64), 'FORWARD_EVALUATION_PIN'),
+    ]
+    for changes, error in bad:
+        with pytest.raises(ValueError, match=error):
+            run(scope=dict(grant, **changes))
+    evaluation_path = Path(json.loads(Path(job['authorization']).read_bytes())['factory_result'])
+    original = evaluation_path.read_bytes()
+    try:
+        evaluation_path.write_bytes(original + b' ')
+        with pytest.raises(ValueError, match='PIN'):
+            run()
+    finally:
+        evaluation_path.write_bytes(original)
     observed = run(scope=dict(grant, mode=lane.OBSERVE), registration=None)
     assert observed['received_ms'] <= observed['effective_available_ms']
     assert not list(journals.iterdir())
@@ -569,8 +601,8 @@ def test_synthetic_first_close_custody_to_admission_and_paper(tmp_path, monkeypa
 
     from aql.observation.strategy_regime_results import _pin, journal_pin, report as edge_report
     journal = DurablePositionJournal(journals / f'{digest(grant)}.jsonl')
-    run_scope = dict(months=['2023-04'], minimum=2, strategy_sha256=grant['strategy_sha256'], profile_sha256='a'*64,
-                     classifier_sha256=classifier_pin, evaluation_sha256='c'*64,
+    run_scope = dict(months=['2023-04'], minimum=2, strategy_sha256=grant['strategy_sha256'], profile_sha256=profile_sha,
+                     classifier_sha256=classifier_pin, evaluation_sha256=evaluation_sha,
                      journal_sha256=journal_pin(journal), evidence_class='SYNTHETIC_TEST',
                      fee_bps=0, execution_price_basis='JOURNALED_PRICE_SLIPPAGE_UNATTESTED')
     edge = edge_report(journal, strategy_sha256=grant['strategy_sha256'], months=['2023-04'],
@@ -585,4 +617,10 @@ def test_synthetic_first_close_custody_to_admission_and_paper(tmp_path, monkeypa
                           evidence_class='SYNTHETIC_TEST', fee_bps=0, minimum=2,
                           run=run_scope, expected_run_sha256=_pin(run_scope))
     assert unknown['rows'][-1]['closed_trades'] == 1
+    assert unknown['run_sha256'] == edge['run_sha256']
+    assert unknown['input_journal_sha256'] == edge['input_journal_sha256']
+    assert edge['regime_evidence_census'][0]['verification'] == 'VERIFIED'
+    assert unknown['regime_evidence_census'][0]['verification'] == 'UNAVAILABLE'
+    assert edge['regime_evidence_census_sha256'] != unknown['regime_evidence_census_sha256']
+    assert edge['effective_inputs_sha256'] != unknown['effective_inputs_sha256']
     assert edge['slippage_basis'] == 'UNATTESTED'

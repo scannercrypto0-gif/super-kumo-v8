@@ -78,3 +78,16 @@ no price. The partition census checks the detached SQLite schema, all
 bar/lineage/witness keys, run references and empty side tables before hashing.
 Physical provenance still depends on trusted #347 snapshot issuance and
 independent pins.
+
+The synthetic activation grant carries the verified #412 Profile and DNA.
+Admission checks the Profile against the registered Definition and the
+DNA, and requires its holding duration and exit recovery policy to match
+the grant. Evaluation is the exact Factory result already pinned by the
+verified registration and checked against the registered strategy.
+
+EDGE publishes the per-entry regime evidence verification census and an
+effective input commitment over that census and the run pin. Unavailable
+evidence remains UNKNOWN without hiding the change in reporting inputs.
+
+[Issue #420](https://github.com/scannercrypto0-gif/super-kumo-v8/issues/420)
+records the design confirmation. The draft remains synthetic-only.

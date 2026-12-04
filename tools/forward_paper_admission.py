@@ -14,10 +14,12 @@ from aql.research_timeframes import project_finalized_1m
 from aql.warehouse.research_inventory import owner_path
 from research_wp_r0.indicator_library_v2 import IndicatorRegistryV2
 from research_wp_r0.strategy_definition import StrategyDefinition
+from research_wp_r0.strategy_dna_v2 import StrategyDNAV2
+from research_wp_r0.strategy_profile import profile_pin
 from tools.atlas_holdout import HOLDOUT_START_MS
 from tools.atlas_paper_runner import _registered
 from tools.realtime_market_feed.atlas_integration import FEED_SCHEMA_COLUMNS, project_feed_window
-from tools.realtime_market_feed.close_io import exclusive, write_immutable
+from tools.realtime_market_feed.close_io import exclusive, read, write_immutable
 from tools.realtime_market_feed.native_consumers import _safe_generated_path
 from tools.scanner_strategy_f.research_e2e_diagnostic import _eval_strategy
 
@@ -145,17 +147,29 @@ def _run(root, grant, grant_pin, close, close_pin, *, job=None):
         definition = StrategyDefinition(reference['definition'], registry=IndicatorRegistryV2())
         _require(grant['strategy_sha256'] == definition.digest == reference['digest'] == receipt['strategy_sha256'],
                  'FORWARD_STRATEGY_SCOPE')
-    else:
-        _require(job is None, 'FORWARD_OBSERVATION_CANNOT_ACTIVATE')
-
-    if mode == ACTIVATE:
+        dna = StrategyDNAV2(grant['dna'], v1_definition=definition)
+        profile = grant['profile']
+        _require(profile_pin(definition, dna, profile) == grant['profile_sha256'],
+                 'FORWARD_PROFILE_PIN')
+        _require(profile['holding_ms'] == grant['holding_ms']
+                 and profile['exit_recovery'] == grant['exit_recovery'], 'FORWARD_PROFILE_POLICY')
+        approval = read(job['authorization'], job['authorization_sha256'])
+        evaluation_pin = receipt['factory_evidence_sha256']
+        _require(evaluation_pin == grant['evaluation_sha256'] == approval['factory_result_sha256'],
+                 'FORWARD_EVALUATION_PIN')
+        evaluation = read(approval['factory_result'], evaluation_pin)
+        _require(evaluation['strategy_sha256'] == definition.digest
+                 and evaluation['factory_package_sha256'] == receipt['factory_package_sha256'],
+                 'FORWARD_EVALUATION_SCOPE')
         activation = {key: grant[key] for key in ('profile_sha256', 'classifier_sha256', 'exit_policy',
-                                                  'execution', 'evaluation_sha256', 'fee_bps')}
+                                                  'execution', 'evaluation_sha256', 'fee_bps', 'exit_recovery')}
         _require(all(_is_pin(activation[key]) for key in ('profile_sha256', 'classifier_sha256', 'evaluation_sha256'))
                  and activation['exit_policy'] == 'STRATEGY_OR_HOLDING'
                  and activation['execution'] == 'SYNTHETIC_CLOSE_SLIPPAGE_UNATTESTED'
                  and type(activation['fee_bps']) is int and 0 <= activation['fee_bps'] < 10000,
                  'FORWARD_ACTIVATION_POLICY')
+    else:
+        _require(job is None, 'FORWARD_OBSERVATION_CANNOT_ACTIVATE')
     if interruption:
         observation = Observation(str(end), 'BTCUSDT', end-1, decision, None, False,
                                   interruption != 'CLOCK_INVALID', custody_sha256=close_pin)

@@ -68,22 +68,24 @@ def _verified_regime(journal, entry, context, run):
 
     reference = context.get('regime_evidence_sha256')
     if not isinstance(reference, str) or len(reference) != 64 or set(reference) - set('0123456789abcdef'):
-        return 'UNKNOWN'
+        return 'UNKNOWN', 'NO_REFERENCE' if reference is None else 'UNVERIFIED'
     activation = context.get('policy', {}).get('activation') or {}
     if any(activation.get(key) != run[key] for key in ('profile_sha256', 'classifier_sha256', 'evaluation_sha256', 'fee_bps')):
-        return 'UNKNOWN'
+        return 'UNKNOWN', 'UNVERIFIED'
     try:
         evidence = read(journal.path.parent / f'{reference}.regime.json', reference)
         if (evidence['custody_sha256'] != context.get('custody_sha256')
                 or evidence['classified_close_ms'] != entry.event_ms
                 or evidence['decision_ms'] != entry.received_ms):
-            return 'UNKNOWN'
+            return 'UNKNOWN', 'UNVERIFIED'
         result = snapshot(Definition(**evidence['classifier']), evidence['prices_by_symbol'],
                           symbol=context['policy']['symbol'], close_ms=entry.event_ms,
                           decision_ms=entry.received_ms, expected_pin=run['classifier_sha256'])
-        return result['coin_regime']
+        return result['coin_regime'], 'VERIFIED'
+    except FileNotFoundError:
+        return 'UNKNOWN', 'UNAVAILABLE'
     except (KeyError, ValueError, TypeError, OSError):
-        return 'UNKNOWN'
+        return 'UNKNOWN', 'UNVERIFIED'
 
 
 def report(journal, *, strategy_sha256, months, evidence_class, fee_bps, minimum,
@@ -110,7 +112,8 @@ def report(journal, *, strategy_sha256, months, evidence_class, fee_bps, minimum
         if datetime.strptime(month, '%Y-%m').strftime('%Y-%m') != month:
             raise ValueError('REGIME_REPORT_MONTH')
     groups = {(month, regime): [] for month in sorted(months) for regime in REGIMES}
-    for events in journal.ledger.positions.values():
+    census = []
+    for position_id, events in sorted(journal.ledger.positions.items()):
         first = events[0]
         # Only journal evidence explicitly bound to the requested class may enter the report.
         if any(event.source != evidence_class for event in events):
@@ -123,14 +126,21 @@ def report(journal, *, strategy_sha256, months, evidence_class, fee_bps, minimum
         if activation is not None and (activation.get('fee_bps') != fee_bps
                                        or activation.get('execution') != 'SYNTHETIC_CLOSE_SLIPPAGE_UNATTESTED'):
             raise ValueError('REGIME_REPORT_EXECUTION_BINDING')
-        regime = _verified_regime(journal, first, context, run)
         month = datetime.fromtimestamp(first.event_ms / 1000, timezone.utc).strftime('%Y-%m')
         if month in months:
+            regime, verification = _verified_regime(journal, first, context, run)
+            census.append(dict(position_id=position_id, entry_event_id=first.event_id,
+                               reference_sha256=context.get('regime_evidence_sha256'),
+                               verification=verification, coin_regime=regime))
             groups[month, regime].append(events)
     rows = [dict(month=month, coin_regime=regime, **_row(positions, Decimal(fee_bps) / 10_000, minimum))
             for (month, regime), positions in groups.items()]
+    census_pin = _pin(census)
     body = dict(schema='aql.strategy-regime-results.v1', evidence_class=evidence_class,
                 strategy_sha256=strategy_sha256, fee_bps_per_side=fee_bps,
+                regime_evidence_census=census, regime_evidence_census_sha256=census_pin,
+                effective_inputs_sha256=_pin(dict(run_sha256=expected_run_sha256,
+                                                  regime_evidence_census_sha256=census_pin)),
                 run_sha256=expected_run_sha256, profile_sha256=run['profile_sha256'],
                 classifier_sha256=run['classifier_sha256'], evaluation_sha256=run['evaluation_sha256'],
                 input_journal_sha256=run['journal_sha256'], slippage_basis='UNATTESTED',
