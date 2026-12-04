@@ -24,6 +24,7 @@ class Observation:
     scanner_offered: bool
     clock_ok: bool
     custody_sha256: str | None = None
+    regime_evidence_sha256: str | None = None
 
 
 def apply_synthetic(journal, observation, *, strategy_sha256, symbol, holding_ms, max_age_ms, decide, exit_decision=lambda _: False, route=None, activation=None):
@@ -113,7 +114,8 @@ def apply_synthetic(journal, observation, *, strategy_sha256, symbol, holding_ms
                       blocked_reason or 'SCANNER_OR_STRATEGY_DECLINED')
 
     reason = json.dumps(dict(policy=policy, input_sha256=fingerprint, status=status,
-                             blocked_reason=blocked_reason, orders=0, trading_authority='NONE'),
+                             blocked_reason=blocked_reason, regime_evidence_sha256=obs.regime_evidence_sha256,
+                             custody_sha256=obs.custody_sha256, orders=0, trading_authority='NONE'),
                         sort_keys=True)
     journal.append(PositionEvent(position_id, obs.identity, kind, obs.closed_ms, obs.received_ms,
                                  SOURCE, obs.price if eligible else None, reason))

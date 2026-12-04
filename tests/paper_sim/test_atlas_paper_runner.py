@@ -434,10 +434,13 @@ def test_synthetic_first_close_custody_to_admission_and_paper(tmp_path, monkeypa
     finally:
         upstream.db.close()
 
+    from aql.observation.directional_regime import Definition
+    classifier = dict(period=60, threshold_bps=50)
+    classifier_pin = Definition(**classifier).pin
     grant = dict(dataset_id=dataset, mode=lane.ACTIVATE, evidence_class='SYNTHETIC_TEST',
                  issued_ms=START-1, start_ms=START, expires_ms=END,
                  producer_sha256=producer, registration_sha256=job['registration_sha256'],
-                 strategy_sha256=job['definition']['digest'], holding_ms=lane.STEP, max_age_ms=30, profile_sha256='a'*64, classifier_sha256='b'*64,
+                 strategy_sha256=job['definition']['digest'], holding_ms=lane.STEP, max_age_ms=30, profile_sha256='a'*64, classifier_sha256=classifier_pin, classifier_parameters=classifier,
                  evaluation_sha256='c'*64, exit_policy='STRATEGY_OR_HOLDING',
                  execution='SYNTHETIC_CLOSE_SLIPPAGE_UNATTESTED', fee_bps=0)
 
@@ -542,13 +545,20 @@ def test_synthetic_first_close_custody_to_admission_and_paper(tmp_path, monkeypa
 
     from aql.observation.strategy_regime_results import _pin, journal_pin, report as edge_report
     journal = DurablePositionJournal(journals / f'{digest(grant)}.jsonl')
-    run_scope = dict(strategy_sha256=grant['strategy_sha256'], profile_sha256='a'*64,
-                     classifier_sha256='b'*64, evaluation_sha256='c'*64,
+    run_scope = dict(months=['2023-04'], minimum=2, strategy_sha256=grant['strategy_sha256'], profile_sha256='a'*64,
+                     classifier_sha256=classifier_pin, evaluation_sha256='c'*64,
                      journal_sha256=journal_pin(journal), evidence_class='SYNTHETIC_TEST',
                      fee_bps=0, execution_price_basis='JOURNALED_PRICE_SLIPPAGE_UNATTESTED')
     edge = edge_report(journal, strategy_sha256=grant['strategy_sha256'], months=['2023-04'],
                        evidence_class='SYNTHETIC_TEST', fee_bps=0, minimum=2,
                        run=run_scope, expected_run_sha256=_pin(run_scope))
-    assert edge['rows'][-1]['coin_regime'] == 'UNKNOWN'
-    assert edge['rows'][-1]['closed_trades'] == 1
+    assert edge['rows'][0]['coin_regime'] == 'R1'
+    assert edge['rows'][0]['closed_trades'] == 1
+    entry = next(iter(journal.ledger.events.values()))
+    retained = journals / (json.loads(entry.reason)['regime_evidence_sha256'] + '.regime.json')
+    retained.unlink()
+    unknown = edge_report(journal, strategy_sha256=grant['strategy_sha256'], months=['2023-04'],
+                          evidence_class='SYNTHETIC_TEST', fee_bps=0, minimum=2,
+                          run=run_scope, expected_run_sha256=_pin(run_scope))
+    assert unknown['rows'][-1]['closed_trades'] == 1
     assert edge['slippage_basis'] == 'UNATTESTED'

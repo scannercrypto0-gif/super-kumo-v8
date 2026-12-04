@@ -68,8 +68,9 @@ still require their own authorization. A
 prospective start, real custody admission and activation still require
 separate authorization. This branch includes the #414 evidence fixes
 and #417 EDGE binding for combined synthetic review. The test runs both
-reports over the same real journal bytes. Regime remains UNKNOWN until
-the admitted opportunity carries a verified classifier and input pin.
+reports over the same real journal bytes. The report recomputes each regime from retained admitted prices and the
+pinned classifier. Missing or unverified context stays UNKNOWN. The
+pinned evaluation envelope also binds report months and minimum sample.
 The synthetic Scanner receipt is pinned to the admitted observation, exact
 strategy and decision time. Production Scanner receipt issuance remains
 outside this draft. Independently pinned synthetic outage envelopes carry

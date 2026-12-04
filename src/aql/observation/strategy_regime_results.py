@@ -62,6 +62,30 @@ def journal_pin(journal):
     return _pin([asdict(event) for event in journal.ledger.events.values()])
 
 
+def _verified_regime(journal, entry, context, run):
+    from aql.observation.directional_regime import Definition, snapshot
+    from tools.realtime_market_feed.close_io import read
+
+    reference = context.get('regime_evidence_sha256')
+    if not isinstance(reference, str) or len(reference) != 64 or set(reference) - set('0123456789abcdef'):
+        return 'UNKNOWN'
+    activation = context.get('policy', {}).get('activation') or {}
+    if any(activation.get(key) != run[key] for key in ('profile_sha256', 'classifier_sha256', 'evaluation_sha256', 'fee_bps')):
+        return 'UNKNOWN'
+    try:
+        evidence = read(journal.path.parent / f'{reference}.regime.json', reference)
+        if (evidence['custody_sha256'] != context.get('custody_sha256')
+                or evidence['classified_close_ms'] != entry.event_ms
+                or evidence['decision_ms'] != entry.received_ms):
+            return 'UNKNOWN'
+        result = snapshot(Definition(**evidence['classifier']), evidence['prices_by_symbol'],
+                          symbol=context['policy']['symbol'], close_ms=entry.event_ms,
+                          decision_ms=entry.received_ms, expected_pin=run['classifier_sha256'])
+        return result['coin_regime']
+    except (KeyError, ValueError, TypeError, OSError):
+        return 'UNKNOWN'
+
+
 def report(journal, *, strategy_sha256, months, evidence_class, fee_bps, minimum,
            run, expected_run_sha256):
     """Read the ledger from the existing durable journal, including explicit empty groups."""
@@ -70,9 +94,10 @@ def report(journal, *, strategy_sha256, months, evidence_class, fee_bps, minimum
         raise ValueError('REGIME_REPORT_SCOPE')
     if evidence_class == 'LIVE_PAPER':
         raise ValueError('LIVE_PAPER_CUSTODY_VERIFIER_REQUIRED')
-    fields = {'strategy_sha256', 'profile_sha256', 'classifier_sha256', 'evaluation_sha256',
+    fields = {'months', 'minimum', 'strategy_sha256', 'profile_sha256', 'classifier_sha256', 'evaluation_sha256',
               'journal_sha256', 'evidence_class', 'fee_bps', 'execution_price_basis'}
     if (type(run) is not dict or set(run) != fields or _pin(run) != expected_run_sha256
+            or run['months'] != months or type(run['minimum']) is not int or run['minimum'] != minimum
             or run['strategy_sha256'] != strategy_sha256 or run['evidence_class'] != evidence_class
             or type(run['fee_bps']) is not int or run['fee_bps'] != fee_bps
             or run['journal_sha256'] != journal_pin(journal)
@@ -94,9 +119,11 @@ def report(journal, *, strategy_sha256, months, evidence_class, fee_bps, minimum
         claimed = context.get('strategy_sha256', context.get('policy', {}).get('strategy_sha256'))
         if claimed != strategy_sha256:
             raise ValueError('REGIME_REPORT_STRATEGY_PIN')
-        regime = context.get('coin_regime', 'UNKNOWN')
-        if regime not in REGIMES:
-            raise ValueError('REGIME_REPORT_REGIME')
+        activation = context.get('policy', {}).get('activation')
+        if activation is not None and (activation.get('fee_bps') != fee_bps
+                                       or activation.get('execution') != 'SYNTHETIC_CLOSE_SLIPPAGE_UNATTESTED'):
+            raise ValueError('REGIME_REPORT_EXECUTION_BINDING')
+        regime = _verified_regime(journal, first, context, run)
         month = datetime.fromtimestamp(first.event_ms / 1000, timezone.utc).strftime('%Y-%m')
         if month in months:
             groups[month, regime].append(events)

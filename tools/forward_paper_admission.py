@@ -6,7 +6,8 @@ from pathlib import Path
 import re
 import sqlite3
 
-from aql.observation.contracts import digest
+from aql.observation.contracts import canonical, digest
+from aql.observation.directional_regime import Definition
 from aql.observation.paper_lifecycle import Observation, apply_synthetic, synthetic_lab_readback
 from aql.observation.position_journal import DurablePositionJournal
 from aql.research_timeframes import project_finalized_1m
@@ -16,7 +17,7 @@ from research_wp_r0.strategy_definition import StrategyDefinition
 from tools.atlas_holdout import HOLDOUT_START_MS
 from tools.atlas_paper_runner import _registered
 from tools.realtime_market_feed.atlas_integration import project_feed_window
-from tools.realtime_market_feed.close_io import exclusive
+from tools.realtime_market_feed.close_io import exclusive, write_immutable
 from tools.realtime_market_feed.native_consumers import _safe_generated_path
 from tools.scanner_strategy_f.research_e2e_diagnostic import _eval_strategy
 
@@ -179,17 +180,30 @@ def _run(root, grant, grant_pin, close, close_pin, *, job=None):
     offered = verify_opportunity(close['scanner_receipt'], close['scanner_receipt_sha256'],
                                  observation_pin=observation_pin, strategy_pin=definition.digest,
                                  decision=decision)
+    definition_config = grant['classifier_parameters']
+    _require(Definition(**definition_config).pin == grant['classifier_sha256'], 'FORWARD_CLASSIFIER_PIN')
+    regime_evidence = dict(classifier=definition_config, classified_close_ms=end-1,
+                           decision_ms=decision, observation_sha256=observation_pin,
+                           custody_sha256=close_pin,
+                           prices_by_symbol={'BTCUSDT': [
+                               [bar['close_exclusive_ms']-1, bar['available_at_ms'], bar['c']]
+                               for bar in source['bars']
+                           ]})
     observation = Observation(str(end), 'BTCUSDT', end-1, decision, source['bars'][-1]['c'],
-                              offered, True, custody_sha256=close_pin)
+                              offered, True, custody_sha256=close_pin,
+                              regime_evidence_sha256=digest(regime_evidence))
     signal = _eval_strategy(definition, bars)[-1][1]
-    return _apply(namespace, grant, grant_pin, observation, signal, activation, evidence)
+    return _apply(namespace, grant, grant_pin, observation, signal, activation, evidence, regime_evidence=regime_evidence)
 
 
-def _apply(namespace, grant, grant_pin, observation, signal, activation, evidence):
+def _apply(namespace, grant, grant_pin, observation, signal, activation, evidence, *, regime_evidence=None):
     output = _safe_generated_path(namespace / 'journal', generated=False)
     _require(output.is_dir(), 'FORWARD_JOURNAL_NAMESPACE')
     with exclusive(output):
         journal = DurablePositionJournal(output / f'{grant_pin}.jsonl')
+        if regime_evidence is not None:
+            write_immutable(output / f'{observation.regime_evidence_sha256}.regime.json',
+                            canonical(regime_evidence).encode())
         status = apply_synthetic(journal, observation, strategy_sha256=grant['strategy_sha256'],
                                  symbol='BTCUSDT', holding_ms=grant['holding_ms'], max_age_ms=grant['max_age_ms'],
                                  decide=lambda _: signal == 'ENTRY_SIGNAL',
