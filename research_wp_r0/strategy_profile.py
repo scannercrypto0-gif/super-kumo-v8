@@ -59,3 +59,56 @@ def shared_opportunity(identity, candidates, evaluate_filter):
     result = dict(observation_id=identity, evidence_class='SYNTHETIC_TEST', decisions=rows,
                   orders=0, trading_authority='NONE')
     return dict(result, report_sha256=digest(result))
+
+
+def shadow_lineage(parent_definition, parent_dna, parent_profile, child_definition, child_dna,
+                   child_profile, *, hypothesis, evidence_sha256, factory_evaluation_sha256):
+    """Compare validated immutable versions and seal the exact top-level change manifest."""
+    import re
+    if (not isinstance(hypothesis, str) or not hypothesis.strip() or len(hypothesis) > 512
+            or any(not isinstance(pin, str) or re.fullmatch(r'[0-9a-f]{64}', pin) is None
+                   for pin in (evidence_sha256, factory_evaluation_sha256))
+            or parent_definition.spec['strategy_id'] != child_definition.spec['strategy_id']
+            or parent_definition.spec['risk'] != child_definition.spec['risk']
+            or parent_definition.spec['timing'] != child_definition.spec['timing']
+            or parent_dna.spec['strategy_id'] != child_dna.spec['strategy_id']
+            or parent_dna.spec['strategy_version'] == child_dna.spec['strategy_version']
+            or (parent_definition.digest != child_definition.digest and
+                parent_definition.spec['strategy_version'] == child_definition.spec['strategy_version'])):
+        raise ValueError('SHADOW_LINEAGE_SCOPE')
+    parent_pin = profile_pin(parent_definition, parent_dna, parent_profile)
+    child_pin = profile_pin(child_definition, child_dna, child_profile)
+    changes = {}
+    for field, before, after in (('definition', parent_definition.spec, child_definition.spec),
+                                 ('dna', parent_dna.spec, child_dna.spec),
+                                 ('profile', parent_profile, child_profile)):
+        changes[field] = {key: {'before': before.get(key), 'after': after.get(key)}
+                          for key in sorted(before.keys() | after.keys()) if before.get(key) != after.get(key)}
+    body = dict(parent_definition_sha256=parent_definition.digest, parent_dna_sha256=parent_dna.digest,
+                parent_profile_sha256=parent_pin, child_definition_sha256=child_definition.digest,
+                child_dna_sha256=child_dna.digest, child_profile_sha256=child_pin,
+                changes=changes, lab_hypothesis=hypothesis, supporting_evidence_sha256=evidence_sha256,
+                factory_evaluation_sha256=factory_evaluation_sha256,
+                status='FACTORY_AND_QUALIFICATION_REQUIRED', orders=0, trading_authority='NONE')
+    return dict(body, lineage_sha256=digest(body))
+
+
+def retain_opportunity(directory, observation, observation_pin, candidates, evaluate_filter):
+    """Persist each strategy/profile opportunity outcome using existing immutable evidence I/O."""
+    from aql.observation.contracts import canonical
+    from tools.realtime_market_feed.close_io import write_immutable
+
+    if (digest(observation) != observation_pin or type(observation.get('decision_ms')) is not int
+            or observation['decision_ms'] < 0 or not observation.get('identity')):
+        raise ValueError('OPPORTUNITY_EVIDENCE_SCOPE')
+    if any(set(candidate) != {'strategy_sha256', 'profile_sha256'} for candidate in candidates):
+        raise ValueError('OPPORTUNITY_CANDIDATE_SCOPE')
+    keys = [digest(candidate) for candidate in candidates]
+    result = shared_opportunity(observation['identity'], keys, evaluate_filter)
+    for row, candidate in zip(result['decisions'], candidates):
+        retained = dict(candidate, evidence_class='SYNTHETIC_TEST', opportunity_id=observation['identity'],
+                        decision_ms=observation['decision_ms'], observation_sha256=observation_pin,
+                        outcome=row['outcome'], reason=row['reason'], orders=0, trading_authority='NONE')
+        filename = digest([observation['identity'], candidate]) + '.json'
+        write_immutable(directory / filename, canonical(retained).encode())
+    return result
