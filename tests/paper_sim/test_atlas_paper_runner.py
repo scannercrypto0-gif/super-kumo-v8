@@ -366,11 +366,12 @@ def test_forward_fixture_crosses_signed_registration_strategy_and_lab(qualified_
     candidates = runner._eval_strategy(
         StrategyDefinition(job['definition']['definition'], registry=IndicatorRegistryV2()), bars)
     entry = next(stamp for stamp, state in candidates if state == 'ENTRY_SIGNAL')
+    exit_ms = next(stamp for stamp, state in candidates if stamp > entry and state == 'EXIT_SIGNAL')
     journal = output / 'forward-synthetic-events.jsonl'
 
     def present(obs, presented_job=job, evidence='SYNTHETIC_TEST', source=None):
         return apply_fixture(presented_job, start_ms=START, evidence_class=evidence, observation=obs,
-                             read_bars=source or (lambda: [row for row in bars if row['bar_close_ms'] <= entry]),
+                             read_bars=source or (lambda: [row for row in bars if row['bar_close_ms'] <= obs.closed_ms]),
                              holding_ms=10, max_age_ms=2)
 
     denied_read = lambda: pytest.fail('payload opened before admission')
@@ -390,14 +391,15 @@ def test_forward_fixture_crosses_signed_registration_strategy_and_lab(qualified_
                    source=denied_read) == 'OPEN_DATA_INTERRUPTED'
     assert present(Observation('due', 'BTCUSDT', entry + 10, entry + 10, None, False, True),
                    source=denied_read) == 'EXIT_PENDING'
-    close = Observation('exit', 'BTCUSDT', entry + 12, entry + 12, '102', False, True)
-    assert present(close, source=denied_read) == 'CLOSED_VERIFIED'
+    close = Observation('exit', 'BTCUSDT', exit_ms, exit_ms, '999', False, True)
+    assert present(close) == 'CLOSED_VERIFIED'
     before = journal.read_bytes()
-    assert present(close, source=denied_read) == 'CLOSED_VERIFIED'
+    assert present(close) == 'CLOSED_VERIFIED'
     assert journal.read_bytes() == before
     report = synthetic_lab_readback(DurablePositionJournal(journal))
     assert report['evidence_class'] == 'SYNTHETIC_TEST'
-    assert [row['exit_price'] for row in report['positions']] == ['102']
+    assert [row['exit_price'] for row in report['positions']] == [str(next(row['close'] for row in bars if row['bar_close_ms'] == exit_ms))]
+    assert report['positions'][0]['entry_price'] == str(next(row['close'] for row in bars if row['bar_close_ms'] == entry))
 
 
 def test_synthetic_first_close_custody_to_admission_and_paper(tmp_path, monkeypatch, qualified_job):
