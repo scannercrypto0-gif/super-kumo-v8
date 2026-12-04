@@ -65,7 +65,12 @@ After the checkout and interpreter checks above, the owner can inspect the
 BTC pre-Holdout gap census before the BTC backtest.
 
 ```powershell
-& 'E:\ATLAS\Python\python.exe' -I -B 'E:\ATLAS\super-kumo-v8\tools\btc_pipeline_proof.py' --root E:\ATLAS\DataWarehouse --gap-census
+$ErrorActionPreference = 'Stop'
+$tools = 'E:\ATLAS\super-kumo-v8\tools'
+$python = 'E:\ATLAS\Python\python.exe'
+. (Join-Path $tools 'atlas-owner-runtime.ps1')
+Assert-AtlasRuntime $tools $python $env:ATLAS_SATURDAY_HEAD $env:ATLAS_SATURDAY_PYTHON_SHA256 @('E:\ATLAS\DataWarehouse')
+& $python -I -B 'E:\ATLAS\super-kumo-v8\tools\btc_pipeline_proof.py' --root E:\ATLAS\DataWarehouse --gap-census
 ```
 
 PASS means exit zero and a JSON coverage census. It is generated from the

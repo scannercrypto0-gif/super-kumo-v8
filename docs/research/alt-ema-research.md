@@ -5,7 +5,12 @@ other acquired symbol from the nine-coin scope. For example, this command
 requests an exclusive UTC window and uses the supplied observation cutoff.
 
 ```powershell
-& 'E:\ATLAS\Python\python.exe' -I -B 'E:\ATLAS\super-kumo-v8\tools\alt_research_backtest.py' --root E:\ATLAS\DataWarehouse --out E:\ATLAS\reports\eth-ema-research.json --symbol ETHUSDT --start-ms 1504710000000 --end-ms 1504742400000 --cutoff-ms 1795392000000 --allow-gaps
+$ErrorActionPreference = 'Stop'
+$tools = 'E:\ATLAS\super-kumo-v8\tools'
+$python = 'E:\ATLAS\Python\python.exe'
+. (Join-Path $tools 'atlas-owner-runtime.ps1')
+Assert-AtlasRuntime $tools $python $env:ATLAS_SATURDAY_HEAD $env:ATLAS_SATURDAY_PYTHON_SHA256 @('E:\ATLAS\DataWarehouse', 'E:\ATLAS\reports\eth-ema-research.json')
+& $python -I -B 'E:\ATLAS\super-kumo-v8\tools\alt_research_backtest.py' --root E:\ATLAS\DataWarehouse --out E:\ATLAS\reports\eth-ema-research.json --symbol ETHUSDT --start-ms 1504710000000 --end-ms 1504742400000 --cutoff-ms 1795392000000 --allow-gaps
 ```
 
 Use a verified acquisition ledger and a window of up to seven days.
