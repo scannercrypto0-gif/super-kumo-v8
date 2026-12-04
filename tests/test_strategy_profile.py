@@ -64,5 +64,9 @@ def test_executable_shadow_lineage_and_durable_opportunity(tmp_path):
     observation = dict(identity='fixture-close', decision_ms=120000)
     retain_opportunity(tmp_path, observation, digest(observation), scopes, lambda *_: ('FILTERED', 'RULE'))
     assert {json.loads(p.read_bytes())['observation_sha256'] for p in tmp_path.glob('*.json')} == {digest(observation)}
+    retained = retain_opportunity(tmp_path, observation, digest(observation), scopes,
+                                 lambda *_: pytest.fail('retained receipt re-evaluated'))
+    assert [row['outcome'] for row in retained['decisions']] == ['FILTERED', 'FILTERED']
+    changed = dict(observation, decision_ms=120001)
     with pytest.raises(ValueError, match='OUTPUT_CONFLICT'):
-        retain_opportunity(tmp_path, observation, digest(observation), scopes, lambda *_: None)
+        retain_opportunity(tmp_path, changed, digest(changed), scopes, lambda *_: pytest.fail('conflict re-evaluated'))

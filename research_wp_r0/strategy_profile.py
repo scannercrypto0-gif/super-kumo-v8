@@ -104,11 +104,54 @@ def retain_opportunity(directory, observation, observation_pin, candidates, eval
     if any(set(candidate) != {'strategy_sha256', 'profile_sha256'} for candidate in candidates):
         raise ValueError('OPPORTUNITY_CANDIDATE_SCOPE')
     keys = [digest(candidate) for candidate in candidates]
-    result = shared_opportunity(observation['identity'], keys, evaluate_filter)
-    for row, candidate in zip(result['decisions'], candidates):
-        retained = dict(candidate, evidence_class='SYNTHETIC_TEST', opportunity_id=observation['identity'],
-                        decision_ms=observation['decision_ms'], observation_sha256=observation_pin,
-                        outcome=row['outcome'], reason=row['reason'], orders=0, trading_authority='NONE')
+    if not 2 <= len(keys) <= 5 or len(keys) != len(set(keys)):
+        raise ValueError('SHARED_OPPORTUNITY_SCOPE')
+    retained_rows = []
+    for key, candidate in zip(keys, candidates):
         filename = digest([observation['identity'], candidate]) + '.json'
-        write_immutable(directory / filename, canonical(retained).encode())
-    return result
+        destination = directory / filename
+        base = dict(candidate, evidence_class='SYNTHETIC_TEST', opportunity_id=observation['identity'],
+                    decision_ms=observation['decision_ms'], observation_sha256=observation_pin,
+                    orders=0, trading_authority='NONE')
+        if destination.exists():
+            import json
+
+            prior = json.loads(destination.read_bytes())
+            outcome = prior.pop('outcome')
+            reason = prior.pop('reason')
+            if prior != base:
+                raise ValueError('FORWARD_OUTPUT_CONFLICT')
+        else:
+            delivery = evaluate_filter(observation['identity'], key)
+            outcome, reason = delivery if delivery is not None else ('TECHNICAL_NON_RECEIPT', 'NO_DELIVERY')
+            if outcome not in {'OFFERED', 'FILTERED', 'TECHNICAL_NON_RECEIPT'} or not reason:
+                raise ValueError('SHARED_OPPORTUNITY_RESULT')
+            write_immutable(destination, canonical(dict(base, outcome=outcome, reason=reason)).encode())
+        retained_rows.append(dict(strategy_sha256=key, outcome=outcome, reason=reason))
+    result = dict(observation_id=observation['identity'], evidence_class='SYNTHETIC_TEST',
+                  decisions=retained_rows, orders=0, trading_authority='NONE')
+    return dict(result, report_sha256=digest(result))
+
+
+def retain_scanner_opportunity(directory, observation, observation_pin, candidates, scanner_route):
+    """Bind actual synthetic G1–G2 receipts to the admitted observation before retention."""
+    from tools.scanner_strategy_f.g1_g2_explicit_opportunity import verify_opportunity
+
+    by_key = {digest(item): item for item in candidates}
+
+    def route(identity, key):
+        receipt = scanner_route(identity, by_key[key])
+        if receipt is None:
+            return None
+        verified = verify_opportunity(receipt)
+        if (verified['strategy_definition_sha256'] != by_key[key]['strategy_sha256']
+                or verified['decision_ms'] != observation['decision_ms']
+                or verified['g1_receipt_sha256'] != observation['g1_receipt_sha256']
+                or verified['source_bar_close_ms'] != observation['closed_ms']
+                or verified['symbol'] != observation['symbol']):
+            raise ValueError('OPPORTUNITY_SCANNER_BINDING')
+        state = verified['decision_state']
+        return ('OFFERED' if state in {'ENTRY_SIGNAL', 'EXIT_SIGNAL'} else 'FILTERED',
+                verified['sha256'])
+
+    return retain_opportunity(directory, observation, observation_pin, candidates, route)
