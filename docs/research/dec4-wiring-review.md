@@ -140,3 +140,7 @@ admit newly observed data after a separately authorized start. This design
 decision supplies no operating start, host activation or live run.
 
 PR #406 is the combined document candidate. PR #413 remains held.
+
+[Issue #420](https://github.com/scannercrypto0-gif/super-kumo-v8/issues/420)
+records the owner's forward-lane design confirmation. Operational start,
+activation and execution require separate authorization.
