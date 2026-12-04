@@ -20,6 +20,7 @@ def test_native_sections_reset_simulation_and_publish_outside_warehouse(tmp_path
     before = {path: path.read_bytes() for path in root.rglob('*') if path.is_file()}
     with pytest.raises(ValueError, match='ALT_RESEARCH_GAP_OVERLAP'):
         alt.run(store, *window, cutoff_ms=START+DAY)
+    monkeypatch.setattr(alt, 'validate_output', lambda _: None)
     monkeypatch.setattr(alt, 'owner_path', alt.Path)
     monkeypatch.setattr(alt, 'HistoricalWarehouse', lambda *_args, **_kwargs: store)
     monkeypatch.setattr(alt.sys, 'addaudithook', lambda hook: None)
@@ -50,3 +51,10 @@ def test_cli_validates_holdout_before_resolving_any_path(monkeypatch):
                   '--start-ms', str(HOLDOUT_START_MS - MINUTE),
                   '--end-ms', str(HOLDOUT_START_MS + MINUTE),
                   '--cutoff-ms', str(HOLDOUT_START_MS + MINUTE)])
+
+def test_alternative_warehouse_cannot_target_operational_store():
+    with pytest.raises(ValueError, match='ALT_OUTPUT_REQUIRES_REPORT_NAMESPACE'):
+        alt.main(['--root', r'E:\ATLAS\alternate', '--out',
+                  r'E:\ATLAS\DataWarehouse\bars\alt.json', '--symbol', 'ETHUSDT',
+                  '--start-ms', str(START), '--end-ms', str(START + MINUTE),
+                  '--cutoff-ms', str(START + DAY)])
