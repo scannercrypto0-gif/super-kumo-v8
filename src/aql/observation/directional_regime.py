@@ -26,17 +26,26 @@ class Definition:
 
 def classify(definition, points, *, close_ms, decision_ms):
     """Points are (close timestamp, availability timestamp, decimal price)."""
+    if type(close_ms) is not int or type(decision_ms) is not int:
+        raise ValueError('REGIME_DECISION_SCOPE')
     expected = close_ms % definition.interval_ms == definition.interval_ms - 1
     if not expected or not 0 <= close_ms <= decision_ms:
         raise ValueError('REGIME_DECISION_SCOPE')
     start = close_ms - definition.period * definition.interval_ms
     seen = {}
-    for closed, available, price in points:
+    for point in points:
+        if not isinstance(point, (list, tuple)) or len(point) != 3:
+            return 'UNKNOWN'
+        closed, available, price = point
+        if type(closed) is not int or type(available) is not int or not 0 <= closed <= available:
+            return 'UNKNOWN'
         if not start <= closed <= close_ms or available > decision_ms:
             continue
         if closed in seen or available < closed or (close_ms - closed) % definition.interval_ms:
             return 'UNKNOWN'
         try:
+            if not isinstance(price, str):
+                return 'UNKNOWN'
             value = Decimal(price)
         except (InvalidOperation, TypeError):
             return 'UNKNOWN'
@@ -57,9 +66,18 @@ def classify(definition, points, *, close_ms, decision_ms):
 def snapshot(definition, prices_by_symbol, *, symbol, close_ms, decision_ms, expected_pin):
     if definition.pin != expected_pin:
         raise ValueError('REGIME_DEFINITION_PIN_MISMATCH')
-    regimes = {name: classify(definition, prices_by_symbol.get(name, ()),
+    observations = {name: list(prices_by_symbol.get(name, ())) for name in sorted({'BTCUSDT', symbol})}
+    regimes = {name: classify(definition, items,
                               close_ms=close_ms, decision_ms=decision_ms)
-               for name in {'BTCUSDT', symbol}}
+               for name, items in observations.items()}
+    start = close_ms - definition.period * definition.interval_ms
+    admitted = {name: sorted([list(point) for point in items
+                              if isinstance(point, (list, tuple)) and len(point) == 3
+                              and type(point[0]) is int and type(point[1]) is int
+                              and start <= point[0] <= close_ms and point[0] <= point[1] <= decision_ms
+                              and isinstance(point[2], str)], key=lambda row: tuple(row))
+                for name, items in observations.items()}
+    evidence_pin = sha256(json.dumps(admitted, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
     return dict(schema='aql.directional-regime.v1', status='PROPOSED', definition_sha256=definition.pin,
-                decision_ms=decision_ms, symbol=symbol, market_regime=regimes['BTCUSDT'],
+                decision_ms=decision_ms, classified_close_ms=close_ms, price_evidence_sha256=evidence_pin, symbol=symbol, market_regime=regimes['BTCUSDT'],
                 coin_regime=regimes[symbol])
