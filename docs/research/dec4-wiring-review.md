@@ -15,7 +15,7 @@ a handoff absent from the pinned main.
 | Reader → backtest | CONNECTED | `tools/btc_research_backtest.py::run/simulate`; `tests/test_btc_research_backtest.py::test_read_only_report_is_deterministic_and_refuses_holdout`. `warehouse_gap_research.py` produces segmented EMA decisions. | Use the separately reviewed alt simulation command for per-section entry and outcome metrics. The main BTC simulation is fixed to its admitted April–September 2023 scope. |
 | FRED → market-state snapshots | CONNECTED | `btc_market_capture` invokes `btc_market_chunks.capture_days`; `btc_market_state.performance` builds decision-time snapshots. `tests/test_btc_market_state.py` exercises capture recovery, source provenance and availability from fixtures. | Opt into the keyless FRED launcher. Preserve actual availability dates. A new capture cannot enrich an earlier decision retroactively. |
 | Backtest + snapshots → regime report | CONNECTED | `tools/btc_market_state.py::performance/main`; `tests/test_btc_market_state.py` exercises causal state joins. Existing runbook capture step stops at observation capture. | Add the runbook link with the backtest artifact and both output paths. Rebuild #395 for a native-ingestion-to-report test. Treat UNKNOWN and small-sample rows as report outcomes. |
-| Regime report → Core | MISSING | `tools/atlas_017_owner_one_shot.py::execute` consumes pinned warehouse export, and `tests/test_atlas_017_owner_one_shot.py` exercises that route. The market-state report is a separate descriptive artifact. | Define an admitted pinned context input, availability contract, and test that carries that context through Core without changing scientific or authority gates. |
+| Causal market context → Core | MISSING | Core consumes pinned source observations via `tools/atlas_017_owner_one_shot.py::execute`. Regime-performance reports go to Lab for descriptive review. | Define the causal context interface with decision-time availability. Keep historical performance outcomes out of live Core inputs. |
 | Core → Scanner → Factory | SYNTHETIC-ONLY | `tools/atlas_h_generic_secretary_bridge.py::deliver_generic_research_wait` and `tests/test_atlas_b_full_synthetic_secretary_e2e_v1.py` exercise the generated chain. `tools/realtime_market_feed/test_atlas_integration.py::test_core_scanner_and_factory_record_wait_without_running_strategy` exercises refusal on the forward lane. | Pin exact strategy versions, admit source and trust evidence, and verify real Factory outputs and exact signal identities for the intended experiment. |
 | Factory → Lab / Shadow | SYNTHETIC-ONLY | `tools/atlas_shadow_cycle.py::evaluate/execute_attempt` and `tools/btc_frozen_plan.py::compare` provide reviewed evaluation paths. Frozen evaluation has fixture coverage in `tests/test_btc_frozen_plan.py`. | Rebuild #396 for Shadow CLI dispatch and #397 for the per-strategy Factory evidence handoff. Collect independent prospective evidence for any qualified lane. |
 | Lab / Shadow → registered Paper | WAIT | `tools/atlas_paper_registration.py::verify_qualified_scope`; `atlas_paper_runner._registered`; `tests/paper_sim/test_atlas_paper_runner.py::test_registration_requires_existing_exact_receipt`. | Provide independently verified qualified Paper registration plus owner trust approval for the exact strategy and warehouse scope. Synthetic qualification cannot authorize warehouse replay. |
@@ -66,3 +66,34 @@ The review records the backend paths and their evidence. The live keyless
 sources, owner E: runtime, exact registration package, and production outcome
 delivery remain unverified. Holdout remains `1795392000000`, orders remain
 `0`, and trading authority remains `NONE`.
+
+## Separate forward-observed lane
+
+AUDIT's interpretation awaits a recorded owner decision. Implementation and
+testing are synthetic only until that decision. Holdout `1795392000000`
+and the original reader guards apply to retrospective access exactly as
+before. The forward lane has its own admission boundary and no call into
+warehouse replay or protected historical payload I/O.
+
+Start with #347's first-close handoff and forward custody. Admit observations
+only through verified custody and the approved prospective start. Bind the
+feed, dataset identity, access scope, E: storage and journal namespace to
+that authorization. Reject historical imports, backfill relabelling and
+pre-start events before payload access. Bind event time, receipt time and
+effective availability to the evidence. Warm up only from eligible forward
+observations. Retain separate synthetic, retrospective and forward evidence.
+
+Use two authorizations. Prospective qualification observation may produce
+independently verifiable evidence without Paper activation. Activation
+requires the existing independently verified registration and owner's
+exact-version, exact-scope approval. Pass Scanner's opportunity to the
+registered decision callable. Use existing journal/accounting functions
+for admitted positions and monitor open positions independently of Scanner
+membership. Refuse unverified strategy activation. Keep overdue exits
+pending through outages and close only from an eligible observed price.
+Use journal readback as the Lab handoff. Orders remain zero and trading
+authority remains NONE.
+
+Saturday acquisition and offline research depend on their own audited
+release, pins and evidence. They can proceed independently of the new
+methodology and live-lane drafts.
