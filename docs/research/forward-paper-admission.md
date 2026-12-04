@@ -1,7 +1,8 @@
 # Forward Paper custody admission
 
-This stacked draft depends on #414 for the synthetic lifecycle and the
-existing position journal. It uses #347's `publish_close_snapshot` transport
+This combined draft targets main and incorporates #414's revised synthetic
+lifecycle and #417's evidence-bound EDGE reader. It uses the existing position
+journal. It uses #347's `publish_close_snapshot` transport
 artifact, the service's producer lineage and commit-return witnesses, and
 `project_feed_window` with commit-witness verification and no REST producer.
 Fixtures generate closed observations without a network connection.
