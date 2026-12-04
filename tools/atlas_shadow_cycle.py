@@ -1,6 +1,7 @@
 """Versioned Lab proposals and explicitly approved detached Shadow backtests."""
 import argparse
 import json
+import sys
 from argparse import Namespace
 from copy import deepcopy
 from hashlib import sha256
@@ -126,8 +127,18 @@ def execute_attempt(output, ledger, attempt, approval, approval_pin, proposal, s
     return receipt, target / "private-research-evidence.json"
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    paired_commands = {"paired-freeze": "freeze", "paired-evaluate": "evaluate"}
+    if argv and argv[0] in paired_commands:
+        from tools import btc_frozen_plan
+
+        return btc_frozen_plan.main([paired_commands[argv[0]], *argv[1:]])
+    parser = argparse.ArgumentParser(
+        description=__doc__,
+        epilog="Retrospective BTC paired commands: paired-freeze and paired-evaluate. "
+               "Use either with --help for its frozen-plan options.",
+    )
     stages = parser.add_subparsers(dest="stage", required=True)
     lab = stages.add_parser("propose")
     lab.add_argument("base", type=Path)
@@ -138,7 +149,7 @@ def main():
     backtest = stages.add_parser("evaluate")
     backtest.add_argument("approval", type=Path)
     backtest.add_argument("approval_sha256")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if args.stage == "propose":
         output = _safe_generated_path(args.output)
         base = _safe_generated_path(args.base)

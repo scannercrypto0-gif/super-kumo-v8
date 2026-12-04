@@ -86,10 +86,27 @@ python tools\btc_frozen_plan.py evaluate --plan E:\ATLAS\reports\btc-frozen-plan
 Use an existing E: reports parent. The frozen plan binds the absolute ledger
 path before evaluation. Preflight refusals are retained separately in the
 fixed E: BTC paired preflight directory. An interrupted reservation remains in that ledger and
-spends its single attempt. The budget is local to that ledger. The output
+spends its single attempt. The owner experiment budget is reserved by experiment identity independently of the caller-selected ledger. The output
 retains synchronized daily net-return slots and the paired moving-block
 statistics computed with the existing readiness helper. A PASS is a
 retrospective statistical result at the frozen costs and risk limit. It carries
 no independent timing, custody, prospective evidence, or promotion authority.
 The signed readiness and Paper registration contracts continue to govern those
 decisions.
+
+### Factory evidence for live Paper qualification
+
+For each candidate, retain the actual Factory warehouse backtest report,
+the exact strategy and baseline version digests, the verified ledger and
+source pins, the ordered pre-Holdout windows, coverage and gaps, the
+tested commit and results, and the frozen costs, fill rules and trial
+ledger. Keep retrospective Factory results labeled RETROSPECTIVE_NON_PIT.
+
+Submit those artifacts with independently verified prospective PIT/OOS
+timing, custody and Factory lineage to the existing readiness checks.
+Record independent Audit and owner trust for the exact strategy and
+scope. Only then submit an independently verified, signed Paper
+registration for that strategy and scope. A successful Factory backtest
+or paired comparison is one evidence input. The existing verifier
+still determines admission. REAL_PIT_OOS_BLOCKED remains until the
+required real evidence is present.
