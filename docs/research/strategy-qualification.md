@@ -94,20 +94,19 @@ no independent timing, custody, prospective evidence, or promotion authority.
 The signed readiness and Paper registration contracts continue to govern those
 decisions.
 
-### Synthetic qualification packaging rehearsal
+### Factory evidence for live Paper qualification
 
-```powershell
-python -B -m tools.btc_qualification_rehearsal
-```
+For each candidate, retain the actual Factory warehouse backtest report,
+the exact strategy and baseline version digests, the verified ledger and
+source pins, the ordered pre-Holdout windows, coverage and gaps, the
+tested commit and results, and the frozen costs, fill rules and trial
+ledger. Keep retrospective Factory results labeled RETROSPECTIVE_NON_PIT.
 
-The command uses its own generated candles. It builds a frozen-plan paired
-result, forwards matched BASE/SHADOW returns to the existing statistics
-helper, and exercises the readiness Lab's paired census with UNKNOWN horizon
-observations. Modeled returns are never relabeled as observed Factory outcomes.
-The output is SYNTHETIC_TESTED and retains REAL_PIT_OOS_BLOCKED.
-
-Real Paper registration still requires independently pinned owner trust
-approval, independent Audit approval for the exact strategy and prospective
-cohort, actual PIT/OOS collection with independently verifiable timing and
-custody, the resulting Factory lineage, and separate owner authorization to
-register that exact qualified result.
+Submit those artifacts with independently verified prospective PIT/OOS
+timing, custody and Factory lineage to the existing readiness checks.
+Record independent Audit and owner trust for the exact strategy and
+scope. Only then submit an independently verified, signed Paper
+registration for that strategy and scope. A successful Factory backtest
+or paired comparison is one evidence input. The existing verifier
+still determines admission. REAL_PIT_OOS_BLOCKED remains until the
+required real evidence is present.
