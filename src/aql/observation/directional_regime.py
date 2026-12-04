@@ -8,8 +8,8 @@ import json
 
 @dataclass(frozen=True)
 class Definition:
-    period: int = 60
-    threshold_bps: int = 50
+    period: int
+    threshold_bps: int
     interval_ms: int = 60_000
 
     def __post_init__(self):

@@ -11,3 +11,9 @@ or conflicting candles yield UNKNOWN. Compute BTC context and the traded
 coin independently. Volatility, liquidity, macro and news stay separate.
 Freeze and retain the definition pin before formal evaluation. The proposal
 offers no authority to activate a classifier or trade.
+
+Callers must pass both proposed parameters explicitly. Formal evaluation
+requires owner approval of the pinned definition, causal price inputs,
+BTC and per-coin scopes, 61-observation warm-up for this proposal,
+transition at each eligible close, and UNKNOWN handling. No smoothing
+or hysteresis is proposed. Macro and news remain optional context.
