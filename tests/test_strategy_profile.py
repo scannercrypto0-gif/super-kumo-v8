@@ -70,3 +70,30 @@ def test_executable_shadow_lineage_and_durable_opportunity(tmp_path):
     changed = dict(observation, decision_ms=120001)
     with pytest.raises(ValueError, match='OUTPUT_CONFLICT'):
         retain_opportunity(tmp_path, changed, digest(changed), scopes, lambda *_: pytest.fail('conflict re-evaluated'))
+
+
+def test_retains_native_scanner_receipt_on_admitted_observation(tmp_path):
+    from research_wp_r0.strategy_definition import digest
+    from research_wp_r0.strategy_profile import retain_scanner_opportunity
+    from tools.scanner_strategy_f.test_g1_g2_explicit_opportunity import OpportunityBridgeTests
+
+    bridge = OpportunityBridgeTests()
+    bridge.setUp()
+    try:
+        bridge.commit()
+        receipt = bridge.emit()
+        observation = dict(identity='native', symbol=receipt['symbol'],
+                           closed_ms=receipt['source_bar_close_ms'], decision_ms=receipt['decision_ms'],
+                           g1_receipt_sha256=receipt['g1_receipt_sha256'])
+        candidates = [dict(strategy_sha256=receipt['strategy_definition_sha256'], profile_sha256='b'*64),
+                      dict(strategy_sha256='c'*64, profile_sha256='d'*64)]
+
+        def scanner(_identity, candidate):
+            return receipt if candidate == candidates[0] else None
+
+        first = retain_scanner_opportunity(tmp_path, observation, digest(observation), candidates, scanner)
+        assert [row['outcome'] for row in first['decisions']] == ['OFFERED', 'TECHNICAL_NON_RECEIPT']
+        assert retain_scanner_opportunity(tmp_path, observation, digest(observation), candidates,
+                                          lambda *_: pytest.fail('re-evaluated')) == first
+    finally:
+        bridge.doCleanups()
