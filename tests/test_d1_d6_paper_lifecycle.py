@@ -34,3 +34,31 @@ def test_outage_restart_pending_and_exit_outside_scanner_universe(tmp_path):
     result = synthetic_lab_readback(DurablePositionJournal(path))
     assert result['evidence_class'] == 'SYNTHETIC_TEST'
     assert result['positions'][0]['exit_price'] == '12'
+
+
+def test_decisions_and_position_survive_process_exit(tmp_path):
+    import subprocess
+    import sys
+
+    path = tmp_path / 'interrupt.jsonl'
+    code = """
+import os, sys
+from aql.observation.paper_lifecycle import Observation, apply_synthetic
+from aql.observation.position_journal import DurablePositionJournal
+journal = DurablePositionJournal(sys.argv[1])
+scope = dict(strategy_sha256='fixture',symbol='BTCUSDT',holding_ms=10,max_age_ms=2,decide=lambda _: True)
+assert apply_synthetic(journal, Observation('declined','BTCUSDT',1,1,'10',False,True),**scope) == 'NO_ENTRY'
+assert apply_synthetic(journal, Observation('entry','BTCUSDT',5,5,'10',True,True),**scope) == 'OPEN_MONITORED'
+os._exit(23)
+"""
+    assert subprocess.run([sys.executable, '-c', code, str(path)], check=False).returncode == 23
+    scope = dict(strategy_sha256='fixture', symbol='BTCUSDT', holding_ms=10, max_age_ms=2,
+                 decide=lambda _: pytest.fail('replayed decision'), exit_decision=lambda _: True)
+    assert apply_synthetic(DurablePositionJournal(path), Observation('declined','BTCUSDT',1,1,'10',False,True),
+                           **scope) == 'NO_ENTRY'
+    with pytest.raises(ValueError, match='OBSERVATION_CONFLICT'):
+        apply_synthetic(DurablePositionJournal(path), Observation('declined','BTCUSDT',1,1,'11',False,True), **scope)
+    assert apply_synthetic(DurablePositionJournal(path), Observation('late','BTCUSDT',3,7,'10',True,True),
+                           **scope) == 'OUT_OF_ORDER'
+    assert apply_synthetic(DurablePositionJournal(path), Observation('exit','BTCUSDT',8,8,'11',False,True),
+                           **scope) == 'CLOSED_VERIFIED'
