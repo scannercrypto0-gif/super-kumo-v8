@@ -1,5 +1,6 @@
 """Descriptive per-regime results derived from verified position journal events."""
 
+from dataclasses import asdict
 from datetime import datetime, timezone
 from decimal import Decimal
 from hashlib import sha256
@@ -30,7 +31,7 @@ def _row(positions, fee, minimum):
     drawdown = Decimal(0)
     for events in closed:
         opened, exited = events[0], events[-1]
-        # Journal prices are executions. Any slippage must already be in those prices.
+        # Charge the pinned fee assumption to the journaled price pair.
         change = Decimal(exited.price) * (1 - fee) / (Decimal(opened.price) * (1 + fee)) - 1
         net.append(change)
         equity *= 1 + change
@@ -53,11 +54,33 @@ def _row(positions, fee, minimum):
                                'MINIMUM_MET' if count >= minimum else 'INSUFFICIENT_SAMPLE'))
 
 
-def report(journal, *, strategy_sha256, months, evidence_class, fee_bps, minimum):
+def _pin(value):
+    return sha256(json.dumps(value, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+
+
+def journal_pin(journal):
+    return _pin([asdict(event) for event in journal.ledger.events.values()])
+
+
+def report(journal, *, strategy_sha256, months, evidence_class, fee_bps, minimum,
+           run, expected_run_sha256):
     """Read the ledger from the existing durable journal, including explicit empty groups."""
     if (evidence_class not in EVIDENCE or type(fee_bps) is not int or not 0 <= fee_bps < 10_000
             or type(minimum) is not int or minimum < 1 or not months or len(set(months)) != len(months)):
         raise ValueError('REGIME_REPORT_SCOPE')
+    if evidence_class == 'LIVE_PAPER':
+        raise ValueError('LIVE_PAPER_CUSTODY_VERIFIER_REQUIRED')
+    fields = {'strategy_sha256', 'profile_sha256', 'classifier_sha256', 'evaluation_sha256',
+              'journal_sha256', 'evidence_class', 'fee_bps', 'execution_price_basis'}
+    if (type(run) is not dict or set(run) != fields or _pin(run) != expected_run_sha256
+            or run['strategy_sha256'] != strategy_sha256 or run['evidence_class'] != evidence_class
+            or type(run['fee_bps']) is not int or run['fee_bps'] != fee_bps
+            or run['journal_sha256'] != journal_pin(journal)
+            or run['execution_price_basis'] != 'JOURNALED_PRICE_SLIPPAGE_UNATTESTED'
+            or any(type(run[key]) is not str or len(run[key]) != 64
+                   or set(run[key]) - set('0123456789abcdef') for key in
+                   ('profile_sha256', 'classifier_sha256', 'evaluation_sha256'))):
+        raise ValueError('REGIME_REPORT_RUN_BINDING')
     for month in months:
         if datetime.strptime(month, '%Y-%m').strftime('%Y-%m') != month:
             raise ValueError('REGIME_REPORT_MONTH')
@@ -81,7 +104,11 @@ def report(journal, *, strategy_sha256, months, evidence_class, fee_bps, minimum
             for (month, regime), positions in groups.items()]
     body = dict(schema='aql.strategy-regime-results.v1', evidence_class=evidence_class,
                 strategy_sha256=strategy_sha256, fee_bps_per_side=fee_bps,
-                slippage_basis='IN_JOURNALED_EXECUTION_PRICES', confidence_method='WILSON_95',
+                run_sha256=expected_run_sha256, profile_sha256=run['profile_sha256'],
+                classifier_sha256=run['classifier_sha256'], evaluation_sha256=run['evaluation_sha256'],
+                input_journal_sha256=run['journal_sha256'], slippage_basis='UNATTESTED',
+                confidence_method='WILSON_95_INDEPENDENT_BERNOULLI_ASSUMPTION',
+                confidence_limit='Correlated trades violate independence. Dependence-aware methods are pending.',
                 drawdown_basis='CLOSE_TO_CLOSE_COMPOUNDED_TRADES',
                 monthly_basis='ENTRY_UTC_MONTH_COMPOUNDED_TRADE_RETURNS',
                 rows=rows, orders=0, trading_authority='NONE')
