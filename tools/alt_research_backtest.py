@@ -12,7 +12,7 @@ if __name__ == '__main__':
 from aql.warehouse.engine import HistoricalWarehouse
 from aql.warehouse.gap_census import MINUTE, request_window
 from aql.warehouse.gap_research import research_sections
-from aql.warehouse.research_inventory import deny_socket, owner_path
+from aql.warehouse.research_inventory import deny_socket, owner_path, owner_windows_path
 from aql.warehouse.storage import canonical, need, seal
 from aql.warehouse.symbols import DEFAULT_SYMBOL, SPOT_SYMBOLS
 from tools.btc_research_backtest import FEE_BPS, FRACTION, SLIPPAGE_BPS, simulate
@@ -20,6 +20,13 @@ from tools.realtime_market_feed.close_io import write_immutable
 
 ALTS = SPOT_SYMBOLS - {DEFAULT_SYMBOL}
 SLOW = 21
+REPORT_ROOT = r"E:\ATLAS\reports"
+
+
+def validate_output(value):
+    destination = owner_windows_path(value)
+    allowed = owner_windows_path(REPORT_ROOT)
+    need(allowed in destination.parents, "ALT_OUTPUT_REQUIRES_REPORT_NAMESPACE")
 
 
 def run(warehouse, start, end, *, cutoff_ms, allow_gaps=False):
@@ -61,12 +68,14 @@ def main(argv=None):
     args = parser.parse_args(argv)
     request_window(args.start_ms, args.end_ms)
     need(args.cutoff_ms >= args.end_ms, 'GAP_RESEARCH_WINDOW_BOUND')
+    validate_output(args.out)
     sys.addaudithook(deny_socket)
     root, out = owner_path(args.root), owner_path(args.out)
     need(not out.is_relative_to(root), 'ALT_OUTPUT_INSIDE_WAREHOUSE')
     store = HistoricalWarehouse(root, symbol=args.symbol)
     result = run(store, args.start_ms, args.end_ms, cutoff_ms=args.cutoff_ms, allow_gaps=args.allow_gaps)
     out, root = owner_path(args.out), owner_path(args.root)
+    validate_output(out)
     need(not out.is_relative_to(root), 'ALT_OUTPUT_INSIDE_WAREHOUSE')
     out.parent.mkdir(parents=True, exist_ok=True)
     write_immutable(out, canonical(result) + b'\n')
