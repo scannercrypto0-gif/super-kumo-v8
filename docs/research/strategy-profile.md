@@ -1,21 +1,25 @@
 # Strategy profile proposal
 
-Store a separate JSON file with schema `aql.strategy-profile.v1` and the
-canonical StrategyDefinition digest in `strategy_sha256`. Compute the separate
-profile digest with `research_wp_r0.strategy_profile.profile_sha256`.
-This preserves the existing definition bytes and hashes. Use these fields.
+The descriptive JSON schema `aql.strategy-profile.v2` carries the verified
+Definition and applicable DNA V2 SHA-256 pins and has a separate digest.
+Its category is LONG_TERM, SWING, SCALPING or LONG_TERM_INVESTMENT.
+Primary and preferred indicator reference lists describe the profile.
+The DNA retains its independent essential and supporting decision roles.
+The profile declares holding time and eligible-observation exit recovery.
 
-| Field | Values |
-| --- | --- |
-| `category` | LONG_TERM, SWING, SCALPING, LONG_TERM_INVESTMENT |
-| `primary_indicators` | One or more indicator reference names from the definition |
-| `preferred_indicators` | Optional supporting references from the same definition, using an empty list when absent |
-| `preferred_regimes` | One or more of TREND_UP, TREND_DOWN, RANGING, HIGH_VOLATILITY, LOW_VOLATILITY |
+Freeze separate `market_regimes` and `coin_regimes` hypotheses using R1, R2,
+and R3. Volatility is separate context. Missing data is UNKNOWN and
+missing macro or news is UNAVAILABLE. The profile grants no authority.
 
-Use sorted, unique lists and disjoint indicator roles. Reference names distinguish
-two instances of the same indicator with different parameters. The regime labels
-are proposed strategy hypotheses. Review the taxonomy and the measurable regime
-definitions before operational use.
+The same observation identity is presented to each candidate before its
+filter runs. Record deliberate rejection and technical non-receipt separately.
+
+The GitHub comparison is against main. This branch contains no #410 or
+#411 changes. Draft #415 separately implements the Definition/DNA binding,
+directional regimes, holding policy, immutable Shadow copying and shared
+opportunity accounting. This revision uses the same approach with separate
+market/coin hypotheses and filter callbacks. Neither draft adds a
+production Scanner integration or changes qualification.
 
 ## Later Factory and live Paper handoffs
 
