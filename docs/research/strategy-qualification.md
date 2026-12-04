@@ -86,7 +86,7 @@ python tools\btc_frozen_plan.py evaluate --plan E:\ATLAS\reports\btc-frozen-plan
 Use an existing E: reports parent. The frozen plan binds the absolute ledger
 path before evaluation. Preflight refusals are retained separately in the
 fixed E: BTC paired preflight directory. An interrupted reservation remains in that ledger and
-spends its single attempt. The budget is local to that ledger. The output
+spends its single attempt. The owner experiment budget is reserved by experiment identity independently of the caller-selected ledger. The output
 retains synchronized daily net-return slots and the paired moving-block
 statistics computed with the existing readiness helper. A PASS is a
 retrospective statistical result at the frozen costs and risk limit. It carries
