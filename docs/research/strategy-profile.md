@@ -43,3 +43,35 @@ journal events.
 
 The schema is descriptive. Existing registration, Holdout `1795392000000`,
 `orders=0`, and `trading_authority=NONE` remain in force.
+
+## Strategy by regime results proposal
+
+Use `aql.strategy-regime-results.v1` as a descriptive Paper or Lab export.
+Before testing, freeze the definitions of regimes 1, 2 and 3, the causal
+input availability rules, an unknown bucket, minimum sample and coverage,
+cost assumptions, the return and drawdown methods, and the interval
+estimator. The labels in the profile describe hypotheses and do not
+supply the regime classifier.
+
+| Record | Fields |
+| --- | --- |
+| Report pins | Strategy, profile, regime definitions, evaluation protocol, costs, input journal or Lab artifact, report digest |
+| Group key | Strategy digest, regime ID at entry decision, UTC month, outcome source |
+| Counts and coverage | Closed trades, wins, losses, break-evens, open and unknown outcomes, expected and eligible decision slots |
+| Win rate | Net-positive closed trades divided by closed trades, interval bounds, confidence level, estimation method |
+| Net expectancy | Mean net return per closed trade after fees and slippage, with notional basis and cost assumptions |
+| Risk and return | Maximum drawdown and monthly return, with mark frequency, month attribution, and equity basis |
+| Sample status | Minimum-sample and coverage flags, with unavailable reasons and explicit empty rows |
+
+Closed-trade statistics attribute a trade to its entry-decision regime and
+UTC entry month. For a marked Paper sleeve, compute the monthly return from
+the equity at the two UTC month boundaries and drawdown from the marked
+equity path. Keep that sleeve metric distinct from the compounded return of
+closed trades assigned to the entry month. When the required marks or
+interval inputs are unavailable, report the affected statistic as unavailable.
+Account for dependence between outcomes in the preregistered interval method.
+
+Freeze Shadow comparison criteria, costs, minimum effect, uncertainty method
+and trial budget before testing. Confirm the selected comparisons on a fresh
+window. Report sample size and uncertainty with win rate. No fixed 60–70%
+win-rate gate or promotion follows from this report.
