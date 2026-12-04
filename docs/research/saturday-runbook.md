@@ -40,7 +40,14 @@ an integrity STOP or bypass it with a legacy launcher.
 | Acquire the remaining eight | `& 'E:\ATLAS\super-kumo-v8\tools\ATLAS-SATURDAY-BUNDLE.ps1' @pins -SkipBacktest -NineContinue` | `PASS nine-continue`; each coin has its own verified ledger. The prerequisite is an accepted full ETH acquisition with its current verified ledger. | STOP on stale ETH evidence, incomplete acquisition or integrity error. On transport-only interruption without a pending commit, rerun this same command. |
 | Inspect ETH offline | `& 'E:\ATLAS\super-kumo-v8\tools\ATLAS-WAREHOUSE-NINE.ps1' @pins -Mode Report -Symbols ETHUSDT` | `PASS nine report`; the output describes recorded coverage and does not approve continuation. | STOP on ineligible archives/shards or a pending commit. Preserve the store. Run again only after a separately verified recovery. |
 | Run BTC research offline | `& 'E:\ATLAS\super-kumo-v8\tools\ATLAS-SATURDAY-BUNDLE.ps1' @pins -CollectorState $env:ATLAS_COLLECTOR_STATE -CollectorPolicy $env:ATLAS_COLLECTOR_POLICY -CollectorPolicyPin $env:ATLAS_COLLECTOR_POLICY_PIN -CollectorSourceDayMs $env:ATLAS_COLLECTOR_SOURCE_DAY_MS -CollectorReceiptPin $env:ATLAS_COLLECTOR_RECEIPT_PIN` | `PASS research-backtest` and a PASS summary. | STOP on missing or invalid verified collector evidence, missing BTC coverage, changed inventory, or pending publication. Preserve the warehouse; after correcting the prerequisite, repeat the same command. |
+| Build BTC market-state snapshots and regime report | `& 'E:\ATLAS\super-kumo-v8\tools\run_btc_market_state.ps1' @pins -CapturePublicFred -Start 2023-04-01 -End 2023-10-01 -Trades E:\ATLAS\reports\btc_backtest_1\btc-research-backtest.json -Report E:\ATLAS\reports\btc_market_state.json -SnapshotOut E:\ATLAS\reports\btc_market_snapshots.json` | PASS when the launcher exits zero and publishes both JSON outputs from the completed BTC backtest. UNKNOWN states may occur when no capture was available at a trade's decision time. | STOP on a missing or invalid backtest report, unsafe path, failed capture validation, or failed report publication. Rerun the same command after resolving the error. A report-only rerun omits the capture switch and both dates. |
 | Capture public FRED observations | `& 'E:\ATLAS\super-kumo-v8\tools\ATLAS-SATURDAY-BUNDLE.ps1' @pins -SkipBacktest -CapturePublicFred` | `PASS fred-capture` and a PASS summary. MacroStore may start absent or empty. | On transport interruption, repeat the same command to reuse verified chunks. STOP on a checksum or path failure and retain the evidence. |
+
+The market-state launcher verifies the approved checkout and pinned Python.
+The combined row explicitly authorizes keyless FRED capture. For an offline
+report-only rerun, retain the pins and report arguments and omit
+`-CapturePublicFred`, `-Start` and `-End`. Capturing today does not make observations available
+for past trade decisions. See [BTC market-state research](btc-market-state.md).
 
 ## Coverage warnings
 
@@ -51,3 +58,37 @@ an acquisition PASS. A gap-free research window is a separate check.
 Use the [warehouse gap registry](nine-coin-download.md) for artifact paths
 and mandatory research reads. No repair or second-source fill runs in
 this session.
+
+## Offline census and acquired-alt research
+
+After the checkout and interpreter checks above, the owner can inspect the
+BTC pre-Holdout gap census before the BTC backtest.
+
+```powershell
+$ErrorActionPreference = 'Stop'
+$tools = 'E:\ATLAS\super-kumo-v8\tools'
+$python = 'E:\ATLAS\Python\python.exe'
+. (Join-Path $tools 'atlas-owner-runtime.ps1')
+Assert-AtlasRuntime $tools $python $env:ATLAS_SATURDAY_HEAD $env:ATLAS_SATURDAY_PYTHON_SHA256 @('E:\ATLAS\DataWarehouse')
+& $python -I -B 'E:\ATLAS\super-kumo-v8\tools\btc_pipeline_proof.py' --root E:\ATLAS\DataWarehouse --gap-census
+```
+
+PASS means exit zero and a JSON coverage census. It is generated from the
+admitted shards. STOP on cutoff, inventory or warehouse integrity errors.
+Preserve the evidence and rerun after the underlying prerequisite is resolved.
+
+After ETH acquisition and its offline Report step pass, follow the command
+in [offline alt EMA research](alt-ema-research.md). PASS means exit zero
+with an immutable JSON report SHA. With explicit gap reporting, check the
+gap ranges and insufficient-warmup sections. STOP on unverified coverage,
+cutoff or immutable output conflict. Resolve the prerequisite and retry
+with the same window, or select a new output name for changed inputs.
+
+## Remaining owner inputs
+
+Provide the audited release and trusted Python pins, E: capacity, verified
+archive authority and exact collector evidence. FRED and archive capture
+require their explicit opt-ins. Live Paper activation is outside this
+session checklist. It requires a separately admitted release, a genuinely
+qualified and signed exact strategy registration and owner trust, approved
+live feed and clock scope, and verified entry-to-exit readback.
