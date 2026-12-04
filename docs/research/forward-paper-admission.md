@@ -60,11 +60,20 @@ unchanged. This draft contains no path admitting real post-cutoff observations.
 
 ## Audit follow-up
 
-The owner confirmed the separation design at 20:12 on December 4. A
+Aziz confirmed the separation design at 20:12 on December 4, 2026
+(owner voice-note relay, message suffix
+`QTVDMDlBRDRFQzhGRjg2NTAxREM5RkRGQzRDRkM5QzIA`). This decision covers
+design only. Real forward sessions, activation, merge and execution
+still require their own authorization. A
 prospective start, real custody admission and activation still require
 separate authorization. This branch includes the #414 evidence fixes
 and #417 EDGE binding for combined synthetic review. The test runs both
 reports over the same real journal bytes. Regime remains UNKNOWN until
 the admitted opportunity carries a verified classifier and input pin.
-The Scanner eligibility bit remains a synthetic route input. Production
-Scanner opportunity receipts and outage admission are still pending.
+The synthetic Scanner receipt is pinned to the admitted observation, exact
+strategy and decision time. Production Scanner receipt issuance remains
+outside this draft. Independently pinned synthetic outage envelopes carry
+no price. The partition census checks the detached SQLite schema, all
+bar/lineage/witness keys, run references and empty side tables before hashing.
+Physical provenance still depends on trusted #347 snapshot issuance and
+independent pins.

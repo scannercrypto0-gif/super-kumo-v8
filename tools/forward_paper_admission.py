@@ -1,8 +1,10 @@
 """Synthetic forward Paper admission using the first-close custody projection."""
 
+from contextlib import closing
 from hashlib import file_digest
 from pathlib import Path
 import re
+import sqlite3
 
 from aql.observation.contracts import digest
 from aql.observation.paper_lifecycle import Observation, apply_synthetic, synthetic_lab_readback
@@ -35,6 +37,40 @@ def _is_pin(value):
     return isinstance(value, str) and re.fullmatch(r'[0-9a-f]{64}', value) is not None
 
 
+def require_partition(snapshot, left, end):
+    """Check every table in the detached artifact before the whole-file commitment."""
+    keyed = ('final_bar', 'final_bar_lineage', 'final_bar_commit_witness')
+    empty = ('latest_quote', 'latest_trade', 'open_gap', 'service_event')
+    expected = [('table', name) for name in (*keyed, *empty, 'service_run')]
+    with closing(sqlite3.connect(snapshot.as_uri() + '?mode=ro&immutable=1', uri=True)) as db:
+        _require(db.execute('PRAGMA freelist_count').fetchone()[0] == 0
+                 and db.execute('PRAGMA page_count').fetchone()[0]
+                 * db.execute('PRAGMA page_size').fetchone()[0] == snapshot.stat().st_size,
+                 'FORWARD_PARTITION_LAYOUT')
+        catalog = db.execute("SELECT type,name FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%'").fetchall()
+        _require(sorted(catalog) == sorted(expected), 'FORWARD_PARTITION_SCHEMA')
+        for name in keyed:
+            keys = db.execute(f'SELECT symbol,interval,open_ms FROM {name} ORDER BY open_ms').fetchall()
+            _require(keys == [('BTCUSDT', '1m', stamp) for stamp in range(left, end, MINUTE)],
+                     'FORWARD_PARTITION_ROWS')
+        for name in empty:
+            _require(db.execute(f'SELECT 1 FROM {name} LIMIT 1').fetchone() is None, 'FORWARD_PARTITION_ROWS')
+        _require(db.execute('SELECT run_id FROM service_run ORDER BY run_id').fetchall() ==
+                 db.execute('SELECT DISTINCT run_id FROM final_bar_commit_witness ORDER BY run_id').fetchall(),
+                 'FORWARD_PARTITION_RUNS')
+
+
+def verify_opportunity(receipt, pin, *, observation_pin, strategy_pin, decision):
+    _require(type(receipt) is dict and _is_pin(pin) and digest(receipt) == pin
+             and set(receipt) == {'schema', 'observation_sha256', 'strategy_sha256', 'decision_ms', 'outcome'}
+             and receipt['schema'] == 'aql.forward-synthetic-scanner-receipt.v1'
+             and receipt['observation_sha256'] == observation_pin
+             and receipt['strategy_sha256'] == strategy_pin and receipt['decision_ms'] == decision
+             and receipt['outcome'] in {'OFFERED', 'FILTERED', 'TECHNICAL_NON_RECEIPT'},
+             'FORWARD_SCANNER_RECEIPT')
+    return receipt['outcome'] == 'OFFERED'
+
+
 def run_synthetic(grant, grant_pin, close, close_pin, *, job=None):
     """Owner-path entry for synthetic custody. The trusted pins are external inputs."""
     return _run(owner_path(ROOT), grant, grant_pin, close, close_pin, job=job)
@@ -55,19 +91,24 @@ def _run(root, grant, grant_pin, close, close_pin, *, job=None):
              and 0 <= issued <= start <= left < end <= decision < min(expires, HOLDOUT_START_MS)
              and left % STEP == end % STEP == start % STEP == 0
              and 8 <= (end - left) // STEP <= 96, 'FORWARD_PROSPECTIVE_WINDOW')
+    interruption = close.get('interruption')
+    if interruption is not None:
+        _require(mode == ACTIVATE and interruption in {'FEED_INTERRUPTED', 'CLOCK_INVALID'}
+                 and not {'feed_database', 'feed_sha256', 'scanner_receipt', 'scanner_receipt_sha256'} & close.keys(),
+                 'FORWARD_INTERRUPTION_SCOPE')
     clock = close['clock']
-    _require(set(clock) == {'schema', 'method', 'observed_at_ms', 'uncertainty_ms'}
+    _require(interruption == 'CLOCK_INVALID' or (set(clock) == {'schema', 'method', 'observed_at_ms', 'uncertainty_ms'}
              and clock['schema'] == 'atlas.realtime-market-feed.validated-clock.v1'
              and clock['method'] == 'WALL_MONOTONIC_BRACKET_V1'
              and type(clock['observed_at_ms']) is int and type(clock['uncertainty_ms']) is int
              and 0 <= clock['uncertainty_ms'] <= 2000
-             and end <= clock['observed_at_ms'] <= decision <= clock['observed_at_ms'] + clock['uncertainty_ms'],
+             and end <= clock['observed_at_ms'] <= decision <= clock['observed_at_ms'] + clock['uncertainty_ms']),
              'FORWARD_CLOCK_EVIDENCE')
-    _require(close['source_class'] == WS and _is_pin(close['feed_sha256'])
+    _require(close['source_class'] == WS and (interruption or _is_pin(close['feed_sha256']))
              and _is_pin(grant['producer_sha256']), 'FORWARD_SOURCE_SCOPE')
     namespace = root / dataset
     fixed = namespace / 'custody' / f'{end}.sqlite'
-    _require(Path(close['feed_database']) == fixed, 'FORWARD_STORAGE_NAMESPACE')
+    _require(interruption or Path(close['feed_database']) == fixed, 'FORWARD_STORAGE_NAMESPACE')
     if mode == ACTIVATE:
         _require(job is not None and _is_pin(grant['registration_sha256'])
                  and job.get('registration_sha256') == grant['registration_sha256']
@@ -82,10 +123,26 @@ def _run(root, grant, grant_pin, close, close_pin, *, job=None):
     else:
         _require(job is None, 'FORWARD_OBSERVATION_CANNOT_ACTIVATE')
 
+    if mode == ACTIVATE:
+        activation = {key: grant[key] for key in ('profile_sha256', 'classifier_sha256', 'exit_policy',
+                                                  'execution', 'evaluation_sha256', 'fee_bps')}
+        _require(all(_is_pin(activation[key]) for key in ('profile_sha256', 'classifier_sha256', 'evaluation_sha256'))
+                 and activation['exit_policy'] == 'STRATEGY_OR_HOLDING'
+                 and activation['execution'] == 'SYNTHETIC_CLOSE_SLIPPAGE_UNATTESTED'
+                 and type(activation['fee_bps']) is int and 0 <= activation['fee_bps'] < 10000,
+                 'FORWARD_ACTIVATION_POLICY')
+    if interruption:
+        observation = Observation(str(end), 'BTCUSDT', end-1, decision, None, False,
+                                  interruption != 'CLOCK_INVALID', custody_sha256=close_pin)
+        return _apply(namespace, grant, grant_pin, observation, None, activation,
+                      dict(evidence_class='SYNTHETIC_TEST', interruption=interruption,
+                           orders=0, trading_authority='NONE'))
+
     snapshot = _safe_generated_path(fixed, generated=False)
     info = snapshot.stat()
     _require(snapshot.is_file() and info.st_nlink == 1 and 0 < info.st_size <= 64 * 1024 * 1024,
              'FORWARD_SNAPSHOT_SCOPE')
+    require_partition(snapshot, left, end)
     with snapshot.open('rb') as stream:
         _require(file_digest(stream, 'sha256').hexdigest() == close['feed_sha256'], 'FORWARD_SNAPSHOT_PIN')
     source = project_feed_window(snapshot, symbol='BTCUSDT', start_ms=left, end_ms=end,
@@ -118,17 +175,24 @@ def _run(root, grant, grant_pin, close, close_pin, *, job=None):
         bars.append(dict(bar_open_ms=row['open_ms'], bar_close_ms=row['close_exclusive_ms']-1,
                          **dict(zip(('open', 'high', 'low', 'close', 'volume'),
                                     (float(row[key]) for key in 'ohlcv')))))
-    _require(type(close['scanner_offered']) is bool, 'FORWARD_SCANNER_SCOPE')
+    observation_pin = digest(evidence)
+    offered = verify_opportunity(close['scanner_receipt'], close['scanner_receipt_sha256'],
+                                 observation_pin=observation_pin, strategy_pin=definition.digest,
+                                 decision=decision)
     observation = Observation(str(end), 'BTCUSDT', end-1, decision, source['bars'][-1]['c'],
-                              close['scanner_offered'], True, custody_sha256=close_pin)
+                              offered, True, custody_sha256=close_pin)
     signal = _eval_strategy(definition, bars)[-1][1]
+    return _apply(namespace, grant, grant_pin, observation, signal, activation, evidence)
+
+
+def _apply(namespace, grant, grant_pin, observation, signal, activation, evidence):
     output = _safe_generated_path(namespace / 'journal', generated=False)
     _require(output.is_dir(), 'FORWARD_JOURNAL_NAMESPACE')
     with exclusive(output):
         journal = DurablePositionJournal(output / f'{grant_pin}.jsonl')
-        status = apply_synthetic(journal, observation, strategy_sha256=definition.digest,
+        status = apply_synthetic(journal, observation, strategy_sha256=grant['strategy_sha256'],
                                  symbol='BTCUSDT', holding_ms=grant['holding_ms'], max_age_ms=grant['max_age_ms'],
                                  decide=lambda _: signal == 'ENTRY_SIGNAL',
                                  exit_decision=lambda _: signal == 'EXIT_SIGNAL',
-                                 route=lambda admitted: admitted.scanner_offered)
+                                 route=lambda admitted: admitted.scanner_offered, activation=activation)
     return dict(evidence, status=status, lab=synthetic_lab_readback(journal))

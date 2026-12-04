@@ -62,3 +62,15 @@ os._exit(23)
                            **scope) == 'OUT_OF_ORDER'
     assert apply_synthetic(DurablePositionJournal(path), Observation('exit','BTCUSDT',8,8,'11',False,True),
                            **scope) == 'CLOSED_VERIFIED'
+
+
+def test_rejected_newer_observation_blocks_older_candidate(tmp_path):
+    path = tmp_path / 'ordered.jsonl'
+    scope = dict(strategy_sha256='fixture', symbol='BTCUSDT', holding_ms=10,
+                 max_age_ms=2, decide=lambda _: True)
+    journal = DurablePositionJournal(path)
+    assert apply_synthetic(journal, Observation('newer', 'BTCUSDT', 10, 10, None, False, True),
+                           **scope) == 'ENTRY_BLOCKED_FEED_OR_CLOCK'
+    assert apply_synthetic(DurablePositionJournal(path), Observation('older', 'BTCUSDT', 9, 11, '12', True, True),
+                           **scope) == 'OUT_OF_ORDER'
+    assert not path.exists()

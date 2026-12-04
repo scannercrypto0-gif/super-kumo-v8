@@ -26,7 +26,7 @@ class Observation:
     custody_sha256: str | None = None
 
 
-def apply_synthetic(journal, observation, *, strategy_sha256, symbol, holding_ms, max_age_ms, decide, exit_decision=lambda _: False, route=None):
+def apply_synthetic(journal, observation, *, strategy_sha256, symbol, holding_ms, max_age_ms, decide, exit_decision=lambda _: False, route=None, activation=None):
     """One qualified-callable fixture, one coin and one active position.
 
     The recovery rule takes the first eligible observed close when exit is due.
@@ -42,7 +42,7 @@ def apply_synthetic(journal, observation, *, strategy_sha256, symbol, holding_ms
             or type(obs.scanner_offered) is not bool or type(obs.clock_ok) is not bool):
         raise ValueError('SYNTHETIC_OBSERVATION_SCOPE')
     policy = dict(strategy_sha256=strategy_sha256, symbol=symbol, holding_ms=holding_ms,
-                  max_age_ms=max_age_ms)
+                  max_age_ms=max_age_ms, activation=activation)
     input_bytes = json.dumps(obs.__dict__, sort_keys=True).encode()
     fingerprint = sha256(input_bytes).hexdigest()
     events = list(journal.ledger.events.values())
@@ -61,7 +61,7 @@ def apply_synthetic(journal, observation, *, strategy_sha256, symbol, holding_ms
     def record(status, reason):
         decision_root.mkdir(exist_ok=True, parents=True)
         write_immutable(existing, canonical(dict(policy=policy, identity=obs.identity,
-                        input_sha256=fingerprint, event_ms=obs.closed_ms, status=status,
+                        input_sha256=fingerprint, event_ms=obs.closed_ms, received_ms=obs.received_ms, status=status,
                         reason=reason, evidence_class=SOURCE, orders=0, trading_authority='NONE')).encode())
         return status
 
@@ -72,7 +72,12 @@ def apply_synthetic(journal, observation, *, strategy_sha256, symbol, holding_ms
         return prior['status']
 
     active = [items for items in journal.ledger.positions.values() if items[-1].kind != 'closed']
-    if events and (obs.closed_ms <= events[-1].event_ms or obs.received_ms < events[-1].received_ms):
+    retained = [json.loads(item.read_bytes()) for item in decision_root.glob('*.json')]
+    if any(item['policy'] != policy for item in retained):
+        raise ValueError('SYNTHETIC_JOURNAL_SCOPE')
+    if ((events and (obs.closed_ms <= events[-1].event_ms or obs.received_ms < events[-1].received_ms))
+            or any(obs.closed_ms <= item['event_ms'] or obs.received_ms < item['received_ms']
+                   for item in retained if item['status'] != 'OUT_OF_ORDER')):
         return record('OUT_OF_ORDER', 'OBSERVATION_AFTER_NEWER_EVENT')
     try:
         price = Decimal(obs.price) if isinstance(obs.price, str) else None

@@ -422,7 +422,7 @@ def test_synthetic_first_close_custody_to_admission_and_paper(tmp_path, monkeypa
     upstream.begin_run(['btcusdt'], 86400)
     collector = service.LiveService(['BTCUSDT'], upstream, websocket_only=True)
     try:
-        for index in range(135):
+        for index in range(150):
             opened = START + index * 60000
             end = opened + 60000
             monkeypatch.setattr(service, 'utc_ms', lambda end=end: end + 5)
@@ -437,7 +437,9 @@ def test_synthetic_first_close_custody_to_admission_and_paper(tmp_path, monkeypa
     grant = dict(dataset_id=dataset, mode=lane.ACTIVATE, evidence_class='SYNTHETIC_TEST',
                  issued_ms=START-1, start_ms=START, expires_ms=END,
                  producer_sha256=producer, registration_sha256=job['registration_sha256'],
-                 strategy_sha256=job['definition']['digest'], holding_ms=lane.STEP, max_age_ms=30)
+                 strategy_sha256=job['definition']['digest'], holding_ms=lane.STEP, max_age_ms=30, profile_sha256='a'*64, classifier_sha256='b'*64,
+                 evaluation_sha256='c'*64, exit_policy='STRATEGY_OR_HOLDING',
+                 execution='SYNTHETIC_CLOSE_SLIPPAGE_UNATTESTED', fee_bps=0)
 
     def sealed_close(count, offered):
         end = START + count * lane.STEP
@@ -447,12 +449,21 @@ def test_synthetic_first_close_custody_to_admission_and_paper(tmp_path, monkeypa
                                       producer_code_sha256=producer)
         clock = dict(schema='atlas.realtime-market-feed.validated-clock.v1',
                      method='WALL_MONOTONIC_BRACKET_V1', observed_at_ms=end+10, uncertainty_ms=1)
+        with sqlite3.connect(target) as db:
+            received = db.execute('SELECT received_ms FROM final_bar ORDER BY open_ms DESC LIMIT 1').fetchone()[0]
+            effective = db.execute('SELECT MAX(commit_return_observed_at_ms) FROM final_bar_commit_witness').fetchone()[0]
+        observed = dict(dataset_id=dataset, evidence_class='SYNTHETIC_TEST', mode=lane.ACTIVATE,
+                        source_snapshot_sha256=snap['sha256'], event_ms=end-1, received_ms=received,
+                        effective_available_ms=effective, orders=0, trading_authority='NONE')
+        scanner = dict(schema='aql.forward-synthetic-scanner-receipt.v1',
+                       observation_sha256=digest(observed), strategy_sha256=grant['strategy_sha256'],
+                       decision_ms=end+10, outcome='OFFERED' if offered else 'FILTERED')
         return dict(dataset_id=dataset, grant_sha256=digest(grant), start_ms=START,
                     end_ms=end, decision_ms=end+10, clock=clock, source_class=lane.WS,
-                    feed_sha256=snap['sha256'], feed_database=str(target), scanner_offered=offered)
+                    feed_sha256=snap['sha256'], feed_database=str(target), scanner_receipt=scanner, scanner_receipt_sha256=digest(scanner))
 
     first = sealed_close(8, True)
-    last = sealed_close(9, False)
+    last = sealed_close(10, False)
 
     def run(scope=grant, evidence=first, registration=job):
         evidence = dict(evidence, grant_sha256=digest(scope))
@@ -504,10 +515,26 @@ def test_synthetic_first_close_custody_to_admission_and_paper(tmp_path, monkeypa
     alias.unlink()
     assert not list(journals.iterdir())
 
+    with pytest.raises(ValueError, match='SCANNER_RECEIPT'):
+        run(evidence=dict(first, scanner_receipt_sha256='0'*64))
+    with sqlite3.connect(path) as db:
+        db.execute('CREATE TABLE unrelated_historical (value TEXT)')
+    with pytest.raises(ValueError, match='PARTITION_SCHEMA'):
+        run(evidence=dict(first, feed_sha256=sha256(path.read_bytes()).hexdigest()))
+    path.write_bytes(original)
+
     assert run()['status'] == 'OPEN_MONITORED'
+    interrupted_end = first['end_ms'] + lane.STEP
+    interrupted = dict(first, end_ms=interrupted_end, decision_ms=interrupted_end+10,
+                       interruption='CLOCK_INVALID', clock={})
+    for key in ('feed_database', 'feed_sha256', 'scanner_receipt', 'scanner_receipt_sha256'):
+        del interrupted[key]
+    pending = run(evidence=interrupted)
+    assert pending['status'] == 'EXIT_PENDING'
+    assert pending['lab']['positions'][0]['exit_price'] is None
     outcome = run(evidence=last)
     assert outcome['status'] == 'CLOSED_VERIFIED'
-    assert outcome['lab']['positions'][0]['exit_price'] == '108'
+    assert outcome['lab']['positions'][0]['exit_price'] == '109'
     assert outcome['lab']['positions'][0]['entry_price'] == '107'
     assert outcome['orders'] == 0 and outcome['trading_authority'] == 'NONE'
     assert run(evidence=last) == outcome
