@@ -543,6 +543,12 @@ def test_synthetic_first_close_custody_to_admission_and_paper(tmp_path, monkeypa
     with pytest.raises(ValueError, match='PARTITION_SCHEMA'):
         run(evidence=dict(first, feed_sha256=sha256(path.read_bytes()).hexdigest()))
     path.write_bytes(original)
+    with sqlite3.connect(path) as db:
+        db.execute("INSERT INTO final_bar_lineage SELECT symbol,'5m',open_ms,receipt_json,receipt_sha256 "
+                   "FROM final_bar_lineage LIMIT 1")
+    with pytest.raises(ValueError, match='PARTITION_ROWS'):
+        run(evidence=dict(first, feed_sha256=sha256(path.read_bytes()).hexdigest()))
+    path.write_bytes(original)
 
     assert run()['status'] == 'OPEN_MONITORED'
     interrupted_end = first['end_ms'] + lane.STEP

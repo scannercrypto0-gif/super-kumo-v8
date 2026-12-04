@@ -16,7 +16,7 @@ from research_wp_r0.indicator_library_v2 import IndicatorRegistryV2
 from research_wp_r0.strategy_definition import StrategyDefinition
 from tools.atlas_holdout import HOLDOUT_START_MS
 from tools.atlas_paper_runner import _registered
-from tools.realtime_market_feed.atlas_integration import project_feed_window
+from tools.realtime_market_feed.atlas_integration import FEED_SCHEMA_COLUMNS, project_feed_window
 from tools.realtime_market_feed.close_io import exclusive, write_immutable
 from tools.realtime_market_feed.native_consumers import _safe_generated_path
 from tools.scanner_strategy_f.research_e2e_diagnostic import _eval_strategy
@@ -50,6 +50,16 @@ def require_partition(snapshot, left, end):
                  'FORWARD_PARTITION_LAYOUT')
         catalog = db.execute("SELECT type,name FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%'").fetchall()
         _require(sorted(catalog) == sorted(expected), 'FORWARD_PARTITION_SCHEMA')
+        columns = {name: FEED_SCHEMA_COLUMNS[name] for name in ('final_bar', 'final_bar_lineage')}
+        columns['final_bar_commit_witness'] = set('symbol interval open_ms lineage_sha256 run_id commit_return_observed_at_ms'.split())
+        columns['service_run'] = set(('run_id producer_code_sha256 symbols_json requested_observe_seconds '
+                                      'started_ms stopped_ms config_sha256 source_id started_monotonic_ms '
+                                      'stopped_monotonic_ms').split())
+        for name, fields in columns.items():
+            table = db.execute(f'PRAGMA table_xinfo({name})').fetchall()
+            _require({item[1] for item in table} == fields
+                     and all(item[4] is None and item[6] == 0 for item in table),
+                     'FORWARD_PARTITION_SCHEMA')
         for name in keyed:
             keys = db.execute(f'SELECT symbol,interval,open_ms FROM {name} ORDER BY open_ms').fetchall()
             _require(keys == [('BTCUSDT', '1m', stamp) for stamp in range(left, end, MINUTE)],
