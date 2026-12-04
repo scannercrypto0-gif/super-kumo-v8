@@ -20,6 +20,7 @@ class Observation:
     price: str | None
     scanner_offered: bool
     clock_ok: bool
+    custody_sha256: str | None = None
 
 
 def apply_synthetic(journal, observation, *, strategy_sha256, symbol, holding_ms, max_age_ms, decide):

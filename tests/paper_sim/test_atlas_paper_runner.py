@@ -398,3 +398,114 @@ def test_forward_fixture_crosses_signed_registration_strategy_and_lab(qualified_
     report = synthetic_lab_readback(DurablePositionJournal(journal))
     assert report['evidence_class'] == 'SYNTHETIC_TEST'
     assert [row['exit_price'] for row in report['positions']] == ['102']
+
+
+def test_synthetic_first_close_custody_to_admission_and_paper(tmp_path, monkeypatch, qualified_job):
+    from hashlib import sha256
+    import sqlite3
+
+    from tools import forward_paper_admission as lane
+    from tools.realtime_market_feed import service
+    from tools.realtime_market_feed.close_snapshot import publish_close_snapshot
+
+    job, _ = qualified_job
+    root = tmp_path / 'separate-forward-root'
+    dataset = 'ATLAS-FORWARD-SYNTHETIC-EXPERIMENT'
+    custody = root / dataset / 'custody'
+    custody.mkdir(parents=True)
+    journals = root / dataset / 'journal'
+    journals.mkdir()
+    producer = service.PRODUCER_CODE_SHA256
+    upstream = service.Store(tmp_path / 'upstream.sqlite')
+    upstream.begin_run(['btcusdt'], 86400)
+    collector = service.LiveService(['BTCUSDT'], upstream, websocket_only=True)
+    try:
+        for index in range(135):
+            opened = START + index * 60000
+            end = opened + 60000
+            monkeypatch.setattr(service, 'utc_ms', lambda end=end: end + 5)
+            price = str(100 + index // 15)
+            message = {'e': 'kline', 's': 'BTCUSDT', 'k': {
+                'i': '1m', 't': opened, 'T': end-1, 'x': True, 'o': price,
+                'h': price, 'l': price, 'c': price, 'v': '1', 'n': 1}}
+            collector._on_message(json.dumps({'stream': 'btcusdt@kline_1m', 'data': message}))
+    finally:
+        upstream.db.close()
+
+    grant = dict(dataset_id=dataset, mode=lane.ACTIVATE, evidence_class='SYNTHETIC_TEST',
+                 issued_ms=START-1, start_ms=START, expires_ms=END,
+                 producer_sha256=producer, registration_sha256=job['registration_sha256'],
+                 strategy_sha256=job['definition']['digest'], holding_ms=lane.STEP, max_age_ms=30)
+
+    def sealed_close(count, offered):
+        end = START + count * lane.STEP
+        target = custody / f'{end}.sqlite'
+        snap = publish_close_snapshot(upstream.path, target, symbol='BTCUSDT',
+                                      start_ms=START, close_ms=end, cutoff_ms=end+10,
+                                      producer_code_sha256=producer)
+        clock = dict(schema='atlas.realtime-market-feed.validated-clock.v1',
+                     method='WALL_MONOTONIC_BRACKET_V1', observed_at_ms=end+10, uncertainty_ms=1)
+        return dict(dataset_id=dataset, grant_sha256=digest(grant), start_ms=START,
+                    end_ms=end, decision_ms=end+10, clock=clock, source_class=lane.WS,
+                    feed_sha256=snap['sha256'], feed_database=str(target), scanner_offered=offered)
+
+    first = sealed_close(8, True)
+    last = sealed_close(9, False)
+
+    def run(scope=grant, evidence=first, registration=job):
+        evidence = dict(evidence, grant_sha256=digest(scope))
+        return lane._run(root, scope, digest(scope), evidence, digest(evidence), job=registration)
+
+    with pytest.raises(ValueError, match='FORWARD_EXTERNAL_PIN'):
+        lane._run(root, grant, '0' * 64, first, digest(first), job=job)
+    for changes, error in [
+        ({'feed_database': str(tmp_path / 'protected-historical.sqlite')}, 'STORAGE_NAMESPACE'),
+        ({'start_ms': START-lane.STEP}, 'PROSPECTIVE_WINDOW'),
+        ({'decision_ms': lane.HOLDOUT_START_MS}, 'PROSPECTIVE_WINDOW'),
+        ({'clock': dict(first['clock'], uncertainty_ms=3000)}, 'CLOCK_EVIDENCE'),
+        ({'source_class': 'BINANCE_SPOT_PUBLIC_REST_MARKET_DATA'}, 'SOURCE_SCOPE'),
+    ]:
+        with pytest.raises(ValueError, match=error):
+            run(evidence=dict(first, **changes))
+    with pytest.raises(ValueError, match='PROSPECTIVE_WINDOW'):
+        run(scope=dict(grant, issued_ms=START+1))
+    with pytest.raises(ValueError, match='EVIDENCE_SCOPE'):
+        run(scope=dict(grant, evidence_class='LIVE_PAPER'))
+    with pytest.raises(ValueError, match='ACTIVATION_GRANT'):
+        run(registration=None)
+    with pytest.raises(ValueError, match='STRATEGY_SCOPE'):
+        run(scope=dict(grant, strategy_sha256='0'*64))
+    with pytest.raises(ValueError, match='OBSERVATION_CANNOT_ACTIVATE'):
+        run(scope=dict(grant, mode=lane.OBSERVE))
+    observed = run(scope=dict(grant, mode=lane.OBSERVE), registration=None)
+    assert observed['received_ms'] <= observed['effective_available_ms']
+    assert not list(journals.iterdir())
+
+    # A relabelled receipt with a valid outer file pin still fails native lineage.
+    path = Path(first['feed_database'])
+    original = path.read_bytes()
+    with sqlite3.connect(path) as db:
+        db.execute("UPDATE final_bar_lineage SET receipt_json='{}'")
+    with pytest.raises(ValueError, match='FEED_'):
+        run(evidence=dict(first, feed_sha256=sha256(path.read_bytes()).hexdigest()))
+    path.write_bytes(original)
+    with sqlite3.connect(path) as db:
+        db.execute("UPDATE final_bar_commit_witness SET commit_return_observed_at_ms=?",
+                   (first['decision_ms'] + 1,))
+    with pytest.raises(ValueError, match='FEED_'):
+        run(evidence=dict(first, feed_sha256=sha256(path.read_bytes()).hexdigest()))
+    path.write_bytes(original)
+    alias = tmp_path / 'protected-alias.sqlite'
+    os.link(path, alias)
+    with pytest.raises(ValueError, match='LINK_DENIED|SNAPSHOT_SCOPE'):
+        run()
+    alias.unlink()
+    assert not list(journals.iterdir())
+
+    assert run()['status'] == 'OPEN_MONITORED'
+    outcome = run(evidence=last)
+    assert outcome['status'] == 'CLOSED_VERIFIED'
+    assert outcome['lab']['positions'][0]['exit_price'] == '108'
+    assert outcome['lab']['positions'][0]['entry_price'] == '107'
+    assert outcome['orders'] == 0 and outcome['trading_authority'] == 'NONE'
+    assert run(evidence=last) == outcome
