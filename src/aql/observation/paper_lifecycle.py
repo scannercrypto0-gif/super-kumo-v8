@@ -1,6 +1,7 @@
 """Offline SYNTHETIC_TEST proof of the Paper/Secretary journal handoff."""
 
 from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
 from hashlib import sha256
 import json
 
@@ -33,7 +34,8 @@ def apply_synthetic(journal, observation, *, strategy_sha256, symbol, holding_ms
             or type(obs.received_ms) is not int
             or not 0 <= obs.closed_ms <= obs.received_ms < HOLDOUT_START_MS
             or type(holding_ms) is not int or holding_ms <= 0
-            or type(max_age_ms) is not int or max_age_ms < 0):
+            or type(max_age_ms) is not int or max_age_ms < 0
+            or type(obs.scanner_offered) is not bool or type(obs.clock_ok) is not bool):
         raise ValueError('SYNTHETIC_OBSERVATION_SCOPE')
     policy = dict(strategy_sha256=strategy_sha256, symbol=symbol, holding_ms=holding_ms,
                   max_age_ms=max_age_ms)
@@ -50,7 +52,21 @@ def apply_synthetic(journal, observation, *, strategy_sha256, symbol, holding_ms
             return context['status']
 
     active = [items for items in journal.ledger.positions.values() if items[-1].kind != 'closed']
-    eligible = obs.clock_ok and obs.price is not None and obs.received_ms - obs.closed_ms <= max_age_ms
+    try:
+        price = Decimal(obs.price) if isinstance(obs.price, str) else None
+    except InvalidOperation:
+        price = None
+    if not obs.clock_ok:
+        blocked_reason = 'CLOCK_INVALID'
+    elif obs.price is None:
+        blocked_reason = 'FEED_INTERRUPTED'
+    elif price is None or not price.is_finite() or price <= 0:
+        blocked_reason = 'INVALID_PRICE'
+    elif obs.received_ms - obs.closed_ms > max_age_ms:
+        blocked_reason = 'STALE_PRICE'
+    else:
+        blocked_reason = None
+    eligible = blocked_reason is None
     if active:
         opened = active[0][0]
         position_id = opened.position_id
@@ -68,7 +84,7 @@ def apply_synthetic(journal, observation, *, strategy_sha256, symbol, holding_ms
         return 'NO_ENTRY' if eligible else 'ENTRY_BLOCKED_FEED_OR_CLOCK'
 
     reason = json.dumps(dict(policy=policy, input_sha256=fingerprint, status=status,
-                             observation_eligible=eligible, orders=0, trading_authority='NONE'),
+                             blocked_reason=blocked_reason, orders=0, trading_authority='NONE'),
                         sort_keys=True)
     journal.append(PositionEvent(position_id, obs.identity, kind, obs.closed_ms, obs.received_ms,
                                  SOURCE, obs.price if eligible else None, reason))
