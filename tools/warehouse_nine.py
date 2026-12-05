@@ -74,10 +74,13 @@ def requested_symbols(mode, symbols):
 def recognized_eth_rejection(store, row):
     if store.symbol != september.ETH_SYMBOL:
         return False
-    diagnostic = row.get('native_diagnostic') or row
+    native = row.get('native_diagnostic')
+    diagnostic = native or row
+    zip_field = ('source_sha256' if not native and row.get('schema') == 'aql.warehouse.rejection.v1'
+                 else 'source_zip_sha256')
     if (row.get('key', diagnostic.get('source_key')) != september.ETH_KEY
             or row.get('reason', diagnostic.get('validator_error')) != 'NATIVE_TIME_OR_MARKET_FIELDS'
-            or diagnostic.get('source_zip_sha256') != september.ETH_ZIP_PIN
+            or diagnostic.get(zip_field) != september.ETH_ZIP_PIN
             or diagnostic.get('checksum_sha256') != september.ETH_CHECKSUM_PIN):
         return False
     raw = store.path(f'raw/{september.ETH_ZIP_PIN}.zip')
