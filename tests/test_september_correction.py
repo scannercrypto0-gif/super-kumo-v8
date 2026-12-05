@@ -280,24 +280,112 @@ def test_eth_candidate_rejects_other_symbol_or_month(tmp_path, monkeypatch, eth_
         sc.verify_derivative(target, candidate, local_check, key, lineage)
 
 
+def legacy_eth_rejection():
+    return dict(schema='aql.warehouse.rejection.v1', key=sc.ETH_KEY,
+                source_sha256=sc.ETH_ZIP_PIN, checksum_sha256=sc.ETH_CHECKSUM_PIN,
+                observed_ms=sc.END, reason='NATIVE_TIME_OR_MARKET_FIELDS',
+                policy_ref='STRICT_NATIVE_VALIDATION', trading_authority='NONE')
+
+
+@pytest.mark.parametrize(('field', 'value'), [
+    ('key', sc.ETH_KEY.replace('2017-09', '2017-10')),
+    ('reason', 'SOURCE_BAR_CONFLICT'),
+    ('source_sha256', '0' * 64),
+    ('checksum_sha256', '0' * 64),
+    ('schema', None),
+    ('schema', 'aql.warehouse.rejection.v2'),
+    ('schema', 'aql.warehouse.rejection.v1.extra'),
+    ('symbol', 'BTCUSDT'),
+])
+def test_eth_legacy_rejection_scope_mismatch(tmp_path, eth_source, field, value):
+    from tools.warehouse_nine import quarantine_census
+
+    record = legacy_eth_rejection()
+    target = warehouse(tmp_path, symbol=value if field == 'symbol' else sc.ETH_SYMBOL)
+    if field == 'schema' and value is None:
+        record.pop(field)
+    elif field != 'symbol':
+        record[field] = value
+    with target.writer():
+        target.document('quarantine', record)
+    census = quarantine_census(target)
+    assert census['integrity_quarantine_records'] == 1
+    assert census['documented_eth_anomaly_records'] == 0
+
+
+@pytest.mark.parametrize('change', [
+    'null-diagnostic', 'empty-diagnostic', 'false-diagnostic', 'populated-diagnostic',
+    'key-alias', 'reason-alias',
+])
+def test_eth_legacy_rejection_requires_exact_engine_fields(tmp_path, eth_source, change):
+    from tools.warehouse_nine import quarantine_census, recognized_eth_rejection
+
+    row = legacy_eth_rejection()
+    if change == 'key-alias':
+        row['source_key'] = row.pop('key')
+    elif change == 'reason-alias':
+        row['validator_error'] = row.pop('reason')
+    else:
+        row['native_diagnostic'] = {
+            'null-diagnostic': None,
+            'empty-diagnostic': {},
+            'false-diagnostic': False,
+            'populated-diagnostic': dict(source_zip_sha256=sc.ETH_ZIP_PIN,
+                                         checksum_sha256=sc.ETH_CHECKSUM_PIN),
+        }[change]
+    target = warehouse(tmp_path, symbol=sc.ETH_SYMBOL)
+    raw, checksum, _ = eth_source
+    with target.writer():
+        target.write_once(f'raw/{sc.ETH_ZIP_PIN}.zip', raw)
+        target.write_once(f'raw/{sc.ETH_CHECKSUM_PIN}.CHECKSUM', checksum)
+        target.document('quarantine', row)
+    assert not recognized_eth_rejection(target, row)
+    census = quarantine_census(target)
+    assert census['integrity_quarantine_records'] == 1
+    assert census['documented_eth_anomaly_records'] == 0
+
+
+@pytest.mark.parametrize('change', ['missing', 'altered'])
+def test_eth_legacy_rejection_needs_retained_publisher_bytes(tmp_path, eth_source, change):
+    from tools.warehouse_nine import quarantine_census
+
+    original, checksum, _ = eth_source
+    target = warehouse(tmp_path, symbol=sc.ETH_SYMBOL)
+    with target.writer():
+        target.document('quarantine', legacy_eth_rejection())
+        target.write_once(f'raw/{sc.ETH_CHECKSUM_PIN}.CHECKSUM', checksum)
+        if change == 'altered':
+            target.write_once(f'raw/{sc.ETH_ZIP_PIN}.zip', original + b'changed')
+    with pytest.raises((FileNotFoundError, ValueError)):
+        quarantine_census(target)
+
+
 def test_eth_exact_derivation_ingest_and_native_readback(tmp_path, eth_source):
     assert sc.ETH_DECISION == 'ACCEPT_AND_DOCUMENT_GAPS'
     with pytest.raises(ValueError, match='ETH_CORRECTION_REQUIRE_AUTHORIZED_NINE_ACQUISITION'):
         sc.apply_eth_correction(warehouse(tmp_path, symbol='ETHUSDT'), observed_ms=sc.END)
     original, checksum, csv = eth_source
-    target = warehouse(tmp_path, symbol='ETHUSDT')
+    from tools import warehouse_nine as nine
+
+    root = tmp_path / 'DataWarehouse'
+    with warehouse(root).writer():
+        pass
+    target = warehouse(root, symbol='ETHUSDT')
+    private = tmp_path / 'private'
+    private.mkdir()
+    (private / 'warehouse-gap-authority.json').write_bytes(nine.canonical(nine.AUTHORITY))
     with pytest.raises(ValueError, match='NATIVE_TIME_OR_MARKET_FIELDS'):
         parse_archive(original, checksum, sc.ETH_KEY, sc.END, symbol='ETHUSDT')
     with target.writer():
         archived = target.write_once(f'raw/{sc.ETH_ZIP_PIN}.zip', original)
         manifest = target.write_once(f'raw/{sc.ETH_CHECKSUM_PIN}.CHECKSUM', checksum)
     from aql.warehouse import gap_registry
-    from aql.warehouse.runner import catalog_index, run
-    from tools.warehouse_nine import guard_existing, quarantine_census
+    from aql.warehouse.runner import catalog_index
+    from tools.warehouse_nine import quarantine_census
 
     class Publisher:
         symbol = sc.ETH_SYMBOL
-        authority = {'scope': 'synthetic fixture'}
+        authority = nine.AUTHORITY
 
         def discover(self, *, now_ms):
             return [dict(key=sc.ETH_KEY, size=len(original), start_ms=sc.START, end_ms=sc.END)]
@@ -307,15 +395,50 @@ def test_eth_exact_derivation_ingest_and_native_readback(tmp_path, eth_source):
             return archived, checksum
 
     with target.writer():
-        historical = target.document('quarantine', dict(
+        target.document('quarantine', dict(
             key=sc.ETH_KEY, reason='NATIVE_TIME_OR_MARKET_FIELDS',
             native_diagnostic=dict(source_zip_sha256=sc.ETH_ZIP_PIN,
                                    checksum_sha256=sc.ETH_CHECKSUM_PIN)))
-    old_note = historical.read_bytes()
-    assert quarantine_census(target)['integrity_quarantine_records'] == 0
-    report = run(target, Publisher(), now_ms=sc.END, admission_check=guard_existing,
-                 document_gaps=True)
-    assert report['acquisition_plan_exhausted'] and not report['full_history_verified']
+        target.document('quarantine', legacy_eth_rejection())
+    before = {path.name: seal(path.read_bytes()) for path in target.path('quarantine').iterdir()}
+    assert len(before) == 2
+    assert nine.recognized_eth_rejection(target, legacy_eth_rejection())
+    census = quarantine_census(target)
+    assert census['integrity_quarantine_records'] == 0
+    assert census['documented_eth_anomaly_records'] == 2
+    with pytest.raises(ValueError, match='REGISTRY_COMMITTED_EVIDENCE_PENDING_SYNC'):
+        target.report()
+    # A completed runner/import records these immutable incidents in registry history.
+    with target.writer():
+        target.rebuild_registry()
+    assert target.path('catalog/warehouse-policy.json').is_file()
+    compact = nine.compact_report(target, target.report())
+    assert all(compact[key] == value for key, value in census.items())
+    assert compact['quarantine_zip_count'] == 0
+
+    calls = []
+    def source_factory(**kwargs):
+        calls.append(kwargs)
+        return Publisher()
+
+    free_space = lambda _: 2 * nine.RESERVE_BYTES
+    assert nine.check_prerequisites(tmp_path, 'trial', factory=warehouse,
+                                    free_space=free_space) == nine.AUTHORITY
+    kwargs = dict(mode='trial', factory=warehouse, source_factory=source_factory,
+                  free_space=free_space, now_ms=sc.END)
+    blocked = nine.execute(tmp_path, **kwargs)
+    assert blocked['status'] == 'STOP' and blocked['reason'] == 'BACKFILL_TRIAL_PROGRESS_REQUIRED'
+    assert {path.name: seal(path.read_bytes()) for path in target.path('quarantine').iterdir()} == before
+
+    # Exercise the separate resume case with a valid synthetic checkpoint.
+    from aql.warehouse.resume import BackfillProgress
+    with target.writer():
+        BackfillProgress(target).refresh(catalog_index(target))
+    trial = nine.execute(tmp_path, **kwargs)
+    assert trial['status'] == 'PASS', trial.get('reason')
+    assert calls == [dict(authority=nine.AUTHORITY, symbol=sc.ETH_SYMBOL)] * 2
+    assert trial['symbol_reports'][0]['documented_eth_anomaly_records'] == 2
+    report = target.report()
     lineage = catalog_index(target)[sc.ETH_KEY][0]['derivation']
     assert lineage['symbol'] == 'ETHUSDT' and lineage['source_key'] == sc.ETH_KEY
     assert lineage['authorizing_decision'] == 'ACCEPT_AND_DOCUMENT_GAPS'
@@ -345,7 +468,7 @@ def test_eth_exact_derivation_ingest_and_native_readback(tmp_path, eth_source):
     ledger = gap_registry.read(target)
     assert ledger['status'] == 'ACQUIRED_WITH_GAPS'
     assert ledger['incidents'][0]['source'] == sc.ETH_KEY
-    assert historical.read_bytes() == old_note
+    assert {path.name: seal(path.read_bytes()) for path in target.path('quarantine').iterdir()} == before
     assert ledger['missing_candles'] == 420
     assert ledger['source_archives'][0]['anomaly']['native_csv_line'] == 8160
     assert ledger['source_archives'][0]['publisher_zip_sha256'] == sc.ETH_ZIP_PIN

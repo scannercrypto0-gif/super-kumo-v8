@@ -74,12 +74,20 @@ def requested_symbols(mode, symbols):
 def recognized_eth_rejection(store, row):
     if store.symbol != september.ETH_SYMBOL:
         return False
-    diagnostic = row.get('native_diagnostic') or row
-    if (row.get('key', diagnostic.get('source_key')) != september.ETH_KEY
-            or row.get('reason', diagnostic.get('validator_error')) != 'NATIVE_TIME_OR_MARKET_FIELDS'
-            or diagnostic.get('source_zip_sha256') != september.ETH_ZIP_PIN
-            or diagnostic.get('checksum_sha256') != september.ETH_CHECKSUM_PIN):
-        return False
+    if row.get('schema') == 'aql.warehouse.rejection.v1':
+        if ('native_diagnostic' in row
+                or row.get('key') != september.ETH_KEY
+                or row.get('reason') != 'NATIVE_TIME_OR_MARKET_FIELDS'
+                or row.get('source_sha256') != september.ETH_ZIP_PIN
+                or row.get('checksum_sha256') != september.ETH_CHECKSUM_PIN):
+            return False
+    else:
+        diagnostic = row.get('native_diagnostic') or row
+        if (row.get('key', diagnostic.get('source_key')) != september.ETH_KEY
+                or row.get('reason', diagnostic.get('validator_error')) != 'NATIVE_TIME_OR_MARKET_FIELDS'
+                or diagnostic.get('source_zip_sha256') != september.ETH_ZIP_PIN
+                or diagnostic.get('checksum_sha256') != september.ETH_CHECKSUM_PIN):
+            return False
     raw = store.path(f'raw/{september.ETH_ZIP_PIN}.zip')
     checksum = store.path(f'raw/{september.ETH_CHECKSUM_PIN}.CHECKSUM')
     need(raw.stat().st_size <= MAX_ZIP and checksum.stat().st_size <= 512,
