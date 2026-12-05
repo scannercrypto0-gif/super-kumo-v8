@@ -14,6 +14,21 @@ from .storage import LAYOUT, canonical, durable_replace, need, safe, seal, sync_
 PROGRESS = 'catalog/backfill-progress.json'
 
 
+LEGACY_ETH_LISTING_PIN = '66c1fa6a6812c7850975e9d19a3aec88e51d6dd5c950c7e0a94abefd45781e53'
+LEGACY_ETH_REPORT_PIN = 'e6d4dc5e62442a4d869f98126c2e739939e772f0b62430204b465022e6f02836'
+LEGACY_ETH_AUTHORITY_PIN = '37b543bd8e9d9899a193a482271b5252fbf9cefeb621bc123e7240f7c9c3eff3'
+LEGACY_ETH_SOURCE_PIN = '0d3142f0c1b70ab25c29ac39e0bfb72e83a92e9ee2d361a4a0bfb9f3452cf369'
+LEGACY_ETH_RECEIPT_PIN = '18bf78681bc59fa120a9d619f469eb736be38a5c7cb8963f4d30b5083bb3ac24'
+LEGACY_ETH_FAILURE_PIN = '12cad9ff0cf52ecf2fd99b041fa1119359bc98b8668572c8b85e542271c42fcc'
+LEGACY_ETH_REJECTION_PIN = '47a42763821f3d643f18a766088b9f4daacd078c00db4eba5d78ac8be5d117d9'
+LEGACY_ETH_ARCHIVE_COUNT = 3506
+LEGACY_ETH_LATER_COUNT = 10
+LEGACY_ETH_OBSERVED_MS = 1796278070562
+LEGACY_ETH_FIRST_OPEN = 1502942400000
+LEGACY_ETH_LAST_OPEN = 1504223940000
+LEGACY_ETH_ROWS = 21360
+
+
 class BackfillProgress:
     def __init__(self, warehouse):
         self.warehouse = warehouse
@@ -92,6 +107,89 @@ def validate_bootstrap_layout(warehouse):
                  and entry.stat().st_nlink == 1, 'BACKFILL_TRIAL_PROGRESS_REQUIRED')
 
 
+def _pinned_legacy_eth_documents(warehouse, owned, committed, events):
+    """Explain the two named artifacts as inert metadata during adoption only."""
+    from .september_correction import ETH_KEY
+    from tools.atlas_holdout import HOLDOUT_START_MS
+
+    error = 'BACKFILL_TRIAL_PROGRESS_REQUIRED'
+    listing_name = f'catalog/{LEGACY_ETH_LISTING_PIN}.json'
+    report_name = f'receipts/{LEGACY_ETH_REPORT_PIN}.json'
+    if listing_name not in owned and report_name not in owned:
+        return set()
+    need(warehouse.symbol == 'ETHUSDT', error)
+
+    def pinned_document(name, pin):
+        path = owned[name]
+        info = path.stat()
+        need(path.is_file() and info.st_nlink == 1 and info.st_size <= 8 * 1024 * 1024, error)
+        with path.open('rb') as stream:
+            raw = stream.read(8 * 1024 * 1024 + 1)
+        need(len(raw) <= 8 * 1024 * 1024 and seal(raw) == pin, error)
+        document = json.loads(raw)
+        need(type(document) is dict and canonical(document) == raw, error)
+        return document
+
+    try:
+        listing = pinned_document(listing_name, LEGACY_ETH_LISTING_PIN)
+        authority = listing['authority']
+        need(set(listing) == {'archives', 'authority', 'observed_ms', 'schema', 'source_class'}
+             and listing['schema'] == 'aql.warehouse.source-listing.v1'
+             and listing['source_class'] == 'RETROSPECTIVE_NON_PIT'
+             and type(listing['observed_ms']) is int
+             and listing['observed_ms'] == LEGACY_ETH_OBSERVED_MS
+             and type(authority) is dict
+             and set(authority) == {'bulk_download_ref', 'network_permission_ref', 'source_rights_ref'}
+             and seal(canonical(authority)) == LEGACY_ETH_AUTHORITY_PIN, error)
+        archives = listing['archives']
+        need(type(archives) is list and len(archives) == LEGACY_ETH_ARCHIVE_COUNT, error)
+        keys = set()
+        later = 0
+        for item in archives:
+            key = item['key']
+            start, end = archive_window(key, symbol='ETHUSDT')
+            need(key not in keys and (item['start_ms'], item['end_ms']) == (start, end)
+                 and end <= LEGACY_ETH_OBSERVED_MS, error)
+            keys.add(key)
+            later += end > HOLDOUT_START_MS
+        need(later == LEGACY_ETH_LATER_COUNT, error)
+
+        report = pinned_document(report_name, LEGACY_ETH_REPORT_PIN)
+        expected = dict(schema='aql.research.warehouse-report.v1', root=str(warehouse.root),
+                        status='RUN_BLOCKED', source_class='RETROSPECTIVE_NON_PIT',
+                        trading_authority='NONE', orders_enabled=False, pit_oos='NOT_ATTESTED',
+                        full_history_verified=False, acquisition_plan_exhausted=False,
+                        archive_count=1, one_minute_rows=LEGACY_ETH_ROWS,
+                        stored_first_open_ms=LEGACY_ETH_FIRST_OPEN, stored_last_open_ms=LEGACY_ETH_LAST_OPEN,
+                        listing_snapshot_sha256=LEGACY_ETH_LISTING_PIN)
+        need(all(type(report.get(key)) is type(value) and report[key] == value
+                 for key, value in expected.items()) and LEGACY_ETH_LAST_OPEN <= HOLDOUT_START_MS, error)
+        imports, failures = report['this_run'], report['failures']
+        need(type(imports) is list and len(imports) == 1
+             and type(failures) is list and len(failures) == 1, error)
+        imported, failure = imports[0], failures[0]
+        source = committed[LEGACY_ETH_SOURCE_PIN]
+        august = ETH_KEY.replace('2017-09', '2017-08')
+        need(len(committed) == 1 and source['receipt_sha256'] == LEGACY_ETH_RECEIPT_PIN
+             and imported['status'] == 'ARCHIVE_IMPORTED'
+             and imported['key'] == source['key'] == august and august in keys
+             and imported['source_sha256'] == LEGACY_ETH_SOURCE_PIN
+             and imported['source_rows'] == imported['inserted_rows'] == source['rows'] == LEGACY_ETH_ROWS
+             and imported['conflicts'] == 0
+             and source['first_open_ms'] == LEGACY_ETH_FIRST_OPEN
+             and source['last_open_ms'] == LEGACY_ETH_LAST_OPEN
+             and failure['key'] == ETH_KEY and ETH_KEY in keys
+             and seal(canonical(failure)) == LEGACY_ETH_FAILURE_PIN, error)
+        for pin in (LEGACY_ETH_FAILURE_PIN, LEGACY_ETH_REJECTION_PIN):
+            name = f'quarantine/{pin}.json'
+            need(name in owned and any(event['event_type'] == 'SOURCE_REJECTED_QUARANTINED'
+                 and event['evidence_sha256'] == pin and event['after']['key'] == ETH_KEY
+                 for event in events), error)
+        return {listing_name, report_name}
+    except (ValueError, OSError, KeyError, TypeError, AttributeError) as exc:
+        raise ValueError(error) from exc
+
+
 def verified_legacy_eth_index(warehouse, catalog_index, marker):
     """Verify owner-approved legacy ETH custody without recovery or mutation."""
     from .registry import ZERO, dataset_id, history, snapshot
@@ -151,6 +249,7 @@ def verified_legacy_eth_index(warehouse, catalog_index, marker):
             section = 'quarantine' if event['event_type'] == 'SOURCE_REJECTED_QUARANTINED' else 'receipts'
             allowed.add(f"{section}/{event['evidence_sha256']}.json")
 
+    allowed.update(_pinned_legacy_eth_documents(warehouse, owned, committed, events))
     for name, path in owned.items():
         if name in allowed or name in raw:
             continue
