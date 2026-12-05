@@ -320,6 +320,11 @@ def test_checksum_valid_zip_with_conflicting_listing_size_is_preserved(tmp_path,
     ('checksum', 'REGISTRY_ORIGINAL_DIGEST'),
     ('receipt', 'SOURCE_CATALOG_INTEGRITY'),
     ('foreign', 'BACKFILL_TRIAL_PROGRESS_REQUIRED'),
+    ('orphan-zip', 'BACKFILL_TRIAL_PROGRESS_REQUIRED'),
+    ('orphan-checksum', 'BACKFILL_TRIAL_PROGRESS_REQUIRED'),
+    ('orphan-bars', 'BACKFILL_TRIAL_PROGRESS_REQUIRED'),
+    ('orphan-receipt', 'BACKFILL_TRIAL_PROGRESS_REQUIRED'),
+    ('orphan-catalog', 'BACKFILL_TRIAL_PROGRESS_REQUIRED'),
     ('registry-missing', 'REGISTRY_COMMITTED_EVIDENCE_PENDING_SYNC'),
     ('registry-extra', 'REGISTRY_MISSING_LINEAGE'),
     ('holdout', 'BACKFILL_TRIAL_PROGRESS_REQUIRED'),
@@ -347,6 +352,19 @@ def test_legacy_eth_adoption_refuses_without_writes(tmp_path, problem, error):
                  'scratch': target.path(PROGRESS+'.tmp'), 'marker': marker,
                  'foreign': target.path('raw/unknown.zip')}
         paths[problem].write_bytes(b'synthetic invalid evidence')
+    elif problem in {'orphan-zip', 'orphan-checksum', 'orphan-bars', 'orphan-receipt', 'orphan-catalog'}:
+        orphan = canonical(dict(schema='synthetic-unexplained'))
+        pin = seal(orphan)
+        relative = {
+            'orphan-zip': f'raw/{pin}.zip',
+            'orphan-checksum': f'raw/{pin}.CHECKSUM',
+            'orphan-bars': 'bars/2024-02-01.sqlite',
+            'orphan-receipt': f'receipts/{pin}.json',
+            'orphan-catalog': f'catalog/{pin}.json',
+        }[problem]
+        if problem == 'orphan-bars':
+            orphan = next(target.path('bars').glob('*.sqlite')).read_bytes()
+        target.path(relative).write_bytes(orphan)
     elif problem in {'raw', 'checksum'}:
         suffix = '*.zip' if problem == 'raw' else '*.CHECKSUM'
         next(target.path('raw').glob(suffix)).write_bytes(b'altered')
@@ -378,3 +396,36 @@ def test_legacy_eth_adoption_refuses_without_writes(tmp_path, problem, error):
         with backfill_writer(target, catalog_index, trial=True, adopt_legacy_eth=True):
             pytest.fail('ineligible warehouse was adopted')
     assert hashes() == before
+
+
+def test_legacy_eth_adoption_rechecks_quarantine_after_preflight(tmp_path):
+    from aql.warehouse.resume import PROGRESS, backfill_writer
+    from aql.warehouse.runner import catalog_index
+    from aql.warehouse.storage import canonical
+    from tools import warehouse_nine as nine
+
+    root = tmp_path / 'DataWarehouse'
+    with warehouse(root).writer():
+        pass
+    store = warehouse(root, symbol='ETHUSDT')
+    key = KEY.replace('BTCUSDT', store.symbol)
+    raw, checksum = fixture(key=key)
+    with store.writer():
+        store.import_archive(raw, checksum, key, observed_ms=START+DAY)
+    private = tmp_path / 'private'
+    private.mkdir()
+    (private / 'warehouse-gap-authority.json').write_bytes(canonical(nine.AUTHORITY))
+    assert nine.check_prerequisites(tmp_path, 'trial', factory=warehouse,
+                                    free_space=lambda _: 2 * nine.RESERVE_BYTES) == nine.AUTHORITY
+
+    # Simulate an independent writer completing after the outer preflight.
+    with store.writer():
+        store.document('quarantine', dict(key=key, reason='SOURCE_BAR_CONFLICT'))
+        store.rebuild_registry()
+    before = {p: seal(p.read_bytes()) for p in tmp_path.rglob('*') if p.is_file()}
+    with pytest.raises(ValueError, match='BACKFILL_TRIAL_PROGRESS_REQUIRED'):
+        with backfill_writer(store, catalog_index, trial=True, adopt_legacy_eth=True,
+                             admission_check=nine.guard_existing):
+            pytest.fail('accepted a new integrity rejection')
+    assert not store.path(PROGRESS).exists()
+    assert {p: seal(p.read_bytes()) for p in tmp_path.rglob('*') if p.is_file()} == before
