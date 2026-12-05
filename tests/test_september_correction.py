@@ -313,6 +313,38 @@ def test_eth_legacy_rejection_scope_mismatch(tmp_path, eth_source, field, value)
     assert census['documented_eth_anomaly_records'] == 0
 
 
+@pytest.mark.parametrize('change', [
+    'null-diagnostic', 'empty-diagnostic', 'false-diagnostic', 'populated-diagnostic',
+    'key-alias', 'reason-alias',
+])
+def test_eth_legacy_rejection_requires_exact_engine_fields(tmp_path, eth_source, change):
+    from tools.warehouse_nine import quarantine_census, recognized_eth_rejection
+
+    row = legacy_eth_rejection()
+    if change == 'key-alias':
+        row['source_key'] = row.pop('key')
+    elif change == 'reason-alias':
+        row['validator_error'] = row.pop('reason')
+    else:
+        row['native_diagnostic'] = {
+            'null-diagnostic': None,
+            'empty-diagnostic': {},
+            'false-diagnostic': False,
+            'populated-diagnostic': dict(source_zip_sha256=sc.ETH_ZIP_PIN,
+                                         checksum_sha256=sc.ETH_CHECKSUM_PIN),
+        }[change]
+    target = warehouse(tmp_path, symbol=sc.ETH_SYMBOL)
+    raw, checksum, _ = eth_source
+    with target.writer():
+        target.write_once(f'raw/{sc.ETH_ZIP_PIN}.zip', raw)
+        target.write_once(f'raw/{sc.ETH_CHECKSUM_PIN}.CHECKSUM', checksum)
+        target.document('quarantine', row)
+    assert not recognized_eth_rejection(target, row)
+    census = quarantine_census(target)
+    assert census['integrity_quarantine_records'] == 1
+    assert census['documented_eth_anomaly_records'] == 0
+
+
 @pytest.mark.parametrize('change', ['missing', 'altered'])
 def test_eth_legacy_rejection_needs_retained_publisher_bytes(tmp_path, eth_source, change):
     from tools.warehouse_nine import quarantine_census
