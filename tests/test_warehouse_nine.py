@@ -196,13 +196,63 @@ def test_scoped_listing_rejects_unsafe_xml_and_repeated_tokens(tmp_path, body, e
     urls = []
     def opener(request, timeout):
         urls.append(request.full_url)
-        return Response(body)
+        return Response(body, headers={'Content-Type': 'application/xml'})
 
     source = nine.ScopedVision(atlas=tmp_path, authority=nine.AUTHORITY, symbol='ETHUSDT', opener=opener)
     with pytest.raises(ValueError, match=error):
         source.discover(now_ms=START+DAY)
     if error == 'LIST_PAGINATION_INVALID':
         assert len(urls) == 2 and 'continuation-token=a%26b%3D%2B' in urls[1]
+
+
+@pytest.mark.parametrize('headers', [
+    {'Content-Length': '0'},
+    {'Content-Type': ''},
+    {'Content-Type': 'text/html'},
+], ids=['missing', 'empty', 'html'])
+def test_listing_requires_xml_content_type(tmp_path, headers):
+    from tests.test_warehouse import Response
+
+    authorize_listing_fixture(tmp_path)
+    # A valid XML body must still be rejected when its declared MIME type is unsafe.
+    response = Response(b'<ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>',
+                        headers=headers)
+    source = nine.ScopedVision(atlas=tmp_path, authority=nine.AUTHORITY, symbol='ETHUSDT',
+                              opener=lambda *_args, **_kwargs: response)
+    with pytest.raises(ValueError, match='^LIST_XML_UNSAFE$'):
+        source.discover(now_ms=START+DAY)
+    assert response.closed
+
+
+def test_scoped_listing_keeps_rows_from_both_pages(tmp_path):
+    from urllib.parse import parse_qs, urlsplit
+    from tests.test_warehouse import Response
+
+    authorize_listing_fixture(tmp_path)
+    first = KEY.replace('BTCUSDT', 'ETHUSDT')
+    second = first.replace('2024-01-01.zip', '2024-01-02.zip')
+    queries = []
+
+    def opener(request, timeout):
+        query = parse_qs(urlsplit(request.full_url).query)
+        queries.append(query)
+        if '/monthly/' in query['prefix'][0]:
+            body = '<IsTruncated>false</IsTruncated>'
+        elif 'continuation-token' not in query:
+            body = ('<IsTruncated>true</IsTruncated><NextContinuationToken>a&amp;b=+</NextContinuationToken>'
+                    f'<Contents><Key>{first}</Key><Size>23</Size></Contents>')
+        else:
+            assert query['continuation-token'] == ['a&b=+']
+            body = (f'<IsTruncated>false</IsTruncated>'
+                    f'<Contents><Key>{second}</Key><Size>24</Size></Contents>')
+        return Response(f'<ListBucketResult>{body}</ListBucketResult>'.encode(),
+                        headers={'Content-Type': 'Application/XML; charset=UTF-8'})
+
+    source = nine.ScopedVision(atlas=tmp_path, authority=nine.AUTHORITY, symbol='ETHUSDT', opener=opener)
+    assert [(row['key'], row['size']) for row in source.discover(now_ms=START+2*DAY)] == [
+        (first, 23), (second, 24),
+    ]
+    assert len(queries) == 3
 
 
 def test_scoped_listing_default_opener_blocks_redirect(tmp_path, monkeypatch):

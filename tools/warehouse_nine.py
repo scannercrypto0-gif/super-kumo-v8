@@ -90,8 +90,8 @@ class ScopedVision(VisionHTTP):
                  'NINE_ARCHIVE_HOLDOUT')
         response = super().open(url, headers)
         if listing:
-            declared = response.headers.get('Content-Type')
-            if declared and declared.partition(';')[0].strip().lower() not in {'application/xml', 'text/xml'}:
+            declared = response.headers.get('Content-Type', '')
+            if declared.partition(';')[0].strip().lower() not in {'application/xml', 'text/xml'}:
                 response.close()
                 raise ValueError('LIST_XML_UNSAFE')
         return response
