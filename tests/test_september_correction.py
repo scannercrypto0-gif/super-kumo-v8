@@ -10,6 +10,7 @@ from aql.warehouse import september_correction as sc
 from aql.warehouse.engine import parse_archive
 from aql.warehouse.storage import seal
 from tests.test_warehouse import fixture, warehouse
+from tests.test_eth_legacy_metadata import legacy_metadata, retain_pair
 
 
 def pack(csv):
@@ -474,7 +475,7 @@ def test_eth_exact_derivation_ingest_and_native_readback(tmp_path, eth_source):
     assert ledger['source_archives'][0]['publisher_zip_sha256'] == sc.ETH_ZIP_PIN
 
 
-def test_legacy_eth_trial_adopts_verified_august_without_rewriting(tmp_path, eth_source):
+def test_legacy_eth_trial_adopts_verified_august_without_rewriting(tmp_path, eth_source, monkeypatch, legacy_metadata):
     from aql.warehouse.resume import BackfillProgress, PROGRESS
     from aql.warehouse.runner import catalog_index
     from tools import warehouse_nine as nine
@@ -492,10 +493,11 @@ def test_legacy_eth_trial_adopts_verified_august_without_rewriting(tmp_path, eth
         target.import_archive(raw, checksum, august_key, observed_ms=august_end)
         target.write_once(f'raw/{sc.ETH_ZIP_PIN}.zip', september)
         target.write_once(f'raw/{sc.ETH_CHECKSUM_PIN}.CHECKSUM', manifest)
-        target.document('quarantine', legacy_eth_rejection())
-        target.document('quarantine', dict(key=sc.ETH_KEY, reason='NATIVE_TIME_OR_MARKET_FIELDS',
-            native_diagnostic=dict(source_zip_sha256=sc.ETH_ZIP_PIN,
-                                   checksum_sha256=sc.ETH_CHECKSUM_PIN)))
+        other = target.document('quarantine', legacy_eth_rejection())
+        failure = dict(key=sc.ETH_KEY, reason='NATIVE_TIME_OR_MARKET_FIELDS',
+                       native_diagnostic=dict(source_zip_sha256=sc.ETH_ZIP_PIN,
+                                              checksum_sha256=sc.ETH_CHECKSUM_PIN))
+        target.document('quarantine', failure)
         target.rebuild_registry()
     private = tmp_path / 'private'
     private.mkdir()
@@ -503,6 +505,9 @@ def test_legacy_eth_trial_adopts_verified_august_without_rewriting(tmp_path, eth
     assert not target.path(PROGRESS).exists()
     assert len(list(target.path('bars').glob('*.sqlite'))) == 15
     assert len(list(target.path('catalog/registry').glob('event-*.json'))) == 3
+    source, = catalog_index(target)[august_key]
+    listing, historical = legacy_metadata(target, source, failure, other.stem)
+    retain_pair(target, monkeypatch, listing, historical)
     before = {p: seal(p.read_bytes()) for p in target._owned_paths() if p.is_file()}
 
     class RetainedPublisher:
@@ -515,6 +520,16 @@ def test_legacy_eth_trial_adopts_verified_august_without_rewriting(tmp_path, eth
 
         def acquire(self, *_args, **_kwargs):
             pytest.fail('retained August archive must not be downloaded')
+
+    extra = target.path('catalog/' + 'a' * 64 + '.json')
+    extra.write_bytes(b'{}')
+    blocked = nine.execute(tmp_path, mode='trial', factory=warehouse,
+                           source_factory=lambda **_: RetainedPublisher(),
+                           free_space=lambda _: 2 * nine.RESERVE_BYTES, now_ms=sc.END)
+    assert blocked['status'] == 'STOP' and blocked['reason'] == 'BACKFILL_TRIAL_PROGRESS_REQUIRED'
+    assert not target.path(PROGRESS).exists()
+    assert {p: seal(p.read_bytes()) for p in before} == before
+    extra.unlink()  # Remove the synthetic test injection only.
 
     result = nine.execute(tmp_path, mode='trial', factory=warehouse,
                           source_factory=lambda **_: RetainedPublisher(),
