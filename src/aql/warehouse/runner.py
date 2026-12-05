@@ -117,6 +117,9 @@ def run(warehouse, source, *, now_ms, archive_limit=12, daily_only=False, rechec
         snapshot = dict(schema='aql.warehouse.source-listing.v1', observed_ms=now_ms,
                         archives=listing, authority=source.authority,
                         source_class='RETROSPECTIVE_NON_PIT')
+        listing_evidence = getattr(source, 'listing_evidence', None)
+        if document_gaps and listing_evidence is not None:
+            snapshot.update(listing_evidence)
         listing_pin = warehouse.document('catalog', snapshot).stem
         if document_gaps:
             checkpoint_discovery(warehouse, gap_phase, listing_pin)
@@ -245,6 +248,8 @@ def run(warehouse, source, *, now_ms, archive_limit=12, daily_only=False, rechec
                       history_scope='FIRST_ROW_OF_EARLIEST_LISTED_ARCHIVE_TO_LAST_PUBLISHED_CLOSED_PERIOD',
                       daily_scheduler='NOT_MODIFIED_BY_RUNNER')
         if document_gaps:
+            if listing_evidence is not None:
+                report.update(listing_evidence)
             report['gap_phase'] = gap_phase
             from .gap_registry import publish
             report['gap_registry_sha256'] = publish(warehouse, report, complete=exhausted)

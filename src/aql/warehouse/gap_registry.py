@@ -148,6 +148,18 @@ def acquisition(store, pin, records):
     need(listing['schema'] == 'aql.warehouse.source-listing.v1'
          and isinstance(listing['authority'], dict)
          and 0 < listing['observed_ms'] <= HOLDOUT_START_MS, 'GAP_REGISTRY_LISTING_IDENTITY')
+    listing_custody = {}
+    if {'listing_source', 'listing_authority_sha256'} & listing.keys():
+        from .source import LIST_HOST
+        from tools.warehouse_nine import LISTING_AUTHORITY
+
+        expected = seal(canonical(LISTING_AUTHORITY))
+        need(listing.get('listing_source') == LIST_HOST
+             and listing.get('listing_authority_sha256') == expected
+             and evidence.get('listing_authority_sha256') == expected, 'GAP_REGISTRY_LISTING_AUTHORITY')
+        listing_custody = dict(listing_source=LIST_HOST, listing_authority_sha256=expected)
+    else:
+        need('listing_authority_sha256' not in evidence, 'GAP_REGISTRY_LISTING_AUTHORITY')
     archives = listing['archives']
     bounds = {}
     for item in archives:
@@ -183,7 +195,7 @@ def acquisition(store, pin, records):
                 failure_sha256s=evidence['failure_sha256s'], discovery_failure_sha256=discovery_pin,
                 exhausted=exhausted,
                 start_ms=min(left for left, _ in bounds.values()),
-                end_ms=max(right for _, right in bounds.values()))
+                end_ms=max(right for _, right in bounds.values()), **listing_custody)
 
 
 def acquire_evidence(store, report, records):
@@ -194,6 +206,9 @@ def acquire_evidence(store, report, records):
                 acquisition_plan_exhausted=report['acquisition_plan_exhausted'],
                 discovery_failure_sha256=report.get('discovery_failure_sha256'),
                 failure_sha256s=[seal(canonical(failure)) for failure in report['failures']])
+    listing = sealed_object(store, 'catalog', body['listing_sha256'])
+    if 'listing_authority_sha256' in listing:
+        body['listing_authority_sha256'] = listing['listing_authority_sha256']
     return store.document('receipts', body).stem
 
 
