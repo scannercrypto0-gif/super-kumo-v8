@@ -112,6 +112,15 @@ def verified_legacy_eth_index(warehouse, catalog_index, marker):
          and policy.stat().st_nlink == 1 and policy.read_bytes() == expected
          and warehouse.path('catalog/writer.lock').is_file(), error)
 
+    directories = {*LAYOUT, 'catalog/registry'}
+    owned = {}
+    for path in warehouse._owned_paths():
+        name = path.relative_to(warehouse.root).as_posix()
+        if path.is_dir():
+            need(name in directories, error)
+        else:
+            need(path.is_file() and path.stat().st_nlink == 1, error)
+            owned[name] = path
     index = catalog_index(warehouse)
     need(index and all(archive_window(key, symbol=warehouse.symbol)[1] <= HOLDOUT_START_MS
                        for key in index), error)
@@ -142,13 +151,7 @@ def verified_legacy_eth_index(warehouse, catalog_index, marker):
             section = 'quarantine' if event['event_type'] == 'SOURCE_REJECTED_QUARANTINED' else 'receipts'
             allowed.add(f"{section}/{event['evidence_sha256']}.json")
 
-    directories = {*LAYOUT, 'catalog/registry'}
-    for path in warehouse._owned_paths():
-        name = path.relative_to(warehouse.root).as_posix()
-        if path.is_dir():
-            need(name in directories, error)
-            continue
-        need(path.is_file() and path.stat().st_nlink == 1, error)
+    for name, path in owned.items():
         if name in allowed or name in raw:
             continue
         if re.fullmatch(r'bars/[0-9]{4}-[0-9]{2}-[0-9]{2}\.sqlite', name):
