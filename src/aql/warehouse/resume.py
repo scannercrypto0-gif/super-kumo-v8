@@ -1,13 +1,14 @@
 """Per-symbol checkpoints derived from committed source receipts."""
 
 import os
+import re
 from contextlib import contextmanager
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
-from .commit import atomic_state, read_state, remove_scratch, state_bytes
+from .commit import INTENT, atomic_state, read_state, remove_scratch, state_bytes
 from .source import VisionHTTP, archive_window
-from .storage import LAYOUT, durable_replace, need, safe, sync_directory
+from .storage import LAYOUT, canonical, durable_replace, need, safe, sync_directory
 
 PROGRESS = 'catalog/backfill-progress.json'
 
@@ -90,12 +91,59 @@ def validate_bootstrap_layout(warehouse):
                  and entry.stat().st_nlink == 1, 'BACKFILL_TRIAL_PROGRESS_REQUIRED')
 
 
+def verified_legacy_eth_index(warehouse, catalog_index, marker):
+    """Verify owner-approved legacy ETH custody without recovery or mutation."""
+    from .registry import snapshot
+    from tools.atlas_holdout import HOLDOUT_START_MS
+
+    error = 'BACKFILL_TRIAL_PROGRESS_REQUIRED'
+    need(not any(path.exists() for path in (
+        marker, warehouse.path(INTENT), warehouse.path(PROGRESS), warehouse.path(PROGRESS + '.tmp'),
+    )), error)
+    # Avoid creating missing layout, lock or policy files before restoring progress.
+    need(all(warehouse.path(name).is_dir() for name in LAYOUT), error)
+    policy = warehouse.path('catalog/warehouse-policy.json')
+    expected = canonical(dict(schema='aql.warehouse.policy.v1', root=str(warehouse.root),
+                              cap=warehouse.cap, reserve=warehouse.reserve))
+    need(policy.is_file() and policy.stat().st_size == len(expected)
+         and policy.stat().st_nlink == 1 and policy.read_bytes() == expected
+         and warehouse.path('catalog/writer.lock').is_file(), error)
+
+    digest = r'[0-9a-f]{64}'
+    paths = (
+        r'catalog/(?:writer\.lock|warehouse-policy\.json)',
+        rf'catalog/{digest}(?:\.derivation|\.gap-contract|\.gap-registry)?\.json',
+        rf'catalog/registry/(?:event-[0-9]{{12}}|checkpoint-[0-9]{{12}}|snapshot-{digest})\.json',
+        r'catalog/gap-registry\.current',
+        rf'raw/{digest}\.(?:zip|CHECKSUM)',
+        r'bars/[0-9]{4}-[0-9]{2}-[0-9]{2}\.sqlite',
+        rf'(?:receipts|quarantine)/{digest}\.json',
+        rf'receipts/{digest}\.gap-registry\.txt',
+    )
+    directories = {*LAYOUT, 'catalog/registry'}
+    for path in warehouse._owned_paths():
+        name = path.relative_to(warehouse.root).as_posix()
+        need(name in directories if path.is_dir() else
+             path.is_file() and path.stat().st_nlink == 1
+             and any(re.fullmatch(pattern, name) for pattern in paths), error)
+    index = catalog_index(warehouse)
+    need(index and all(archive_window(key, symbol=warehouse.symbol)[1] <= HOLDOUT_START_MS
+                       for key in index), error)
+    # Read-only snapshot verifies the existing event chain, source and checksum
+    # hashes, and physical row lineage. Synchronization is deliberately disabled.
+    snapshot(warehouse, synchronize=False)
+    return index
+
+
 @contextmanager
-def backfill_writer(warehouse, catalog_index, *, trial=False, admission_check=None):
+def backfill_writer(warehouse, catalog_index, *, trial=False, admission_check=None, adopt_legacy_eth=False):
     if trial:
         marker, body = bootstrap_paths(warehouse)
 
+    adopted_index = None
+
     def admit(exists, *, under_lock=False):
+        nonlocal adopted_index
         if admission_check is not None:
             admission_check(warehouse)
         if warehouse.path(PROGRESS).exists():
@@ -106,8 +154,14 @@ def backfill_writer(warehouse, catalog_index, *, trial=False, admission_check=No
         if marker.exists():
             need(read_state(marker, 'BACKFILL_BOOTSTRAP_INVALID') == body,
                  'BACKFILL_BOOTSTRAP_INVALID')
+        elif exists:
+            need(adopt_legacy_eth and warehouse.symbol == 'ETHUSDT'
+                 and safe(warehouse.base_root / 'catalog/writer.lock').is_file(),
+                 'BACKFILL_TRIAL_PROGRESS_REQUIRED')
+            if under_lock:
+                adopted_index = verified_legacy_eth_index(warehouse, catalog_index, marker)
+            return
         else:
-            need(not exists, 'BACKFILL_TRIAL_PROGRESS_REQUIRED')
             prepare_bootstrap(marker, body)
         if exists:
             validate_bootstrap_layout(warehouse)
@@ -117,8 +171,10 @@ def backfill_writer(warehouse, catalog_index, *, trial=False, admission_check=No
 
     with warehouse.writer(admission=admit):
         checkpoint = BackfillProgress(warehouse)
-        index = catalog_index(warehouse)
+        index = adopted_index if adopted_index is not None else catalog_index(warehouse)
         checkpoint.refresh(index)
+        if adopted_index is not None:
+            BackfillProgress(warehouse).validate(index)
         if trial and marker.exists():
             need(read_state(marker, 'BACKFILL_BOOTSTRAP_INVALID') == body,
                  'BACKFILL_BOOTSTRAP_INVALID')

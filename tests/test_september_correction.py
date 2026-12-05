@@ -472,3 +472,57 @@ def test_eth_exact_derivation_ingest_and_native_readback(tmp_path, eth_source):
     assert ledger['missing_candles'] == 420
     assert ledger['source_archives'][0]['anomaly']['native_csv_line'] == 8160
     assert ledger['source_archives'][0]['publisher_zip_sha256'] == sc.ETH_ZIP_PIN
+
+
+def test_legacy_eth_trial_adopts_verified_august_without_rewriting(tmp_path, eth_source):
+    from aql.warehouse.resume import BackfillProgress, PROGRESS
+    from aql.warehouse.runner import catalog_index
+    from tools import warehouse_nine as nine
+
+    root = tmp_path / 'DataWarehouse'
+    with warehouse(root).writer():
+        pass
+    target = warehouse(root, symbol=sc.ETH_SYMBOL)
+    august_key = sc.ETH_KEY.replace('2017-09', '2017-08')
+    august_end = sc.START
+    august_start = august_end - 31 * 86_400_000
+    raw, checksum = fixture(start=august_end - 21360 * 60000, key=august_key, count=21360)
+    september, manifest, _ = eth_source
+    with target.writer():
+        target.import_archive(raw, checksum, august_key, observed_ms=august_end)
+        target.write_once(f'raw/{sc.ETH_ZIP_PIN}.zip', september)
+        target.write_once(f'raw/{sc.ETH_CHECKSUM_PIN}.CHECKSUM', manifest)
+        target.document('quarantine', legacy_eth_rejection())
+        target.document('quarantine', dict(key=sc.ETH_KEY, reason='NATIVE_TIME_OR_MARKET_FIELDS',
+            native_diagnostic=dict(source_zip_sha256=sc.ETH_ZIP_PIN,
+                                   checksum_sha256=sc.ETH_CHECKSUM_PIN)))
+        target.rebuild_registry()
+    private = tmp_path / 'private'
+    private.mkdir()
+    (private / 'warehouse-gap-authority.json').write_bytes(nine.canonical(nine.AUTHORITY))
+    assert not target.path(PROGRESS).exists()
+    assert len(list(target.path('bars').glob('*.sqlite'))) == 15
+    assert len(list(target.path('catalog/registry').glob('event-*.json'))) == 3
+    before = {p: seal(p.read_bytes()) for p in target._owned_paths() if p.is_file()}
+
+    class RetainedPublisher:
+        authority = nine.AUTHORITY
+        symbol = sc.ETH_SYMBOL
+
+        def discover(self, *, now_ms):
+            assert now_ms >= august_end
+            return [dict(key=august_key, size=len(raw), start_ms=august_start, end_ms=august_end)]
+
+        def acquire(self, *_args, **_kwargs):
+            pytest.fail('retained August archive must not be downloaded')
+
+    result = nine.execute(tmp_path, mode='trial', factory=warehouse,
+                          source_factory=lambda **_: RetainedPublisher(),
+                          free_space=lambda _: 2 * nine.RESERVE_BYTES, now_ms=sc.END)
+    assert result['status'] == 'PASS', result.get('reason')
+    assert result['symbol_reports'][0]['one_minute_rows'] == 21360
+    assert result['symbol_reports'][0]['documented_eth_anomaly_records'] == 2
+    progress = BackfillProgress(target)
+    assert progress.last['2017-08']['key'] == august_key
+    progress.validate(catalog_index(target))
+    assert {p: seal(p.read_bytes()) for p in before} == before

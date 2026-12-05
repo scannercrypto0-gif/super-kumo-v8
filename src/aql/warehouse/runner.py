@@ -101,7 +101,8 @@ def run(warehouse, source, *, now_ms, archive_limit=12, daily_only=False, rechec
     need(not document_gaps or (warehouse.symbol != DEFAULT_SYMBOL and admission_check is not None),
          'GAP_ACQUISITION_SCOPE')
     with backfill_writer(warehouse, catalog_index, trial=trial,
-                         admission_check=admission_check) as (checkpoint, index):
+                         admission_check=admission_check,
+                         adopt_legacy_eth=document_gaps and gap_phase == 'trial') as (checkpoint, index):
         if document_gaps:
             from .gap_registry import checkpoint_discovery, lock_contract, record_discovery_failure
             lock_contract(warehouse)
