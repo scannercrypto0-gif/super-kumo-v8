@@ -235,7 +235,7 @@ def run(warehouse, source, *, now_ms, archive_limit, daily_only=False,
                 need(seal(raw) == c['source_zip_sha256'], 'RETAINED_RAW_CORRUPT')
                 checksum = warehouse.path(f"raw/{c['checksum_sha256']}.CHECKSUM").read_bytes()
                 result = warehouse.import_archive(raw, checksum, item['key'],
-                    observed_ms=c['observed_ms'], derivation=c.get('derivation'), preserve_shards=allow_native_anomaly)
+                    observed_ms=c['observed_ms'], derivation=c.get('derivation'))
                 results.append(result)
                 event(dict(event='RETAINED_ARCHIVE_RECONCILED', **result))
                 return
@@ -285,7 +285,7 @@ def run(warehouse, source, *, now_ms, archive_limit, daily_only=False,
                         return
                 stage = 'IMPORT'
                 result = warehouse.import_archive(raw, checksum, item['key'],
-                                                  observed_ms=imported_at, preserve_shards=allow_native_anomaly)
+                                                  observed_ms=imported_at)
                 results.append(result)
                 c = json.loads(warehouse.path(f"catalog/{result['source_sha256']}.json").read_bytes())
                 index.setdefault(item['key'], []).append(c)

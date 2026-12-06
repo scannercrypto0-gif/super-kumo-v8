@@ -14,8 +14,8 @@ START, END = archive_window(KEY, symbol=SYMBOL)
 MINUTE = 60_000
 
 
-def archive(observations):
-    name = KEY.rsplit('/', 1)[1]
+def archive(observations, *, key=KEY):
+    name = key.rsplit('/', 1)[1]
     output = BytesIO()
     with ZipFile(output, 'w') as source:
         source.writestr(name[:-4] + '.csv', ''.join(
@@ -200,12 +200,35 @@ def test_whole_file_excluded_and_no_rows_ingested(tmp_path, monkeypatch, catalog
                                   native_anomaly_id=result['anomaly_id'])
 
 
+def synthetic_vision(data, monkeypatch):
+    import socket
+
+    from aql.warehouse.source import VisionHTTP
+
+    class SyntheticVision(VisionHTTP):
+        def discover(self, *, now_ms):
+            return [dict(key=key, start_ms=archive_window(key, symbol=SYMBOL)[0],
+                         end_ms=archive_window(key, symbol=SYMBOL)[1], size=len(values[0]))
+                    for key, values in data.items()]
+
+        def acquire(self, warehouse, key, **kwargs):
+            payload, check = data[key]
+            return warehouse.write_once(f'raw/{seal(payload)}.zip', payload), check
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError('network disabled')
+
+    monkeypatch.setattr(socket, 'socket', forbidden)
+    return SyntheticVision(authority=dict(bulk_download_ref='synthetic',
+                             source_rights_ref='synthetic', network_permission_ref='synthetic'),
+                             symbol=SYMBOL, opener=forbidden)
+
+
 @pytest.mark.parametrize('resilient', [False, True])
 def test_runner_preserves_shard_parks_rows_and_continues(tmp_path, monkeypatch, resilient):
     from aql.warehouse import gap_registry
     from aql.warehouse.engine import HistoricalWarehouse
     from aql.warehouse.runner import run
-    from aql.warehouse.source import VisionHTTP
 
     raw, checksum = one_bad_archive()
     pin_fixture(monkeypatch, raw, checksum)
@@ -224,24 +247,7 @@ def test_runner_preserves_shard_parks_rows_and_continues(tmp_path, monkeypatch, 
     second_check = f'{seal(second_raw)}  {name}\n'.encode()
     data = {KEY: (raw, checksum), second_key: (second_raw, second_check)}
 
-    class SyntheticVision(VisionHTTP):
-        def discover(self, *, now_ms):
-            return [dict(key=key, start_ms=archive_window(key, symbol=SYMBOL)[0],
-                         end_ms=archive_window(key, symbol=SYMBOL)[1], size=len(values[0]))
-                    for key, values in data.items()]
-
-        def acquire(self, warehouse, key, **kwargs):
-            payload, check = data[key]
-            return warehouse.write_once(f'raw/{seal(payload)}.zip', payload), check
-
-    def forbidden(*args, **kwargs):
-        raise AssertionError('network disabled')
-
-    import socket
-    monkeypatch.setattr(socket, 'socket', forbidden)
-    source = SyntheticVision(authority=dict(bulk_download_ref='synthetic',
-                             source_rights_ref='synthetic', network_permission_ref='synthetic'),
-                             symbol=SYMBOL, opener=forbidden)
+    source = synthetic_vision(data, monkeypatch)
     shard = store.path(store._shard_name(START))
     before = shard.read_bytes(), shard.stat().st_mtime_ns, shard.stat().st_ino
     result = run(store, source, now_ms=second_end, continue_on_source_error=resilient,
@@ -357,3 +363,42 @@ def test_rederived_evidence_mismatch_refuses(tmp_path, monkeypatch):
         policy.process(store, raw, checksum, KEY, END)
     with pytest.raises(ValueError, match='NATIVE_ANOMALY_REDERIVATION_MISMATCH'):
         policy.verify_registered(store, raw, checksum, KEY, END + 1)
+
+
+@pytest.mark.parametrize('resilient', [False, True])
+def test_healthy_vision_archive_completes_existing_partial_shard(tmp_path, monkeypatch, resilient):
+    from contextlib import closing
+    import sqlite3
+
+    from aql.warehouse.engine import HistoricalWarehouse
+    from aql.warehouse.runner import run
+
+    monthly_key = KEY.replace('2018-02', '2018-03')
+    daily_key = monthly_key.replace('/monthly/', '/daily/').replace('2018-03.zip', '2018-03-01.zip')
+    start, end = archive_window(monthly_key, symbol=SYMBOL)
+    _, day_end = archive_window(daily_key, symbol=SYMBOL)
+    first = (start, start + MINUTE - 1, 2)
+    second = (start + MINUTE, start + 2 * MINUTE - 1, 2)
+    raw, checksum = archive([first], key=daily_key)
+    store = HistoricalWarehouse(tmp_path, reserve=0, test_root=True, symbol=SYMBOL)
+    with store.writer():
+        store.import_archive(raw, checksum, daily_key, observed_ms=day_end)
+
+    shard = store.path(store._shard_name(start))
+
+    def stored_bytes():
+        with closing(sqlite3.connect(shard.as_uri() + '?mode=ro&immutable=1', uri=True)) as db:
+            db.text_factory = bytes
+            return db.execute('SELECT * FROM finalized_bars ORDER BY open_ms').fetchall()
+
+    before = stored_bytes()
+    assert len(before) == 1
+    source = synthetic_vision({monthly_key: archive([first, second], key=monthly_key)}, monkeypatch)
+    result = run(store, source, now_ms=end, continue_on_source_error=resilient,
+                 document_gaps=not resilient, admission_check=None if resilient else lambda _: None)
+    assert result['status'] == 'BOUNDED_RUN_FINISHED'
+    assert result['failures'] == []
+    assert result['this_run'][0]['inserted_rows'] == 1
+    after = stored_bytes()
+    assert len(after) == 2
+    assert after[:1] == before

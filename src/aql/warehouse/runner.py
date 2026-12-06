@@ -189,7 +189,7 @@ def run(warehouse, source, *, now_ms, archive_limit=12, daily_only=False, rechec
                 # Reconcile only missing committed rows from the verified original.
                 result = warehouse.import_archive(raw, checksum, item['key'],
                                                    observed_ms=c['observed_ms'],
-                                                   derivation=c.get('derivation'), preserve_shards=allow_native_anomaly)
+                                                   derivation=c.get('derivation'))
                 results.append(result)
                 if progress: progress(dict(event='RETAINED_ARCHIVE_RECONCILED',**result))
                 continue
@@ -213,8 +213,7 @@ def run(warehouse, source, *, now_ms, archive_limit=12, daily_only=False, rechec
                     if item['key'] == ETH_KEY and seal(raw) == ETH_ZIP_PIN:
                         raw, checksum, derivation = prepare_eth_archive(warehouse, raw, checksum)
                 result = warehouse.import_archive(raw, checksum, item['key'],
-                                                  observed_ms=imported_at, derivation=derivation,
-                                                  preserve_shards=allow_native_anomaly)
+                                                  observed_ms=imported_at, derivation=derivation)
                 results.append(result)
                 record = json.loads(warehouse.path(f"catalog/{result['source_sha256']}.json").read_bytes())
                 index.setdefault(item['key'],[]).append(record)
