@@ -24,6 +24,11 @@ MAX_CSV = 32 * 1024 * 1024
 
 
 def parse_archive(raw, checksum, key, observed_ms, *, symbol=DEFAULT_SYMBOL):
+    rows, metadata, _ = _parse_archive(raw, checksum, key, observed_ms, symbol=symbol)
+    return rows, metadata
+
+
+def _parse_archive(raw, checksum, key, observed_ms, *, symbol, census_time_defects=False):
     m = archive_key_pattern(symbol).fullmatch(key)
     need(m is not None and len(raw) <= MAX_ZIP, 'ARCHIVE_BOUND_OR_KEY')
     start, end = archive_window(key, symbol=symbol)
@@ -45,7 +50,7 @@ def parse_archive(raw, checksum, key, observed_ms, *, symbol=DEFAULT_SYMBOL):
     except (BadZipFile, RuntimeError, EOFError) as exc:
         raise ValueError('ZIP_CORRUPT') from exc
     unit = 1000 if start >= 1735689600000 else 1
-    rows, previous = [], None
+    rows, defects, previous = [], [], None
     for number, record in enumerate(csv.reader(StringIO(member.decode('utf-8-sig')), strict=True), 1):
         need(number <= 44640 and len(record) == 12, 'NATIVE_ROW_BOUND_OR_SCHEMA')
         try:
@@ -53,9 +58,17 @@ def parse_archive(raw, checksum, key, observed_ms, *, symbol=DEFAULT_SYMBOL):
             auxiliary = [Decimal(record[i]) for i in (7, 9, 10, 11)]
         except (ValueError, InvalidOperation) as exc:
             raise ValueError('NATIVE_MARKET_FIELDS') from exc
-        need(opened % (MINUTE * unit) == 0 and closed == opened + MINUTE * unit - 1
+        predicates = []
+        if closed != opened + MINUTE * unit - 1:
+            predicates.append('close')
+        if opened % (MINUTE * unit):
+            predicates.append('offgrid')
+        need((census_time_defects or not predicates)
              and start * unit <= opened < end * unit and trades >= 0
              and all(x.is_finite() and x >= 0 for x in auxiliary), 'NATIVE_TIME_OR_MARKET_FIELDS')
+        if census_time_defects:
+            need(start * unit <= closed < end * unit, 'NATIVE_TIME_OR_MARKET_FIELDS')
+            need(opened % unit == 0, 'NATIVE_OPEN_TIMESTAMP_PRECISION')
         opened //= unit
         need(previous is None or opened > previous, 'NATIVE_DUPLICATE_OR_ORDER')
         previous = opened
@@ -67,12 +80,28 @@ def parse_archive(raw, checksum, key, observed_ms, *, symbol=DEFAULT_SYMBOL):
         row = dict(symbol=symbol, interval='1m', open_ms=opened, final=True,
                    **dict(zip(('o', 'h', 'l', 'c', 'v'), record[1:6])),
                    source_sha256=seal(canonical(normalized)), available_at_ms=observed_ms)
-        projected = project_finalized_1m([row], '1m', source_class='RETROSPECTIVE_NON_PIT')
-        rows.append(projected)
-    need(rows, 'EMPTY_ARCHIVE')
+        if predicates:
+            try:
+                o, h, l, c, v = (Decimal(row[name]) for name in ('o', 'h', 'l', 'c', 'v'))
+            except InvalidOperation as exc:
+                raise ValueError('INVALID_DECIMAL') from exc
+            need(v.is_finite() and v >= 0, 'INVALID_DECIMAL')
+            need(l <= min(o, c) <= max(o, c) <= h, 'OHLC_INVALID')
+            defects.append((opened, '|'.join(predicates)))
+        else:
+            rows.append(project_finalized_1m([row], '1m', source_class='RETROSPECTIVE_NON_PIT'))
+    need(rows or defects, 'EMPTY_ARCHIVE')
     return rows, dict(member_sha256=seal(member), member_bytes=len(member),
                       period_start_ms=start, period_end_ms=end,
-                      timestamp_unit='us' if unit == 1000 else 'ms')
+                      timestamp_unit='us' if unit == 1000 else 'ms'), defects
+
+
+def parse_receipted_archive(warehouse, raw, checksum, receipt):
+    if 'native_anomaly_id' in receipt:
+        from .native_anomaly import receipt_rows
+        return receipt_rows(warehouse, raw, checksum, receipt)
+    return parse_archive(raw, checksum, receipt['key'], receipt['observed_ms'],
+                         symbol=warehouse.symbol)
 
 
 class HistoricalWarehouse(Warehouse):
@@ -100,7 +129,8 @@ class HistoricalWarehouse(Warehouse):
         finally:
             store.close()
 
-    def import_archive(self, raw, checksum, key, *, observed_ms, derivation=None, source_context=None):
+    def import_archive(self, raw, checksum, key, *, observed_ms, derivation=None,
+                       source_context=None, preserve_shards=False):
         need(source_context is None or (type(source_context) is dict and not source_context), 'SOURCE_CONTEXT_SCOPE')
         from .registry import history
         need(self.locked, 'WRITER_LOCK_REQUIRED')
@@ -108,7 +138,8 @@ class HistoricalWarehouse(Warehouse):
         history(self, recover=True)
         try:
             return self._import_archive(raw, checksum, key, observed_ms=observed_ms,
-                                        derivation=derivation, source_context=source_context)
+                                        derivation=derivation, source_context=source_context,
+                                        preserve_shards=preserve_shards)
         except (ValueError, OSError) as exc:
             if self.path(INTENT).exists():
                 raise
@@ -125,9 +156,12 @@ class HistoricalWarehouse(Warehouse):
                 pass
             raise
 
-    def _import_archive(self, raw, checksum, key, *, observed_ms, derivation=None, source_context=None):
+    def _import_archive(self, raw, checksum, key, *, observed_ms, derivation=None,
+                        source_context=None, native_anomaly_id=None, preserve_shards=False):
         need(self.locked, 'WRITER_LOCK_REQUIRED')
-        rows, meta = parse_archive(raw, checksum, key, observed_ms, symbol=self.symbol)
+        rows, meta = parse_receipted_archive(self, raw, checksum, dict(
+            key=key, observed_ms=observed_ms, **(
+                {'native_anomaly_id': native_anomaly_id} if native_anomaly_id else {})))
         if derivation is not None:
             from .september_correction import verify_derivative
             derivation = verify_derivative(self,raw,checksum,key,derivation)
@@ -160,6 +194,8 @@ class HistoricalWarehouse(Warehouse):
                     if existing and min(existing) < row['open_ms'] < max(existing):
                         repaired_internal += 1
                     additions.append(row)
+            if (native_anomaly_id or preserve_shards) and additions:
+                need(not self.path(self._shard_name(day)).exists(), 'NATIVE_ANOMALY_SHARD_CHANGED')
             plans.append((day, additions))
         # Validate all source conflicts BEFORE committing any shards.
         self.write_once(f'raw/{pin}.zip', raw)
@@ -205,6 +241,8 @@ class HistoricalWarehouse(Warehouse):
             body.update(source_kind='OWNER_AUTHORIZED_DERIVATIVE', derivation=derivation,
                         publisher_integrity='ORIGINAL_PINNED_DERIVATIVE_LOCAL_CHECKSUM',
                         original_source_zip_sha256=derivation['original_zip_sha256'])
+        if native_anomaly_id:
+            body['native_anomaly_id'] = native_anomaly_id
         body['receipt_sha256'] = seal(canonical(body))
         result = dict(status='ARCHIVE_IMPORTED', key=key, source_sha256=pin,
                       source_rows=len(rows), inserted_rows=sum(len(x[1]) for x in plans),
@@ -219,7 +257,8 @@ class HistoricalWarehouse(Warehouse):
                           policy_ref='SEALED_SOURCE_REPLAY')
         receipt = committed_receipt if previously_committed else body
         atomic_state(self, INTENT, dict(symbol=self.symbol, receipt=receipt,
-                                       result=result, shards=shards))
+                                       result=result, shards=shards, **(
+                                           {'preserve_shards': True} if preserve_shards else {})))
         recover_archive(self)
         if source_context is not None:
             # Exact native-validated bytes in memory; optional consumers need no
