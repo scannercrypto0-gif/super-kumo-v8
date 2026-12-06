@@ -31,7 +31,15 @@ Paths never enter the output. Each supplied input includes its actual byte diges
 
 Overall precedence is `FAILED`, `HELD`, `STALE`, `UNKNOWN`, then `HEALTHY_PROGRESS` or `EXPECTED_WAIT`. An untrusted clock suppresses progress and expected-wait claims. The MCP request-time reader keeps the five-minute TTL, pinned manifest/snapshot checks and clock rollback/drift rules. An expired early snapshot becomes `STALE`; a held lane remains `HELD`. Host attestation and trading authority are always false/none.
 
-The strict six-input full pilot remains unchanged. Its manifest schema and snapshot schema cannot be mixed with EARLY_OBSERVATION. Both profiles expose only the existing fixed read-only MCP tools and four resources; neither adds a listener, network route, arbitrary file read or write tool.
+Read `mcp_readback.snapshot_freshness` for the age of an individual monitor cycle.
+It comes from `request_freshness.snapshot_status` in the pinned MCP response. With
+a trusted clock, ages from zero through 300,000 ms inclusive are `FRESH`; older
+snapshots are `STALE`. Missing or untrusted time evidence yields `UNKNOWN`.
+`mcp_readback.status` still reports aggregate lane health. A new snapshot can be
+`FRESH` while reporting an expired or incomplete source as `STALE`. Neither field
+grants operational acceptance.
+
+The strict six-input full pilot retains its existing lane health rules. Its manifest schema and snapshot schema cannot be mixed with EARLY_OBSERVATION. Both profiles expose only the existing fixed read-only MCP tools and four resources; neither adds a listener, network route, arbitrary file read or write tool.
 
 ## Fixture verification
 

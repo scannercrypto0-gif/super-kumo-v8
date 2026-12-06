@@ -34,6 +34,7 @@ def test_actual_stdio_and_restart_sequence(tmp_path):
     assert [r['sequence'] for r in first]==[0,1]
     assert first[0]['mcp_readback']['tools']==2 and first[0]['mcp_readback']['resources']==4
     assert first[0]['mcp_readback']['writes_refused']
+    assert first[0]['mcp_readback']['snapshot_freshness']=='FRESH'
     assert first[0]['state']=='UNKNOWN'  # empty inputs never become healthy
     again=op.monitor(c,cycles=1,now=lambda:now[0]+300000,wait=wait)
     assert again[0]['sequence']==2

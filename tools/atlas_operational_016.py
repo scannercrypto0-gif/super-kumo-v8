@@ -133,8 +133,11 @@ def stdio_readback(root,result):
                   'MONITOR_STDIO_REFUSAL')
     early.require(len(responses[1]['result']['tools'])==2 and len(responses[2]['result']['resources'])==4,
                   'MONITOR_MCP_CONTRACT')
+    health=responses[3]['result']['structuredContent']
+    snapshot_freshness=health.get('request_freshness',{}).get('snapshot_status','UNKNOWN')
+    early.require(snapshot_freshness in {'FRESH','STALE','UNKNOWN'},'MONITOR_MCP_FRESHNESS')
     return dict(transport='ACTUAL_FINITE_STDIO_PER_REFRESH',tools=2,resources=4,
-        status=responses[3]['result']['structuredContent']['status'],
+        status=health['status'],snapshot_freshness=snapshot_freshness,
         response_sha256=wd.digest(child.stdout.encode()),writes_refused=True,arbitrary_reads_refused=True)
 
 
