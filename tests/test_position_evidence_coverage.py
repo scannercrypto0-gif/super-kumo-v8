@@ -37,8 +37,8 @@ def test_missing_evidence_is_distinct_from_verified_empty(tmp_path):
     empty = check(census, journal_path=path, snapshots=[], opportunities=[])
     assert {output['status'] for output in empty.values()} == {'AVAILABLE'}
     assert {output['reason'] for output in empty.values()} == {
-        'VERIFIED_EMPTY_MARK_CENSUS', 'VERIFIED_EMPTY_JOURNAL',
-        'VERIFIED_EMPTY_OPPORTUNITY_CENSUS',
+        'MATCHED_EMPTY_CALLER_SUPPLIED_MARK_CENSUS', 'VERIFIED_EMPTY_JOURNAL',
+        'MATCHED_EMPTY_CALLER_SUPPLIED_CENSUS',
     }
 
 
@@ -64,9 +64,9 @@ def test_checks_coverage_without_mutation(evidence):
     stat = path.stat()
     result = check(census, journal_path=path, snapshots=[market], opportunities=['offer-1'])
     assert result == {
-        'marked_portfolio_returns': {'status': 'AVAILABLE', 'reason': 'VERIFIED_MARK_CENSUS'},
+        'marked_portfolio_returns': {'status': 'AVAILABLE', 'reason': 'MATCHED_CALLER_SUPPLIED_MARK_CENSUS'},
         'exposure': {'status': 'AVAILABLE', 'reason': 'VERIFIED_CLOSED_POSITION_INTERVALS'},
-        'opportunity_coverage': {'status': 'AVAILABLE', 'reason': 'VERIFIED_OPPORTUNITY_CENSUS'},
+        'opportunity_coverage': {'status': 'AVAILABLE', 'reason': 'MATCHED_CALLER_SUPPLIED_CENSUS'},
     }
     assert path.read_bytes() == raw
     assert path.stat().st_mtime_ns == stat.st_mtime_ns
@@ -105,3 +105,22 @@ def test_digest_match_does_not_bypass_journal_replay(tmp_path):
     result = check(empty_census(journal_sha256=sha256(raw).hexdigest()), journal_path=path)
     assert result['exposure']['reason'] == 'UNVERIFIED_JOURNAL'
     assert path.read_bytes() == raw
+
+
+@pytest.mark.parametrize(('entry_price', 'quote_price', 'reason'), [
+    (None, '2', 'MISSING_ENTRY_PRICE'),
+    ('1', None, 'MISSING_PRICED_MARK_EVENT'),
+])
+def test_marked_returns_require_entry_and_quote_prices(tmp_path, entry_price, quote_price, reason):
+    journal = DurablePositionJournal(tmp_path / 'positions.jsonl')
+    journal.append(PositionEvent('position', 'entry', 'opened', 10, 10, 'synthetic', entry_price))
+    journal.append(PositionEvent('position', 'mark', 'quote', 20, 20, 'synthetic', quote_price))
+    market = snapshot([], 20)
+    census = empty_census(
+        journal_sha256=sha256(journal.path.read_bytes()).hexdigest(),
+        position_ids=['position'],
+        mark_event_keys=[['position', 'mark']],
+        snapshot_sha256s=[market['snapshot_sha256']],
+    )
+    result = check(census, journal_path=journal.path, snapshots=[market], opportunities=[])
+    assert result['marked_portfolio_returns'] == {'status': 'UNAVAILABLE', 'reason': reason}

@@ -1,8 +1,8 @@
 """Read-only coverage for a caller-pinned position evidence census.
 
-Availability is relative to the declared census. The caller must obtain its pin
-from trusted evidence for the intended run and window. Matching it does not
-establish provenance or prove that the upstream producer enumerated every slot.
+Availability is relative to the caller's declared census. The hash check
+establishes content equality only. Source authenticity, run and window binding,
+and enumeration completeness require independent evidence from the caller.
 No metric or position decision is computed here.
 """
 from hashlib import file_digest
@@ -45,8 +45,9 @@ def check_coverage(census, census_sha256, *, journal_path=None, snapshots=None, 
     The pinned census contains journal_sha256, position_ids, mark_event_keys
     (position ID / quote event ID pairs), snapshot_sha256s and opportunity_ids.
     Snapshot documents use the existing market-state contract. Opportunities are
-    independently verified delivery/decision IDs supplied by the caller. None
-    means absent input. An empty collection is an explicit observed zero.
+    delivery/decision IDs supplied by the caller. Their comparison checks set
+    equality only. None means absent input. An empty collection explicitly
+    declares zero items.
     """
     outputs = ('marked_portfolio_returns', 'exposure', 'opportunity_coverage')
     if census is None:
@@ -104,7 +105,7 @@ def check_coverage(census, census_sha256, *, journal_path=None, snapshots=None, 
             if found != expected_opportunities:
                 opportunity = _outcome('OPPORTUNITY_CENSUS_MISMATCH')
             else:
-                reason = 'VERIFIED_OPPORTUNITY_CENSUS' if found else 'VERIFIED_EMPTY_OPPORTUNITY_CENSUS'
+                reason = 'MATCHED_CALLER_SUPPLIED_CENSUS' if found else 'MATCHED_EMPTY_CALLER_SUPPLIED_CENSUS'
                 opportunity = _outcome(reason, available=True)
 
     return dict(zip(outputs, (marked, exposure, opportunity), strict=True))
@@ -113,6 +114,9 @@ def check_coverage(census, census_sha256, *, journal_path=None, snapshots=None, 
 def _marked_coverage(ledger, marks, snapshots, required_snapshots):
     if {position for position, _ in marks} != set(ledger.positions):
         return _outcome('MISSING_POSITION_MARK_REQUIREMENTS')
+    # Journal replay validates any supplied price as a finite positive decimal.
+    if any(events[0].price is None for events in ledger.positions.values()):
+        return _outcome('MISSING_ENTRY_PRICE')
     for key in marks:
         event = ledger.events.get(key)
         if event is None or event.kind != 'quote' or event.price is None:
@@ -127,5 +131,5 @@ def _marked_coverage(ledger, marks, snapshots, required_snapshots):
         return _outcome('SNAPSHOT_CENSUS_MISMATCH')
     if ledger.positions and not pins:
         return _outcome('MISSING_MARKET_SNAPSHOTS')
-    reason = 'VERIFIED_MARK_CENSUS' if marks else 'VERIFIED_EMPTY_MARK_CENSUS'
+    reason = 'MATCHED_CALLER_SUPPLIED_MARK_CENSUS' if marks else 'MATCHED_EMPTY_CALLER_SUPPLIED_MARK_CENSUS'
     return _outcome(reason, available=True)
