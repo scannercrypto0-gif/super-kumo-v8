@@ -392,6 +392,12 @@ def execute(atlas, *, mode, symbols=(), archive_limit=1, factory=HistoricalWareh
                     item.update(gap_status=ledger['status'], gap_warning=ledger['warning'],
                                 gap_registry_sha256=pin, missing_candles=ledger['missing_candles'],
                                 readable_gap_report=f'receipts/{pin}.gap-registry.txt')
+                    if ledger.get('native_anomalies'):
+                        item.update(gaps=[[gap['start_ms'], gap['end_ms']] for gap in ledger['gaps']
+                                          if gap['missing_candles']],
+                                    parked_candles=ledger['parked_candles'],
+                                    native_anomaly_count=len(ledger['native_anomalies']),
+                                    research_blocked=ledger['research_blocked'])
                     if ledger['warning']:
                         print(f"WARNING {symbol} gap ratio at least {ledger['warning_threshold_bps']} bps")
                 summary['symbol_reports'].append(item)
@@ -410,11 +416,19 @@ def execute(atlas, *, mode, symbols=(), archive_limit=1, factory=HistoricalWareh
                                 mark_eth(full_marker, store, authority, ledger)
                     elif not trial_marker.exists():
                         mark_eth(trial_marker, store, authority, ledger)
-            print(f'PASS {symbol}')
+            symbol_status = ('DOCUMENTED_ANOMALIES_RESEARCH_BLOCKED' if item.get('research_blocked')
+                             else 'PASS_WITH_DOCUMENTED_ANOMALIES' if item.get('native_anomaly_count')
+                             else 'PASS')
+            print(f'{symbol_status} {symbol}')
     except (ValueError, OSError, RuntimeError, sqlite3.Error) as exc:
         summary.update(status='STOP', reason=str(exc))
     else:
-        summary['status'] = 'PASS'
+        items = summary['symbol_reports']
+        summary['status'] = (
+            'DOCUMENTED_ANOMALIES_RESEARCH_BLOCKED' if any(item.get('research_blocked') for item in items)
+            else 'PASS_WITH_DOCUMENTED_ANOMALIES' if any(item.get('native_anomaly_count') for item in items)
+            else 'PASS'
+        )
     # Content addressing preserves the reports of interrupted and retried runs.
     encoded = canonical(summary)
     write_immutable(reports / f'warehouse-nine-{seal(encoded)}.json', encoded)
@@ -457,10 +471,10 @@ def main():
             print('PASS nine prerequisites')
             return 0
         result = execute(atlas, mode=args.mode, symbols=args.symbols, archive_limit=args.archive_limit)
-        if result['status'] != 'PASS':
+        if result['status'] == 'STOP':
             print(f"STOP {result['reason']}")
             return 2
-        print('PASS nine report')
+        print(f"{result['status']} nine report")
         return 0
     except (ValueError, OSError, RuntimeError, sqlite3.Error) as exc:
         print(f'STOP {exc}')

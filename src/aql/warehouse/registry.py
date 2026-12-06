@@ -41,7 +41,7 @@ def evidence(warehouse):
 
 def _evidence(warehouse, *, census=None):
     """Verify original lineage and every physical row against committed sources."""
-    from .engine import parse_archive
+    from .engine import parse_receipted_archive
     from .september_correction import verify_derivative
 
     from collections import OrderedDict
@@ -68,7 +68,7 @@ def _evidence(warehouse, *, census=None):
         check = warehouse.path(f"raw/{record['checksum_sha256']}.CHECKSUM").read_bytes()
         need(seal(raw) == pin and seal(check) == record['checksum_sha256'],
              'REGISTRY_ORIGINAL_DIGEST')
-        rows, meta = parse_archive(raw, check, record['key'], record['observed_ms'], symbol=warehouse.symbol)
+        rows, meta = parse_receipted_archive(warehouse, raw, check, record)
         need(all(record.get(k) == v for k, v in meta.items())
              and record['rows'] == len(rows)
              and record['source_zip_bytes'] == len(raw)
@@ -125,7 +125,7 @@ def _evidence(warehouse, *, census=None):
             if pin not in cache:
                 raw = warehouse.path(f'raw/{pin}.zip').read_bytes()
                 check = warehouse.path(f"raw/{record['checksum_sha256']}.CHECKSUM").read_bytes()
-                cache[pin] = parse_archive(raw, check, record['key'], record['observed_ms'], symbol=warehouse.symbol)[0]
+                cache[pin] = parse_receipted_archive(warehouse, raw, check, record)[0]
                 if len(cache) > 2:
                     cache.popitem(last=False)
             cache.move_to_end(pin)
