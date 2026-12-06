@@ -595,7 +595,8 @@ class MCPServer:
                          type(uncertainty) is not int or uncertainty > MAX_CLOCK_DRIFT_MS)
             stale = age is not None and age > MAX_SNAPSHOT_AGE_MS
             data["request_freshness"] = {"checked_at_ms": wall_ms, "snapshot_age_ms": age,
-                "max_snapshot_age_ms": MAX_SNAPSHOT_AGE_MS, "clock_valid": not clock_bad}
+                "max_snapshot_age_ms": MAX_SNAPSHOT_AGE_MS, "clock_valid": not clock_bad,
+                "snapshot_status": "UNKNOWN" if clock_bad else "STALE" if stale else "FRESH"}
             claim_states = {"HEALTHY", "EXPECTED_WAIT", "HEALTHY_PROGRESS"}
             if (not protected_status and early_profile and stale):
                 data.update(status="STALE", reason="SNAPSHOT_TTL_EXCEEDED",
