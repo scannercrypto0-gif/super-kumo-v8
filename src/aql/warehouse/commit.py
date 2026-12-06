@@ -72,11 +72,11 @@ def recover_archive(warehouse):
     need(state['symbol'] == warehouse.symbol and DIGEST.fullmatch(pin)
          and DIGEST.fullmatch(check) and result['source_sha256'] == pin
          and result['key'] == receipt['key'], 'ARCHIVE_COMMIT_INVALID')
-    from .engine import parse_archive
+    from .engine import parse_receipted_archive
     raw = warehouse.path(f'raw/{pin}.zip').read_bytes()
     checksum = warehouse.path(f'raw/{check}.CHECKSUM').read_bytes()
     need(seal(raw) == pin and seal(checksum) == check, 'ARCHIVE_COMMIT_ORIGINAL')
-    parse_archive(raw, checksum, receipt['key'], receipt['observed_ms'], symbol=warehouse.symbol)
+    parse_receipted_archive(warehouse, raw, checksum, receipt)
 
     shards = state['shards']
     need(isinstance(shards, dict) and len(shards) <= 31, 'ARCHIVE_COMMIT_INVALID')
@@ -87,6 +87,8 @@ def recover_archive(warehouse):
         target = warehouse.path(relative)
         staged = warehouse.path(relative + STAGED_SUFFIX)
         current = shard_digest(target)
+        if state.get('preserve_shards') is True or 'native_anomaly_id' in receipt:
+            need(before is None, 'NATIVE_ANOMALY_SHARD_CHANGED')
         if current != after:
             need(current == before and shard_digest(staged) == after and after is not None,
                  'ARCHIVE_COMMIT_SHARD_DIVERGED')
