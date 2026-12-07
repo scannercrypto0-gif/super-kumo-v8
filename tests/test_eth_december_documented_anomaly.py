@@ -59,7 +59,6 @@ def december(tmp_path, monkeypatch):
         excluded_opens_json_sha256=seal(canonical(opens)),
         source_open_time_gaps=[[START + 120_000, START + 120_001]]))
     legacy = diagnose_archive(raw, checksum, KEY, observed_ms=END, symbol=store.symbol)
-    legacy.update(close_failures=1, offgrid_failures=1)
     first = dict(schema='aql.warehouse.rejection.v1', key=KEY, source_sha256=seal(raw),
                  checksum_sha256=seal(checksum), observed_ms=END, trading_authority='NONE',
                  policy_ref='STRICT_NATIVE_VALIDATION', reason='NATIVE_TIME_OR_MARKET_FIELDS')
@@ -102,12 +101,33 @@ def test_unknown_engine_record_refused(december, field, value):
 
 
 @pytest.mark.parametrize('field', [
-    'status', 'member_sha256', 'failed_rows', 'close_failures', 'offgrid_failures',
+    'status', 'member_sha256', 'failed_rows',
     'first_failure', 'source_open_time_gaps', 'failures',
 ])
 def test_altered_legacy_record_refused(december, field):
     store, _, _, _, second = december
     second['native_diagnostic'][field] = 'altered'
+    assert not quarantine.recognized_eth_rejection(store, second)
+
+
+def test_legacy_diagnose_archive_shape_recognized(december):
+    store, _, _, _, second = december
+    assert {'close_failures', 'offgrid_failures'}.isdisjoint(second['native_diagnostic'])
+    assert quarantine.recognized_eth_rejection(store, second)
+
+
+def test_reordered_legacy_failures_refused(december):
+    store, _, _, _, second = december
+    failures = second['native_diagnostic']['failures']
+    assert len(failures) > 1
+    failures.reverse()
+    assert not quarantine.recognized_eth_rejection(store, second)
+
+
+def test_unknown_legacy_field_cannot_replace_required_evidence(december):
+    store, _, _, _, second = december
+    diagnostic = second['native_diagnostic']
+    diagnostic['unknown_checksum'] = diagnostic.pop('checksum_sha256')
     assert not quarantine.recognized_eth_rejection(store, second)
 
 
