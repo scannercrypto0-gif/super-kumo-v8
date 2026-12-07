@@ -295,3 +295,60 @@ def missing_ranges(physical_gaps, anomalies):
         if cursor < end:
             missing.append([cursor, end])
     return missing
+
+
+ETH_DECEMBER_KEY = 'data/spot/monthly/klines/ETHUSDT/1m/ETHUSDT-1m-2017-12.zip'
+
+# Coordinator B2 real-byte evidence. B1 CSV identity and failure census are
+# loaded separately from the sealed catalog and never redefined here.
+_ETH_DECEMBER_B2 = dict(
+    excluded_opens_count=44564,
+    excluded_first=1512086400000,
+    excluded_last=1514764740000,
+    excluded_opens_json_sha256='c7e108ecd23a3238b82ac1d48f1ad5f2d3e4e83e0143c85d50377e424257a0cd',
+    source_open_time_gaps=[[1513591280810, 1513592040000], [1513600200000, 1513604040000]],
+)
+
+
+def eth_december_evidence(warehouse, observed_ms):
+    """Verify retained originals read-only against B1 and coordinator B2."""
+    from .diagnose import diagnose_archive
+
+    key = ETH_DECEMBER_KEY
+    pins = catalog()[key]
+    need(warehouse.symbol == 'ETHUSDT' and pins['disposition'] == 'FILE_EXCLUDED',
+         'ETH_DECEMBER_SCOPE')
+    paths = (warehouse.path(f"raw/{pins['zip_sha256']}.zip"),
+             warehouse.path(f"raw/{pins['checksum_object_sha256']}.CHECKSUM"))
+    for path, limit in zip(paths, (MAX_ZIP, 512), strict=True):
+        need(path.is_file() and path.stat().st_nlink == 1
+             and 0 < path.stat().st_size <= limit, 'ETH_DECEMBER_RETAINED_BOUND')
+    raw, checksum = (path.read_bytes() for path in paths)
+    need(seal(raw) == pins['zip_sha256'] and seal(checksum) == pins['checksum_object_sha256'],
+         'ETH_DECEMBER_RETAINED_DIGEST')
+    rows, _, facts = inspect(raw, checksum, key, symbol=warehouse.symbol,
+                              source_url=HOST + key, observed_ms=observed_ms)
+    need(not rows and facts is not None and
+         all(facts.get(field) == value for field, value in pins.items()),
+         'ETH_DECEMBER_NATIVE_FACTS')
+    diagnostic = diagnose_archive(raw, checksum, key, symbol=warehouse.symbol, observed_ms=observed_ms)
+    need(diagnostic.get('validator_error') == 'NATIVE_TIME_OR_MARKET_FIELDS',
+         'ETH_DECEMBER_NATIVE_DIAGNOSTIC')
+    excluded = facts['excluded_opens']
+    need(excluded and len(excluded) == pins['rows'], 'ETH_DECEMBER_EXCLUSION_COUNT')
+    b2 = dict(excluded_opens_count=len(excluded), excluded_first=excluded[0],
+              excluded_last=excluded[-1], excluded_opens_json_sha256=seal(canonical(excluded)),
+              source_open_time_gaps=diagnostic['source_open_time_gaps'])
+    need(b2 == _ETH_DECEMBER_B2, 'ETH_DECEMBER_COORDINATOR_FACTS')
+    start, end = archive_window(key, symbol=warehouse.symbol)
+    need(facts['period'] == [start, end], 'ETH_DECEMBER_PERIOD')
+    diagnostic_pin = seal(canonical(dict(pins, **b2, period=[start, end])))
+    return dict(pins, **b2, period=[start, end], documented_gap_ranges=[[start, end]],
+                diagnostic_facts_sha256=diagnostic_pin,
+                missing_minutes=(end - start) // 60000, symbol='ETHUSDT',
+                source_classification='BINANCE_PUBLISHER_NATIVE_TIMESTAMP_DEFECT',
+                diagnostic_policy=POLICY, diagnostic_policy_version=1,
+                owner_decision_date='2026-12-07',
+                owner_decision_ref='AQL-ETH-2017-12-DOCUMENTED-ANOMALY-001',
+                data_modified=False, gaps_silently_filled=False,
+                gap_filling_status='POSTPONED_UNTIL_ACTUAL_OPERATION'), diagnostic
