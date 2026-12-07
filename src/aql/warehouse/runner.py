@@ -5,6 +5,8 @@ from pathlib import Path
 import time
 import sqlite3
 
+from aql.holdout import HOLDOUT_START_MS
+
 from .engine import HistoricalWarehouse, DAY, parse_receipted_archive
 from .source import VisionHTTP, archive_window
 from .symbols import DEFAULT_SYMBOL, SPOT_SYMBOLS
@@ -110,7 +112,7 @@ def run(warehouse, source, *, now_ms, archive_limit=12, daily_only=False, rechec
             from .gap_registry import checkpoint_discovery, lock_contract, record_discovery_failure
             lock_contract(warehouse)
         try:
-            discovery_ms = min(now_ms, native_anomaly.HOLDOUT_START_MS) if allow_native_anomaly else now_ms
+            discovery_ms = min(now_ms, HOLDOUT_START_MS) if allow_native_anomaly else now_ms
             listing = source.discover(now_ms=discovery_ms)
         except (ValueError, OSError) as exc:
             if document_gaps:

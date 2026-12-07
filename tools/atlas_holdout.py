@@ -1,3 +1,5 @@
-"""Owner-approved cutoff for the Atlas research workflow."""
+"""Compatibility import for the canonical Atlas Holdout cutoff."""
 
-HOLDOUT_START_MS = 1795392000000
+from aql.holdout import HOLDOUT_START_MS
+
+__all__ = ["HOLDOUT_START_MS"]

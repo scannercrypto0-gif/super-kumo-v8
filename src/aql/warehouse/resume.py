@@ -110,7 +110,7 @@ def validate_bootstrap_layout(warehouse):
 def _pinned_legacy_eth_documents(warehouse, owned, committed, events):
     """Explain the two named artifacts as inert metadata during adoption only."""
     from .september_correction import ETH_KEY
-    from tools.atlas_holdout import HOLDOUT_START_MS
+    from aql.holdout import HOLDOUT_START_MS
 
     error = 'BACKFILL_TRIAL_PROGRESS_REQUIRED'
     listing_name = f'catalog/{LEGACY_ETH_LISTING_PIN}.json'
@@ -194,8 +194,8 @@ def verified_legacy_eth_index(warehouse, catalog_index, marker):
     """Verify owner-approved legacy ETH custody without recovery or mutation."""
     from .registry import ZERO, dataset_id, history, snapshot
     from .september_correction import ETH_CHECKSUM_PIN, ETH_ZIP_PIN
-    from tools.warehouse_nine import quarantine_census
-    from tools.atlas_holdout import HOLDOUT_START_MS
+    from .quarantine import quarantine_census
+    from aql.holdout import HOLDOUT_START_MS
 
     error = 'BACKFILL_TRIAL_PROGRESS_REQUIRED'
     need(not any(path.exists() for path in (

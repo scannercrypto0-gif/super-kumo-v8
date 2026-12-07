@@ -18,6 +18,8 @@ if __name__ == '__main__':
     sys.path[:0] = [str(repo / 'src'), str(repo)]
 
 from aql.research_warehouse_plan import CAP_BYTES, RESERVE_BYTES
+from aql.warehouse.authority import LISTING_AUTHORITY
+from aql.warehouse.quarantine import quarantine_census, recognized_eth_rejection
 from aql.warehouse.commit import INTENT
 from aql.warehouse import gap_registry
 from aql.warehouse.gap_catalog import KNOWN_PROBLEMS, KNOWN_STORE_NOTES, SECTION_COINS
@@ -41,9 +43,6 @@ AUTHORITY = {
 }
 
 
-LISTING_AUTHORITY = {
-    'listing_permission_ref': 'Owner WhatsApp, 2026-12-05 15:36 Riyadh ("allow, ok") to the question: allow GET for the archive listing only on https://s3-ap-northeast-1.amazonaws.com/data.binance.vision for Atlas research, public read, no keys, no orders.',
-}
 LISTING_FILE = 'warehouse-listing-authority.json'
 
 
@@ -131,51 +130,6 @@ def requested_symbols(mode, symbols):
     selected = tuple(symbols or defaults)
     need(len(set(selected)) == len(selected) and set(selected) <= set(defaults), 'NINE_SYMBOL_SCOPE')
     return tuple(symbol for symbol in SYMBOLS if symbol in selected)
-
-
-def recognized_eth_rejection(store, row):
-    if store.symbol != september.ETH_SYMBOL:
-        return False
-    if row.get('schema') == 'aql.warehouse.rejection.v1':
-        if ('native_diagnostic' in row
-                or row.get('key') != september.ETH_KEY
-                or row.get('reason') != 'NATIVE_TIME_OR_MARKET_FIELDS'
-                or row.get('source_sha256') != september.ETH_ZIP_PIN
-                or row.get('checksum_sha256') != september.ETH_CHECKSUM_PIN):
-            return False
-    else:
-        diagnostic = row.get('native_diagnostic') or row
-        if (row.get('key', diagnostic.get('source_key')) != september.ETH_KEY
-                or row.get('reason', diagnostic.get('validator_error')) != 'NATIVE_TIME_OR_MARKET_FIELDS'
-                or diagnostic.get('source_zip_sha256') != september.ETH_ZIP_PIN
-                or diagnostic.get('checksum_sha256') != september.ETH_CHECKSUM_PIN):
-            return False
-    raw = store.path(f'raw/{september.ETH_ZIP_PIN}.zip')
-    checksum = store.path(f'raw/{september.ETH_CHECKSUM_PIN}.CHECKSUM')
-    need(raw.stat().st_size <= MAX_ZIP and checksum.stat().st_size <= 512,
-         'NINE_ETH_ANOMALY_EVIDENCE_BOUND')
-    # Re-derive from retained publisher bytes. The old diagnostic may have
-    # failed to localize ETH, but neither it nor its disposition is rewritten.
-    september.derive_eth(raw.read_bytes(), checksum.read_bytes())
-    return True
-
-
-def quarantine_census(store):
-    total = interrupted = documented = 0
-    for path in store.path('quarantine').glob('*.json'):
-        need(path.stat().st_size <= 8 * 1024 * 1024, 'NINE_QUARANTINE_BOUND')
-        body = path.read_bytes()
-        need(path.stem == seal(body), 'NINE_QUARANTINE_DIGEST')
-        row = json.loads(body)
-        total += 1
-        if (row.get('error_type') in {'ConnectionResetError', 'TimeoutError', 'URLError', 'ConnectionAbortedError'}
-                or row.get('reason') == 'DOWNLOAD_INTERRUPTED'):
-            interrupted += 1
-        elif recognized_eth_rejection(store, row):
-            documented += 1
-    return dict(quarantine_records=total, transport_interruptions=interrupted,
-                documented_eth_anomaly_records=documented,
-                integrity_quarantine_records=total-interrupted-documented)
 
 
 def compact_report(store, report):

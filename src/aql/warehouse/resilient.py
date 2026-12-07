@@ -12,6 +12,8 @@ from http.client import IncompleteRead
 import time
 from urllib.error import HTTPError, URLError
 
+from aql.holdout import HOLDOUT_START_MS
+
 from .engine import parse_archive, parse_receipted_archive
 from .runner import catalog_index, admitted_gap_ranges, period_covered, retained_minutes_covered
 from .storage import canonical, need, seal, safe
@@ -109,7 +111,7 @@ def run(warehouse, source, *, now_ms, archive_limit, daily_only=False,
     need(type(archive_limit) is int and 1 <= archive_limit <= 10000, 'ARCHIVE_RUN_BOUND')
     from . import native_anomaly
     allow_native_anomaly = isinstance(source, VisionHTTP)
-    discovery_ms = min(now_ms, native_anomaly.HOLDOUT_START_MS) if allow_native_anomaly else now_ms
+    discovery_ms = min(now_ms, HOLDOUT_START_MS) if allow_native_anomaly else now_ms
     if allow_native_anomaly:
         anomaly_catalog = native_anomaly.catalog()
     else:

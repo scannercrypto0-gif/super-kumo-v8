@@ -8,7 +8,7 @@ import sqlite3
 from .commit import INTENT, shard_digest
 from .source import archive_window
 from .storage import SHARD_CAP, canonical, need, safe, seal
-from tools.atlas_holdout import HOLDOUT_START_MS
+from aql.holdout import HOLDOUT_START_MS
 
 DAY = 86_400_000
 MINUTE = 60_000

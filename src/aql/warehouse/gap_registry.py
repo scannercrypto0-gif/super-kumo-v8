@@ -9,7 +9,7 @@ from .commit import DIGEST, INTENT, atomic_state, read_state
 from .source import MAX_ZIP, archive_window
 from .storage import canonical, need, seal
 from .symbols import DEFAULT_SYMBOL
-from tools.atlas_holdout import HOLDOUT_START_MS
+from aql.holdout import HOLDOUT_START_MS
 
 MINUTE = 60_000
 WARNING_BPS = 100
@@ -151,7 +151,7 @@ def acquisition(store, pin, records):
     listing_custody = {}
     if {'listing_source', 'listing_authority_sha256'} & listing.keys():
         from .source import LIST_HOST
-        from tools.warehouse_nine import LISTING_AUTHORITY
+        from .authority import LISTING_AUTHORITY
 
         expected = seal(canonical(LISTING_AUTHORITY))
         need(listing.get('listing_source') == LIST_HOST
