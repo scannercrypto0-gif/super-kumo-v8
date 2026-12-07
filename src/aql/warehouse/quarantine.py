@@ -85,14 +85,11 @@ def _recognized_eth_december(*, warehouse, row):
         return False
 
     try:
-        facts, reproduced = eth_december_evidence(warehouse, observed)
+        _, reproduced = eth_december_evidence(warehouse, observed)
     except (OSError, ValueError):
         return False
     if diagnostic is None:
         return True
-    counts = {key: facts[key] for key in ('close_failures', 'offgrid_failures')}
-    if any(diagnostic.get(key) != value for key, value in counts.items()):
-        return False
     # Require the diagnostic summary, including first failure, to match the
     # re-derived native report, and require the full failure list to match.
     summary = ('status', 'validator_error', 'trading_authority', 'source_class',
