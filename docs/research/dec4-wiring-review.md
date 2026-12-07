@@ -1,6 +1,6 @@
 # ATLAS wiring review
 
-Pinned main `da6edea0c9793a474fa70f9b830a1d66b1eda374`, December 4, 2026.
+Pinned main `997747467fa6a5f42bda6149cf6562b7d76ba5e9`, December 7, 2026.
 CONNECTED identifies a code path crossed by a test. The tests cited here
 use generated inputs unless a separate owner evidence record is verified.
 SYNTHETIC-ONLY identifies a tested rehearsal with fixture authority.
@@ -144,3 +144,47 @@ PR #406 is the combined document candidate. PR #413 remains held.
 [Issue #420](https://github.com/scannercrypto0-gif/super-kumo-v8/issues/420)
 records the owner's forward-lane design confirmation. Operational start,
 activation and execution require separate authorization.
+
+
+## December 7 reconciliation
+
+The original December 4 matrix was reviewed against
+`da6edea0c9793a474fa70f9b830a1d66b1eda374`. The matrix and its proposed
+actions are retained as that review's record. The updates below supersede
+its status and next-action notes where main has since changed.
+
+- **Warehouse acquisition and registry.** #422–#425 updated legacy ETH
+  rejection and adoption evidence and separately authorized scoped
+  archive listing. [#426](https://github.com/scannercrypto0-gif/super-kumo-v8/pull/426)
+  added native anomaly evidence and protected existing shards on the anomaly
+  path while preserving normal healthy imports. These changes affect
+  acquisition and research coverage checks. This reconciliation used
+  repository evidence and did not run acquisition or access the warehouse.
+- **Research and runbook.** [#418](https://github.com/scannercrypto0-gif/super-kumo-v8/pull/418)
+  added the [alt EMA command](alt-ema-research.md), pinned-runtime
+  checks, and the [market-state handoff](btc-market-state.md) to the
+  [Saturday runbook](saturday-runbook.md). #421 clarified the runbook's
+  summary statuses and pin setup. The matrix's runbook-link action is
+  complete in code and documentation. Its separate integration and
+  operational evidence requirements still apply.
+- **Watchdog evidence.** [#427](https://github.com/scannercrypto0-gif/super-kumo-v8/pull/427)
+  added the distinction between MCP snapshot freshness and aggregate lane
+  health. It supplies no owner-host acceptance or live-operation evidence.
+- **Position evidence → Lab.** [#428](https://github.com/scannercrypto0-gif/super-kumo-v8/pull/428)
+  merged at this pin. The [read-only coverage check](../../src/aql/observation/position_evidence_coverage.py)
+  reports availability and reasons for marked portfolio returns, exposure,
+  and opportunity coverage against the caller-supplied census. It
+  distinguishes matched empty evidence from missing inputs. It checks
+  consistency with supplied pins and evidence. Independent source
+  authentication, proof of census completeness, and metric computation
+  are outside its scope. Its [tests](../../tests/test_position_evidence_coverage.py)
+  use synthetic inputs.
+- **EDGE and forward custody.** [#417](https://github.com/scannercrypto0-gif/super-kumo-v8/pull/417)
+  and [#419](https://github.com/scannercrypto0-gif/super-kumo-v8/pull/419)
+  were verified open and draft. The coverage check on main does not ship
+  their EDGE metrics, activate the forward lane, or change any required
+  independent evidence.
+
+Synthetic fixtures, original publisher or journal evidence, and live forward
+evidence remain distinct. Holdout remains `1795392000000`, orders remain
+`0`, and trading authority remains `NONE`.
