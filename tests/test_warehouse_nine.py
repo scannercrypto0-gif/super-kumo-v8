@@ -36,6 +36,8 @@ def test_eth_trial_then_failure_on_third_symbol_stops_and_resumes(tmp_path, setu
 
     class Archive:
         authority = nine.AUTHORITY
+        listing_evidence = dict(listing_source=nine.LIST_HOST,
+                                listing_authority_sha256=nine.seal(nine.canonical(nine.LISTING_AUTHORITY)))
 
         def __init__(self, symbol):
             self.symbol = symbol
@@ -61,6 +63,12 @@ def test_eth_trial_then_failure_on_third_symbol_stops_and_resumes(tmp_path, setu
                   free_space=lambda _: 2*nine.RESERVE_BYTES, now_ms=START + DAY)
     trial = nine.execute(tmp_path, mode='trial', **kwargs)
     assert trial['status'] == 'PASS' and opened == ['ETHUSDT']
+    listing_pin = Archive.listing_evidence['listing_authority_sha256']
+    trial_marker = json.loads((tmp_path / 'reports' / 'warehouse-nine-eth-gap-trial.json').read_bytes())
+    assert trial_marker['listing_authority_sha256'] == listing_pin
+    trial_proof = nine.gap_registry.read(warehouse(root, symbol='ETHUSDT'))['acquisition']
+    assert trial_proof['listing_authority_sha256'] == listing_pin
+    assert trial_proof['authority_sha256'] == nine.seal(nine.canonical(nine.AUTHORITY))
     assert [p.name for p in (root / 'by-symbol').iterdir()] == ['ETHUSDT']
     with pytest.raises(ValueError, match='ETH_FULL_HISTORY_REQUIRED'):
         nine.execute(tmp_path, mode='continue', **kwargs)
@@ -123,20 +131,188 @@ def test_missing_trial_and_low_capacity_fail_before_source(tmp_path, setup):
                      free_space=lambda _: 0)
 
 
-def test_all_online_urls_use_only_authorized_host():
+def authorize_listing_fixture(atlas, authority=None):
+    private = atlas / 'private'
+    private.mkdir(exist_ok=True)
+    (private / nine.LISTING_FILE).write_bytes(nine.canonical(
+        nine.LISTING_AUTHORITY if authority is None else authority))
+
+
+@pytest.mark.parametrize('wrong', [False, True])
+def test_listing_requires_separate_authority_before_network(tmp_path, wrong):
+    if wrong:
+        authorize_listing_fixture(tmp_path, {'listing_permission_ref': 'fixture-altered'})
+    source = nine.ScopedVision(atlas=tmp_path, authority=nine.AUTHORITY, symbol='ETHUSDT',
+                              opener=lambda *_args, **_kwargs: pytest.fail('S3 requested'))
+    with pytest.raises(ValueError, match='NINE_LISTING_AUTHORITY_REQUIRED'):
+        source.discover(now_ms=START+DAY)
+
+
+def test_scoped_listing_and_archive_requests(tmp_path):
+    from urllib.parse import parse_qs, urlencode, urlsplit
+    from tests.test_warehouse import Response
+
+    authorize_listing_fixture(tmp_path)
+    key = KEY.replace('BTCUSDT', 'ETHUSDT')
+    calls = []
+
+    def opener(request, timeout):
+        calls.append(request)
+        if request.full_url.startswith(nine.LIST_HOST + '?'):
+            query = parse_qs(urlsplit(request.full_url).query)
+            entries = (f'<Contents><Key>{key}</Key><Size>23</Size></Contents>'
+                       if '/daily/' in query['prefix'][0] else '')
+            return Response(f'<ListBucketResult><IsTruncated>false</IsTruncated>{entries}</ListBucketResult>'.encode(),
+                            headers={'Content-Type': 'application/xml'})
+        return Response(b'archive fixture')
+
+    source = nine.ScopedVision(atlas=tmp_path, authority=nine.AUTHORITY, symbol='ETHUSDT', opener=opener)
+    assert [item['key'] for item in source.discover(now_ms=START+DAY)] == [key]
+    source.open(nine.HOST + key)
+    source.open(nine.HOST + key + '.CHECKSUM')
+    assert all(request.get_method() == 'GET' for request in calls)
+    assert [r.full_url for r in calls[-2:]] == [nine.HOST + key, nine.HOST + key + '.CHECKSUM']
+    assert all(r.full_url.startswith(nine.LIST_HOST + '?') for r in calls[:2])
+    with pytest.raises(ValueError, match='NINE_LISTING_QUERY_SCOPE'):
+        source.open(nine.LIST_HOST + '?' + urlencode({'list-type': '2', 'max-keys': '1000',
+                    'prefix': 'data/spot/daily/klines/BTCUSDT/1m/'}))
+    for url in (nine.LIST_HOST + '/' + key, nine.LIST_HOST + '/' + key + '.CHECKSUM',
+                'https://example.invalid/'):
+        with pytest.raises(ValueError, match='SOURCE_HOST_DENIED'):
+            source.open(url)
+    assert len(calls) == 4
+
+
+@pytest.mark.parametrize(('body', 'error'), [
+    (b'<!DOCTYPE html><html></html>', 'LIST_XML_UNSAFE'),
+    (b'<html><IsTruncated>false</IsTruncated></html>', 'LIST_XML_UNSAFE'),
+    (b'<ListBucketResult><IsTruncated>true</IsTruncated><NextContinuationToken>a&amp;b=+</NextContinuationToken></ListBucketResult>',
+     'LIST_PAGINATION_INVALID'),
+])
+def test_scoped_listing_rejects_unsafe_xml_and_repeated_tokens(tmp_path, body, error):
+    from tests.test_warehouse import Response
+
+    authorize_listing_fixture(tmp_path)
     urls = []
-
-    def reject_request(request, timeout):
+    def opener(request, timeout):
         urls.append(request.full_url)
-        raise ValueError('fixture stop')
+        return Response(body, headers={'Content-Type': 'application/xml'})
 
-    source = nine.ScopedVision(authority=nine.AUTHORITY, symbol='ETHUSDT', opener=reject_request)
-    with pytest.raises(ValueError, match='fixture stop'):
-        source.discover(now_ms=START + DAY)
-    assert urls[0].startswith('https://data.binance.vision/?')
-    with pytest.raises(ValueError, match='SOURCE_HOST_DENIED'):
-        source.open('https://example.invalid/')
-    assert len(urls) == 1
+    source = nine.ScopedVision(atlas=tmp_path, authority=nine.AUTHORITY, symbol='ETHUSDT', opener=opener)
+    with pytest.raises(ValueError, match=error):
+        source.discover(now_ms=START+DAY)
+    if error == 'LIST_PAGINATION_INVALID':
+        assert len(urls) == 2 and 'continuation-token=a%26b%3D%2B' in urls[1]
+
+
+@pytest.mark.parametrize('headers', [
+    {'Content-Length': '0'},
+    {'Content-Type': ''},
+    {'Content-Type': 'text/html'},
+], ids=['missing', 'empty', 'html'])
+def test_listing_requires_xml_content_type(tmp_path, headers):
+    from tests.test_warehouse import Response
+
+    authorize_listing_fixture(tmp_path)
+    # A valid XML body must still be rejected when its declared MIME type is unsafe.
+    response = Response(b'<ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>',
+                        headers=headers)
+    source = nine.ScopedVision(atlas=tmp_path, authority=nine.AUTHORITY, symbol='ETHUSDT',
+                              opener=lambda *_args, **_kwargs: response)
+    with pytest.raises(ValueError, match='^LIST_XML_UNSAFE$'):
+        source.discover(now_ms=START+DAY)
+    assert response.closed
+
+
+def test_scoped_listing_keeps_rows_from_both_pages(tmp_path):
+    from urllib.parse import parse_qs, urlsplit
+    from tests.test_warehouse import Response
+
+    authorize_listing_fixture(tmp_path)
+    first = KEY.replace('BTCUSDT', 'ETHUSDT')
+    second = first.replace('2024-01-01.zip', '2024-01-02.zip')
+    queries = []
+
+    def opener(request, timeout):
+        query = parse_qs(urlsplit(request.full_url).query)
+        queries.append(query)
+        if '/monthly/' in query['prefix'][0]:
+            body = '<IsTruncated>false</IsTruncated>'
+        elif 'continuation-token' not in query:
+            body = ('<IsTruncated>true</IsTruncated><NextContinuationToken>a&amp;b=+</NextContinuationToken>'
+                    f'<Contents><Key>{first}</Key><Size>23</Size></Contents>')
+        else:
+            assert query['continuation-token'] == ['a&b=+']
+            body = (f'<IsTruncated>false</IsTruncated>'
+                    f'<Contents><Key>{second}</Key><Size>24</Size></Contents>')
+        return Response(f'<ListBucketResult>{body}</ListBucketResult>'.encode(),
+                        headers={'Content-Type': 'Application/XML; charset=UTF-8'})
+
+    source = nine.ScopedVision(atlas=tmp_path, authority=nine.AUTHORITY, symbol='ETHUSDT', opener=opener)
+    assert [(row['key'], row['size']) for row in source.discover(now_ms=START+2*DAY)] == [
+        (first, 23), (second, 24),
+    ]
+    assert len(queries) == 3
+
+
+def test_scoped_listing_default_opener_blocks_redirect(tmp_path, monkeypatch):
+    from urllib.request import HTTPSHandler, build_opener
+    import socket
+
+    authorize_listing_fixture(tmp_path)
+    class RedirectFixture(HTTPSHandler):
+        def https_open(self, request):
+            return self.parent.error('http', request, None, 302, 'fixture',
+                                     {'location': 'https://example.invalid/'})
+
+    monkeypatch.setattr(socket, 'create_connection', lambda *_a, **_kw: pytest.fail('network attempted'))
+    original = build_opener
+    monkeypatch.setattr(nine, 'build_opener',
+                        lambda *handlers: original(*handlers, RedirectFixture()))
+    source = nine.ScopedVision(atlas=tmp_path, authority=nine.AUTHORITY, symbol='ETHUSDT')
+    with pytest.raises(ValueError, match='SOURCE_REDIRECT_DENIED'):
+        source.discover(now_ms=START+DAY)
+
+
+def test_listing_authorization_preserves_both_download_authority_pins(tmp_path, setup):
+    from aql.warehouse.resume import LEGACY_ETH_AUTHORITY_PIN
+
+    original = tmp_path / 'private' / 'warehouse-gap-authority.json'
+    before = original.read_bytes()
+    authorize_listing_fixture(tmp_path)
+    assert nine.seal(nine.canonical(nine.load_authority(tmp_path))) == (
+        '8f8387670aab835689ed642953347995d7b4c78422137d9accb51f4414bcdd0a')
+    assert LEGACY_ETH_AUTHORITY_PIN == '37b543bd8e9d9899a193a482271b5252fbf9cefeb621bc123e7240f7c9c3eff3'
+    assert original.read_bytes() == before
+
+
+def test_explicit_listing_attestation_creates_only_immutable_listing_file(tmp_path, setup, monkeypatch, capsys):
+    from pathlib import Path
+
+    old = tmp_path / 'private' / 'warehouse-gap-authority.json'
+    before = old.read_bytes()
+    path = old.with_name(nine.LISTING_FILE)
+    is_dir = Path.is_dir
+    monkeypatch.setattr(nine, 'ATLAS', tmp_path)
+    monkeypatch.setattr(Path, 'is_dir', lambda self: self == Path('E:/') or is_dir(self))
+    with monkeypatch.context() as env:
+        env.setattr(nine.sys, 'platform', 'win32')
+        env.setattr(nine.sys, 'argv', ['nine', 'authorize-listing'])
+        assert nine.main() == 2
+        assert not path.exists()
+        env.setattr(nine.sys, 'argv', ['nine', 'authorize-listing', '--attest-owner-listing'])
+        assert nine.main() == 0
+        original = path.read_bytes()
+        assert original == nine.canonical(nine.LISTING_AUTHORITY)
+        assert nine.main() == 0
+        path.write_bytes(b'{"listing_permission_ref":"different"}')
+        assert nine.main() == 2
+    assert path.read_bytes() == b'{"listing_permission_ref":"different"}'
+    assert old.read_bytes() == before
+    output = capsys.readouterr().out
+    assert 'STOP NINE_LISTING_ATTESTATION_REQUIRED' in output
+    assert 'PASS listing authority' in output
+    assert 'STOP FORWARD_OUTPUT_CONFLICT' in output
 
 
 def test_owner_entry_fails_before_io_outside_windows(monkeypatch, capsys):

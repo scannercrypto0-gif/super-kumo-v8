@@ -8,8 +8,9 @@ from shutil import disk_usage
 import sys
 import sqlite3
 import time
+from urllib.parse import parse_qsl, urlencode
 from urllib.request import ProxyHandler, build_opener
-from xml.etree.ElementTree import ParseError
+from xml.etree.ElementTree import ParseError, fromstring
 
 if __name__ == '__main__':
     sys.dont_write_bytecode = True
@@ -24,7 +25,7 @@ from aql.warehouse import september_correction as september
 from aql.warehouse.resume import BackfillProgress, PROGRESS
 from aql.warehouse.engine import DAY, HistoricalWarehouse
 from aql.warehouse.runner import catalog_index, run
-from aql.warehouse.source import HOST, MAX_ZIP, NoRedirect, VisionHTTP, archive_window
+from aql.warehouse.source import HOST, LIST_HOST, MAX_ZIP, NoRedirect, VisionHTTP, archive_window
 from aql.warehouse.storage import _writer_lock, canonical, need, safe, seal
 from aql.warehouse.symbols import DEFAULT_SYMBOL, SPOT_SYMBOLS
 from tools.atlas_holdout import HOLDOUT_START_MS
@@ -40,27 +41,88 @@ AUTHORITY = {
 }
 
 
-class ScopedVision(VisionHTTP):
-    # Use the authorized host even for listing. A non-XML response is a STOP.
-    listing_host = HOST
+LISTING_AUTHORITY = {
+    'listing_permission_ref': 'Owner WhatsApp, 2026-12-05 15:36 Riyadh ("allow, ok") to the question: allow GET for the archive listing only on https://s3-ap-northeast-1.amazonaws.com/data.binance.vision for Atlas research, public read, no keys, no orders.',
+}
+LISTING_FILE = 'warehouse-listing-authority.json'
 
-    def __init__(self, *, authority, symbol, opener=None):
-        need(authority == AUTHORITY, 'NINE_SOURCE_SCOPE_REQUIRED')
+
+def load_listing_authority(atlas):
+    error = 'NINE_LISTING_AUTHORITY_REQUIRED'
+    path = safe(atlas / 'private' / LISTING_FILE)
+    expected = canonical(LISTING_AUTHORITY)
+    need(path.is_file() and path.stat().st_nlink == 1 and path.stat().st_size == len(expected)
+         and path.read_bytes() == expected, error)
+    return seal(expected)
+
+
+class ScopedVision(VisionHTTP):
+    listing_host = LIST_HOST
+
+    def __init__(self, *, authority, symbol, opener=None, atlas=ATLAS):
+        need(authority == AUTHORITY and symbol in SYMBOLS, 'NINE_SOURCE_SCOPE_REQUIRED')
+        self.atlas = atlas
         super().__init__(authority=authority, symbol=symbol,
                          opener=opener or build_opener(ProxyHandler({}), NoRedirect()).open)
 
     def open(self, url, headers=None):
-        if url.startswith(HOST + 'data/spot/'):
+        listing = url.startswith(LIST_HOST + '?')
+        if listing:
+            load_listing_authority(self.atlas)
+            query = url.removeprefix(LIST_HOST + '?')
+            try:
+                fields = parse_qsl(query, strict_parsing=True, keep_blank_values=True, max_num_fields=4)
+            except ValueError as exc:
+                raise ValueError('NINE_LISTING_QUERY_SCOPE') from exc
+            args = dict(fields)
+            required = {'list-type', 'max-keys', 'prefix'}
+            token = args.get('continuation-token')
+            need(not headers and len(args) == len(fields) and urlencode(fields) == query
+                 and args.keys() in (required, required | {'continuation-token'})
+                 and args['list-type'] == '2' and args['max-keys'] == '1000'
+                 and args['prefix'] in {f'data/spot/{cadence}/klines/{self.symbol}/1m/'
+                                        for cadence in ('monthly', 'daily')}
+                 and (token is None or 0 < len(token) <= 8192), 'NINE_LISTING_QUERY_SCOPE')
+        else:
+            need(url.startswith(HOST + 'data/spot/'), 'SOURCE_HOST_DENIED')
             key = url.removeprefix(HOST).removesuffix('.CHECKSUM')
             need(archive_window(key, symbol=self.symbol)[1] <= HOLDOUT_START_MS,
                  'NINE_ARCHIVE_HOLDOUT')
-        return super().open(url, headers)
+        response = super().open(url, headers)
+        if listing:
+            declared = response.headers.get('Content-Type', '')
+            if declared.partition(';')[0].strip().lower() not in {'application/xml', 'text/xml'}:
+                response.close()
+                raise ValueError('LIST_XML_UNSAFE')
+        return response
+
+    def small(self, url, maximum):
+        raw = super().small(url, maximum)
+        if url.startswith(LIST_HOST + '?'):
+            need(b'<!DOCTYPE' not in raw.upper() and b'<!ENTITY' not in raw.upper()
+                 and b'\x00' not in raw, 'LIST_XML_UNSAFE')
+            try:
+                root = fromstring(raw)
+            except ParseError as exc:
+                raise ValueError('LIST_XML_UNSAFE') from exc
+            need(root.tag in {'ListBucketResult', '{http://s3.amazonaws.com/doc/2006-03-01/}ListBucketResult'}
+                 and len(root.findall('{*}IsTruncated')) == 1
+                 and root.findtext('{*}IsTruncated') in {'true', 'false'}, 'LIST_XML_UNSAFE')
+            prefix = dict(parse_qsl(url.removeprefix(LIST_HOST + '?')))['prefix']
+            for item in root.findall('{*}Contents'):
+                key = item.findtext('{*}Key')
+                need(len(item.findall('{*}Key')) == len(item.findall('{*}Size')) == 1
+                     and key and key.startswith(prefix), 'LIST_XML_UNSAFE')
+        return raw
 
     def discover(self, *, now_ms):
+        pin = load_listing_authority(self.atlas)
         try:
-            return super().discover(now_ms=min(now_ms, HOLDOUT_START_MS))
+            rows = super().discover(now_ms=min(now_ms, HOLDOUT_START_MS))
         except (ParseError, TypeError) as exc:
             raise ValueError('AUTHORIZED_HOST_DID_NOT_PROVIDE_XML_LISTING') from exc
+        self.listing_evidence = dict(listing_source=LIST_HOST, listing_authority_sha256=pin)
+        return rows
 
 
 def requested_symbols(mode, symbols):
@@ -74,12 +136,20 @@ def requested_symbols(mode, symbols):
 def recognized_eth_rejection(store, row):
     if store.symbol != september.ETH_SYMBOL:
         return False
-    diagnostic = row.get('native_diagnostic') or row
-    if (row.get('key', diagnostic.get('source_key')) != september.ETH_KEY
-            or row.get('reason', diagnostic.get('validator_error')) != 'NATIVE_TIME_OR_MARKET_FIELDS'
-            or diagnostic.get('source_zip_sha256') != september.ETH_ZIP_PIN
-            or diagnostic.get('checksum_sha256') != september.ETH_CHECKSUM_PIN):
-        return False
+    if row.get('schema') == 'aql.warehouse.rejection.v1':
+        if ('native_diagnostic' in row
+                or row.get('key') != september.ETH_KEY
+                or row.get('reason') != 'NATIVE_TIME_OR_MARKET_FIELDS'
+                or row.get('source_sha256') != september.ETH_ZIP_PIN
+                or row.get('checksum_sha256') != september.ETH_CHECKSUM_PIN):
+            return False
+    else:
+        diagnostic = row.get('native_diagnostic') or row
+        if (row.get('key', diagnostic.get('source_key')) != september.ETH_KEY
+                or row.get('reason', diagnostic.get('validator_error')) != 'NATIVE_TIME_OR_MARKET_FIELDS'
+                or diagnostic.get('source_zip_sha256') != september.ETH_ZIP_PIN
+                or diagnostic.get('checksum_sha256') != september.ETH_CHECKSUM_PIN):
+            return False
     raw = store.path(f'raw/{september.ETH_ZIP_PIN}.zip')
     checksum = store.path(f'raw/{september.ETH_CHECKSUM_PIN}.CHECKSUM')
     need(raw.stat().st_size <= MAX_ZIP and checksum.stat().st_size <= 512,
@@ -186,6 +256,7 @@ def require_eth(marker, store, authority, *, full=False, current_only=False):
          and not proof['failed_source_partitions'] and proof['discovery_failure_sha256'] is None
          and proof['authority_sha256'] == recorded.get('authority_sha256') == actual['authority_sha256']
          and recorded.get('listing_snapshot_sha256') == proof['listing_sha256']
+         and recorded.get('listing_authority_sha256') == proof.get('listing_authority_sha256')
          and recorded.get('receipts') == receipts
          and all(actual['receipts'].get(key) == digest for key, digest in receipts.items())
          and (recorded.get('first_open_ms'), recorded.get('last_open_ms')) ==
@@ -200,6 +271,9 @@ def mark_eth(marker, store, authority, ledger):
                     first_open_ms=ledger['first_open_ms'], last_open_ms=ledger['last_open_ms'],
                     listing_snapshot_sha256=ledger['acquisition']['listing_sha256'],
                     gap_registry_sha256=ledger['gap_registry_sha256'])
+    listing_pin = ledger['acquisition'].get('listing_authority_sha256')
+    if listing_pin is not None:
+        evidence['listing_authority_sha256'] = listing_pin
     write_immutable(marker, canonical(evidence))
 
 
@@ -277,6 +351,9 @@ def execute(atlas, *, mode, symbols=(), archive_limit=1, factory=HistoricalWareh
                    known_store_notes=KNOWN_STORE_NOTES, symbol_reports=[])
     authority = check_prerequisites(atlas, mode, symbols=symbols, factory=factory,
                                     free_space=free_space)
+    if source_factory is ScopedVision and mode != 'report' and not (mode == 'trial' and trial_marker.is_file()):
+        load_listing_authority(atlas)
+        source_factory = lambda **kwargs: ScopedVision(atlas=atlas, **kwargs)
     eth = factory(root, symbol=SYMBOLS[0]) if mode != 'report' else None
     reports.mkdir(exist_ok=True)
     try:
@@ -315,6 +392,12 @@ def execute(atlas, *, mode, symbols=(), archive_limit=1, factory=HistoricalWareh
                     item.update(gap_status=ledger['status'], gap_warning=ledger['warning'],
                                 gap_registry_sha256=pin, missing_candles=ledger['missing_candles'],
                                 readable_gap_report=f'receipts/{pin}.gap-registry.txt')
+                    if ledger.get('native_anomalies'):
+                        item.update(gaps=[[gap['start_ms'], gap['end_ms']] for gap in ledger['gaps']
+                                          if gap['missing_candles']],
+                                    parked_candles=ledger['parked_candles'],
+                                    native_anomaly_count=len(ledger['native_anomalies']),
+                                    research_blocked=ledger['research_blocked'])
                     if ledger['warning']:
                         print(f"WARNING {symbol} gap ratio at least {ledger['warning_threshold_bps']} bps")
                 summary['symbol_reports'].append(item)
@@ -333,11 +416,19 @@ def execute(atlas, *, mode, symbols=(), archive_limit=1, factory=HistoricalWareh
                                 mark_eth(full_marker, store, authority, ledger)
                     elif not trial_marker.exists():
                         mark_eth(trial_marker, store, authority, ledger)
-            print(f'PASS {symbol}')
+            symbol_status = ('DOCUMENTED_ANOMALIES_RESEARCH_BLOCKED' if item.get('research_blocked')
+                             else 'PASS_WITH_DOCUMENTED_ANOMALIES' if item.get('native_anomaly_count')
+                             else 'PASS')
+            print(f'{symbol_status} {symbol}')
     except (ValueError, OSError, RuntimeError, sqlite3.Error) as exc:
         summary.update(status='STOP', reason=str(exc))
     else:
-        summary['status'] = 'PASS'
+        items = summary['symbol_reports']
+        summary['status'] = (
+            'DOCUMENTED_ANOMALIES_RESEARCH_BLOCKED' if any(item.get('research_blocked') for item in items)
+            else 'PASS_WITH_DOCUMENTED_ANOMALIES' if any(item.get('native_anomaly_count') for item in items)
+            else 'PASS'
+        )
     # Content addressing preserves the reports of interrupted and retried runs.
     encoded = canonical(summary)
     write_immutable(reports / f'warehouse-nine-{seal(encoded)}.json', encoded)
@@ -346,9 +437,10 @@ def execute(atlas, *, mode, symbols=(), archive_limit=1, factory=HistoricalWareh
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('mode', choices=('authorize', 'trial', 'continue', 'report', 'backfill'))
+    parser.add_argument('mode', choices=('authorize', 'authorize-listing', 'trial', 'continue', 'report', 'backfill'))
     parser.add_argument('--preflight-only', action='store_true')
     parser.add_argument('--attest-owner-references', action='store_true')
+    parser.add_argument('--attest-owner-listing', action='store_true')
     parser.add_argument('--symbols', nargs='*')
     parser.add_argument('--archive-limit', type=int, default=1)
     args = parser.parse_args()
@@ -356,6 +448,15 @@ def main():
         need(sys.platform == 'win32' and Path('E:/').is_dir(), 'E_DRIVE_MISSING')
         atlas = safe(ATLAS)
         need(atlas.resolve(strict=False) == atlas, 'ATLAS_OWNER_PATH_SCOPE')
+        if args.mode == 'authorize-listing':
+            need(args.attest_owner_listing and not args.preflight_only and not args.symbols
+                 and not args.attest_owner_references, 'NINE_LISTING_ATTESTATION_REQUIRED')
+            private = safe(atlas / 'private')
+            private.mkdir(parents=True, exist_ok=True)
+            write_immutable(safe(private / LISTING_FILE), canonical(LISTING_AUTHORITY))
+            print('PASS listing authority')
+            return 0
+        need(not args.attest_owner_listing, 'NINE_LISTING_ATTESTATION_REQUIRED')
         if args.mode == 'authorize':
             need(not args.preflight_only, 'NINE_AUTHORIZE_PREFLIGHT_UNSUPPORTED')
             need(args.attest_owner_references, 'OWNER_REFERENCE_ATTESTATION_REQUIRED')
@@ -370,10 +471,10 @@ def main():
             print('PASS nine prerequisites')
             return 0
         result = execute(atlas, mode=args.mode, symbols=args.symbols, archive_limit=args.archive_limit)
-        if result['status'] != 'PASS':
+        if result['status'] == 'STOP':
             print(f"STOP {result['reason']}")
             return 2
-        print('PASS nine report')
+        print(f"{result['status']} nine report")
         return 0
     except (ValueError, OSError, RuntimeError, sqlite3.Error) as exc:
         print(f'STOP {exc}')

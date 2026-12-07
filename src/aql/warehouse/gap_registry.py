@@ -148,6 +148,18 @@ def acquisition(store, pin, records):
     need(listing['schema'] == 'aql.warehouse.source-listing.v1'
          and isinstance(listing['authority'], dict)
          and 0 < listing['observed_ms'] <= HOLDOUT_START_MS, 'GAP_REGISTRY_LISTING_IDENTITY')
+    listing_custody = {}
+    if {'listing_source', 'listing_authority_sha256'} & listing.keys():
+        from .source import LIST_HOST
+        from tools.warehouse_nine import LISTING_AUTHORITY
+
+        expected = seal(canonical(LISTING_AUTHORITY))
+        need(listing.get('listing_source') == LIST_HOST
+             and listing.get('listing_authority_sha256') == expected
+             and evidence.get('listing_authority_sha256') == expected, 'GAP_REGISTRY_LISTING_AUTHORITY')
+        listing_custody = dict(listing_source=LIST_HOST, listing_authority_sha256=expected)
+    else:
+        need('listing_authority_sha256' not in evidence, 'GAP_REGISTRY_LISTING_AUTHORITY')
     archives = listing['archives']
     bounds = {}
     for item in archives:
@@ -159,7 +171,9 @@ def acquisition(store, pin, records):
     need(bounds, 'GAP_REGISTRY_LISTING_EMPTY')
     receipts = sorted(row['receipt_sha256'] for row in records)
     required = required_partitions(archives)
-    pending = sorted(required - {row['source'] for row in records})
+    from .native_anomaly import records as native_records
+    settled = {entry['key'] for entry in native_records(store)}
+    pending = sorted(required - ({row['source'] for row in records} | settled))
     failures = []
     for failure_pin in evidence['failure_sha256s']:
         failure = sealed_object(store, 'quarantine', failure_pin)
@@ -183,7 +197,7 @@ def acquisition(store, pin, records):
                 failure_sha256s=evidence['failure_sha256s'], discovery_failure_sha256=discovery_pin,
                 exhausted=exhausted,
                 start_ms=min(left for left, _ in bounds.values()),
-                end_ms=max(right for _, right in bounds.values()))
+                end_ms=max(right for _, right in bounds.values()), **listing_custody)
 
 
 def acquire_evidence(store, report, records):
@@ -194,6 +208,9 @@ def acquire_evidence(store, report, records):
                 acquisition_plan_exhausted=report['acquisition_plan_exhausted'],
                 discovery_failure_sha256=report.get('discovery_failure_sha256'),
                 failure_sha256s=[seal(canonical(failure)) for failure in report['failures']])
+    listing = sealed_object(store, 'catalog', body['listing_sha256'])
+    if 'listing_authority_sha256' in listing:
+        body['listing_authority_sha256'] = listing['listing_authority_sha256']
     return store.document('receipts', body).stem
 
 
@@ -208,6 +225,17 @@ def union(ranges):
 
 
 def build(store, physical, records, source_sha, proof, incidents, *, scoped_btc=False):
+    from .native_anomaly import records as native_records
+    anomalies = native_records(store)
+    parked = {}
+    excluded = {}
+    for anomaly in anomalies:
+        if anomaly['disposition'] == 'ROW_EXCLUDED':
+            excluded.update((opened, anomaly) for opened in anomaly['excluded_opens'])
+        for incident in anomaly['incidents']:
+            for opened in incident.get('unadmitted_opens', []):
+                parked[opened] = anomaly
+    file_exclusions = [item for item in anomalies if item['disposition'] == 'FILE_EXCLUDED']
     first, last = physical['stored_first_open_ms'], physical['stored_last_open_ms']
     rows = physical['one_minute_rows']
     complete = proof is not None and proof['exhausted']
@@ -229,10 +257,14 @@ def build(store, physical, records, source_sha, proof, incidents, *, scoped_btc=
         if last + MINUTE < end:
             ranges.append([last + MINUTE, end])
     else:
-        need(not records and not complete, 'GAP_REGISTRY_EMPTY')
+        need(not records and (not complete or anomalies), 'GAP_REGISTRY_EMPTY')
         ranges = [[start, end]]
     pending = union(proof['pending_ranges']) if proof else []
-    verified = union((row['start_ms'], row['end_ms']) for row in records)
+    verified = union([(row['start_ms'], row['end_ms']) for row in records]
+                     + [item['period'] for item in file_exclusions])
+    anomaly_cuts = {point for opened in parked.keys() | excluded.keys()
+                    if opened % MINUTE == 0 for point in (opened, opened + MINUTE)}
+    anomaly_cuts.update(point for item in file_exclusions for point in item['period'])
     gaps, sections = [], []
     cursor = start
     for left, right in ranges:
@@ -242,7 +274,8 @@ def build(store, physical, records, source_sha, proof, incidents, *, scoped_btc=
             sections.append(dict(start_ms=cursor, end_ms=left, rows=(left-cursor)//MINUTE,
                                  status='STORED'))
         cuts = sorted({left, right, *(point for span in pending + verified for point in span
-                                     if left < point < right)})
+                                     if left < point < right),
+                       *(point for point in anomaly_cuts if left < point < right)})
         for begin, finish in zip(cuts, cuts[1:]):
             unresolved = (not complete and proof is not None and
                           (any(a <= begin < b for a, b in pending)
@@ -253,6 +286,14 @@ def build(store, physical, records, source_sha, proof, incidents, *, scoped_btc=
                        sources=gap_sources(begin, finish, records), rows=0,
                        status='ACQUISITION_PENDING' if unresolved else 'MISSING',
                        repair_status=None, fill_source=None)
+            anomaly = parked.get(begin) or excluded.get(begin) or next(
+                (item for item in file_exclusions if item['period'][0] <= begin < item['period'][1]),
+                None)
+            if anomaly:
+                gap.update(origin=anomaly['origin'], anomaly_id=anomaly['anomaly_id'])
+            if begin in parked:
+                gap.update(status='ADMIT_BLOCKED_LEGACY_SHARD', missing_candles=0,
+                           pending_candles=0, parked_candles=(finish-begin)//MINUTE)
             gaps.append(gap)
             sections.append(gap)
         cursor = right
@@ -261,12 +302,19 @@ def build(store, physical, records, source_sha, proof, incidents, *, scoped_btc=
                              status='STORED'))
     missing = sum(gap['missing_candles'] for gap in gaps)
     unacquired = sum(gap['pending_candles'] for gap in gaps)
+    parked_count = sum(gap.get('parked_candles', 0) for gap in gaps)
     need(sum(section['rows'] for section in sections) == rows
-         and rows + missing + unacquired == (end-start)//MINUTE, 'GAP_REGISTRY_ROW_CENSUS')
+         and rows + missing + unacquired + parked_count == (end-start)//MINUTE,
+         'GAP_REGISTRY_ROW_CENSUS')
     classification = [name for name, coins in SECTION_COINS.items() if store.symbol in coins]
     need(classification, 'GAP_REGISTRY_SECTION_REQUIRED')
     status = ('ACQUIRED_WITH_GAPS' if missing else 'ACQUIRED_NO_GAPS') if complete else (
         'OBSERVED_CENSUS' if proof is None else 'PARTIAL' if rows else 'NO_VERIFIED_ROWS')
+    native_fields = {}
+    if anomalies:
+        native_fields = dict(native_anomalies=anomalies, parked_candles=parked_count,
+                             research_blocked=any(entry['disposition'] == 'NEW_ANOMALY'
+                                                  or entry['incidents'] for entry in anomalies))
     return dict(schema=SCHEMA, symbol=store.symbol, section_keys=classification,
                 contract_sha256=seal(contract_bytes()), acquisition=proof,
                 known_problems=[item for item in KNOWN_PROBLEMS if item['coin'] == store.symbol],
@@ -276,7 +324,7 @@ def build(store, physical, records, source_sha, proof, incidents, *, scoped_btc=
                 warning_threshold_bps=WARNING_BPS, warning=warning(missing, (end-start)//MINUTE),
                 shard_inventory_sha256=physical['shard_inventory_sha256'],
                 source_inventory_sha256=source_sha, source_archives=records, sections=sections,
-                gaps=gaps, incidents=incidents, orders=0, trading_authority='NONE')
+                gaps=gaps, incidents=incidents, orders=0, trading_authority='NONE', **native_fields)
 
 
 def publish(store, report, *, complete=False):
@@ -297,6 +345,10 @@ def publish(store, report, *, complete=False):
         lines.append(f"Observed range [{ledger['first_open_ms']}, {ledger['last_open_ms'] + MINUTE})")
     lines += [f"[{gap['start_ms']}, {gap['end_ms']}) {gap['missing_candles']} missing, {gap['pending_candles']} pending "
               f"minutes | {', '.join(gap['sources'])}" for gap in ledger['gaps']]
+    for anomaly in ledger.get('native_anomalies', []):
+        lines.append(f"{anomaly['disposition']} {anomaly['key']} | {anomaly['anomaly_id']}")
+        for item in anomaly['incidents']:
+            lines.append(f"{item['status']} {item['shard']}")
     for incident in ledger['incidents']:
         lines.append(f"{incident['status']} {incident['source']} | {incident['reason']}")
     for row in ledger['source_archives']:
@@ -415,6 +467,10 @@ def window(ledger, start, end):
     request_window(start, end)
     need(ledger['start_ms'] <= start < end <= ledger['end_ms'],
          'GAP_REGISTRY_WINDOW_UNVERIFIED')
+    need(not any(start < item['period'][1] and item['period'][0] < end
+                 and (item['disposition'] == 'NEW_ANOMALY' or item['incidents'])
+                 for item in ledger.get('native_anomalies', [])),
+         'NATIVE_ANOMALY_RESEARCH_BLOCKED')
     gaps = []
     for gap in ledger['gaps']:
         left, right = max(start, gap['start_ms']), min(end, gap['end_ms'])

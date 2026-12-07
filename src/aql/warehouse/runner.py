@@ -5,7 +5,7 @@ from pathlib import Path
 import time
 import sqlite3
 
-from .engine import HistoricalWarehouse, DAY, parse_archive
+from .engine import HistoricalWarehouse, DAY, parse_receipted_archive
 from .source import VisionHTTP, archive_window
 from .symbols import DEFAULT_SYMBOL, SPOT_SYMBOLS
 from .storage import canonical, need, seal
@@ -100,22 +100,33 @@ def run(warehouse, source, *, now_ms, archive_limit=12, daily_only=False, rechec
     need(type(archive_limit) is int and 1 <= archive_limit <= 10000, 'ARCHIVE_RUN_BOUND')
     need(not document_gaps or (warehouse.symbol != DEFAULT_SYMBOL and admission_check is not None),
          'GAP_ACQUISITION_SCOPE')
+    from . import native_anomaly
+    allow_native_anomaly = isinstance(source, VisionHTTP)
+    anomaly_catalog = native_anomaly.catalog() if allow_native_anomaly else {}
     with backfill_writer(warehouse, catalog_index, trial=trial,
-                         admission_check=admission_check) as (checkpoint, index):
+                         admission_check=admission_check,
+                         adopt_legacy_eth=document_gaps and gap_phase == 'trial') as (checkpoint, index):
         if document_gaps:
             from .gap_registry import checkpoint_discovery, lock_contract, record_discovery_failure
             lock_contract(warehouse)
         try:
-            listing = source.discover(now_ms=now_ms)
+            discovery_ms = min(now_ms, native_anomaly.HOLDOUT_START_MS) if allow_native_anomaly else now_ms
+            listing = source.discover(now_ms=discovery_ms)
         except (ValueError, OSError) as exc:
             if document_gaps:
                 record_discovery_failure(warehouse, gap_phase, exc)
             raise
         for item in listing:
-            archive_window(item["key"], symbol=warehouse.symbol)
+            start, end = archive_window(item['key'], symbol=warehouse.symbol)
+            if allow_native_anomaly:
+                need((item['start_ms'], item['end_ms']) == (start, end), 'NATIVE_ANOMALY_ARCHIVE_IDENTITY')
+                need(end <= discovery_ms, 'NATIVE_ANOMALY_HOLDOUT')
         snapshot = dict(schema='aql.warehouse.source-listing.v1', observed_ms=now_ms,
                         archives=listing, authority=source.authority,
                         source_class='RETROSPECTIVE_NON_PIT')
+        listing_evidence = getattr(source, 'listing_evidence', None)
+        if document_gaps and listing_evidence is not None:
+            snapshot.update(listing_evidence)
         listing_pin = warehouse.document('catalog', snapshot).stem
         if document_gaps:
             checkpoint_discovery(warehouse, gap_phase, listing_pin)
@@ -131,8 +142,12 @@ def run(warehouse, source, *, now_ms, archive_limit=12, daily_only=False, rechec
         # Monthly first. Daily candidates fill only genuine remaining coverage;
         # known source boundaries and the authorized gap are never fabricated.
         candidates = [] if daily_only else list(monthly)
+        anomaly_months = {*anomaly_catalog, *native_anomaly.detected_keys(warehouse)}
         for row in daily:
-            if document_gaps and any(m['start_ms'] <= row['start_ms'] and row['end_ms'] <= m['end_ms']
+            if allow_native_anomaly and native_anomaly.monthly_substitution(
+                    row, anomaly_months, warehouse.symbol):
+                continue
+            if (document_gaps or allow_native_anomaly and not daily_only) and any(m['start_ms'] <= row['start_ms'] and row['end_ms'] <= m['end_ms']
                                      for m in monthly):
                 continue  # A monthly partition is not backfilled from duplicate daily listings.
             if document_gaps or row['start_ms'] >= latest_month or not period_covered(warehouse,
@@ -152,14 +167,23 @@ def run(warehouse, source, *, now_ms, archive_limit=12, daily_only=False, rechec
             # Completed keys are verified against retained bytes. Revisions
             # are detected by subsequent checksum fetch, never overwritten.
             receipts = index.get(item['key'], [])
-            if receipts and not recheck_publisher:
+            saved_anomaly = native_anomaly.retained(warehouse, item['key']) if allow_native_anomaly else None
+            if saved_anomaly is not None and recheck_publisher:
+                pin = source.publisher_pin(item['key'])
+                need(pin == seal(saved_anomaly[0]) and source.checksums[item['key']] == saved_anomaly[1], 'NATIVE_ANOMALY_REDERIVATION_MISMATCH')
+            if saved_anomaly is not None:
+                raw, checksum, detected_at = saved_anomaly
+                results.append(native_anomaly.process(warehouse, raw, checksum, item['key'], detected_at))
+                index = catalog_index(warehouse)
+                checkpoint.refresh(index)
+                continue
+            if receipts and not recheck_publisher and item['key'] not in anomaly_catalog:
                 c = receipts[0]
                 raw = warehouse.path(f"raw/{c['source_zip_sha256']}.zip").read_bytes()
                 checksum = warehouse.path(f"raw/{c['checksum_sha256']}.CHECKSUM").read_bytes()
                 need(seal(raw) == c['source_zip_sha256'] and seal(checksum) == c['checksum_sha256'],
                      'RETAINED_RAW_CORRUPT')
-                rows, _ = parse_archive(raw, checksum, item['key'], c['observed_ms'],
-                                        symbol=warehouse.symbol)
+                rows, _ = parse_receipted_archive(warehouse, raw, checksum, c)
                 if retained_minutes_covered(warehouse, (row['open_ms'] for row in rows)):
                     continue
                 # Reconcile only missing committed rows from the verified original.
@@ -176,8 +200,15 @@ def run(warehouse, source, *, now_ms, archive_limit=12, daily_only=False, rechec
                 imported_at = clock_ms() if clock_ms else now_ms
                 need(type(imported_at) is int and imported_at >= now_ms,'BACKFILL_CLOCK_REGRESSION')
                 raw = path.read_bytes()
+                if allow_native_anomaly:
+                    anomaly = native_anomaly.process(warehouse, raw, checksum, item['key'], imported_at)
+                    if anomaly is not None:
+                        results.append(anomaly)
+                        index = catalog_index(warehouse)
+                        checkpoint.refresh(index)
+                        continue
                 derivation = None
-                if document_gaps:
+                if document_gaps and not allow_native_anomaly:
                     from .september_correction import ETH_KEY, ETH_ZIP_PIN, prepare_eth_archive
                     if item['key'] == ETH_KEY and seal(raw) == ETH_ZIP_PIN:
                         raw, checksum, derivation = prepare_eth_archive(warehouse, raw, checksum)
@@ -216,7 +247,16 @@ def run(warehouse, source, *, now_ms, archive_limit=12, daily_only=False, rechec
                     and not report['internal_gaps']
                     and report['stored_last_open_ms'] + 60000 == source_end
                     and report['stored_first_open_ms'] == min(r['first_open_ms'] for r in first_records))
-        admitted_keys = set(index)
+        anomalies = native_anomaly.records(warehouse)
+        if anomalies:
+            physical_gaps = report['internal_gaps']
+            report['physical_gaps'] = physical_gaps
+            report['internal_gaps'] = native_anomaly.missing_ranges(physical_gaps, anomalies)
+        admitted_keys = set(index) | {entry['key'] for entry in anomalies}
+        research_blocked = any(entry['disposition'] == 'NEW_ANOMALY' or entry['incidents']
+                               for entry in anomalies)
+        if anomalies:
+            full = False
         required_keys = {r['key'] for r in monthly} if not daily_only else set()
         # Daily partitions are required wherever no monthly partition exists.
         for row in daily:
@@ -239,11 +279,15 @@ def run(warehouse, source, *, now_ms, archive_limit=12, daily_only=False, rechec
                       latest_source_daily_end_ms=max((r['end_ms'] for r in daily), default=None),
                       listing_snapshot_sha256=listing_pin,
                       this_run=results, failures=failures,
-                      status='RUN_BLOCKED' if failures else 'BOUNDED_RUN_FINISHED',
+                      status=('RUN_BLOCKED' if failures else
+                              'DOCUMENTED_ANOMALIES_RESEARCH_BLOCKED' if research_blocked else
+                              'PASS_WITH_DOCUMENTED_ANOMALIES' if anomalies else 'BOUNDED_RUN_FINISHED'),
                       full_history_verified=full,
                       history_scope='FIRST_ROW_OF_EARLIEST_LISTED_ARCHIVE_TO_LAST_PUBLISHED_CLOSED_PERIOD',
                       daily_scheduler='NOT_MODIFIED_BY_RUNNER')
         if document_gaps:
+            if listing_evidence is not None:
+                report.update(listing_evidence)
             report['gap_phase'] = gap_phase
             from .gap_registry import publish
             report['gap_registry_sha256'] = publish(warehouse, report, complete=exhausted)

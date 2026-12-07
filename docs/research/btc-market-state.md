@@ -3,7 +3,7 @@
 Run the launcher from the repository on E:. The following command explicitly opts into public FRED capture before building an offline trade report.
 
 ```powershell
-E:\ATLAS\super-kumo-v8\tools\run_btc_market_state.ps1 -CapturePublicFred -Start 2023-04-01 -End 2023-10-01 -Trades E:\ATLAS\reports\btc_backtest_1\btc-research-backtest.json -Report E:\ATLAS\reports\btc_market_state.json -SnapshotOut E:\ATLAS\reports\btc_market_snapshots.json
+E:\ATLAS\super-kumo-v8\tools\run_btc_market_state.ps1 -ExpectedHead $env:ATLAS_SATURDAY_HEAD -PythonSha256 $env:ATLAS_SATURDAY_PYTHON_SHA256 -CapturePublicFred -Start 2023-04-01 -End 2023-10-01 -Trades E:\ATLAS\reports\btc_backtest_1\btc-research-backtest.json -Report E:\ATLAS\reports\btc_market_state.json -SnapshotOut E:\ATLAS\reports\btc_market_snapshots.json
 ```
 
 The capture end date is exclusive. To capture without a report, omit the trade, report and snapshot arguments. For the default offline report mode, omit `-CapturePublicFred` and both dates. The launcher uses the separate `btc_market_capture.py --capture-public-fred` command for the network step. The report runner, backtest, paper runner and tests do not import that command. Both Python CLIs enforce E: directly. They refuse warehouse paths and require report outputs outside the capture store.

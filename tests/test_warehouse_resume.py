@@ -14,7 +14,7 @@ from aql.warehouse.engine import DAY
 from aql.warehouse.runner import run
 from aql.warehouse.source import VisionHTTP
 from aql.warehouse.storage import seal
-from tests.test_warehouse import AUTH, START, Response, fixture, warehouse
+from tests.test_warehouse import AUTH, KEY, START, Response, fixture, warehouse
 
 NOW = START + 61 * DAY
 
@@ -308,3 +308,124 @@ def test_checksum_valid_zip_with_conflicting_listing_size_is_preserved(tmp_path,
     assert retained.read_bytes() == raw
     after = retained.stat()
     assert (after.st_mtime_ns, after.st_ino) == (before.st_mtime_ns, before.st_ino)
+
+
+@pytest.mark.parametrize(('problem', 'error'), [
+    ('other-symbol', 'BACKFILL_TRIAL_PROGRESS_REQUIRED'),
+    ('intent', 'BACKFILL_TRIAL_PROGRESS_REQUIRED'),
+    ('progress', 'BACKFILL_PROGRESS_INVALID'),
+    ('scratch', 'BACKFILL_TRIAL_PROGRESS_REQUIRED'),
+    ('marker', 'BACKFILL_BOOTSTRAP_INVALID'),
+    ('raw', 'REGISTRY_ORIGINAL_DIGEST'),
+    ('checksum', 'REGISTRY_ORIGINAL_DIGEST'),
+    ('receipt', 'SOURCE_CATALOG_INTEGRITY'),
+    ('foreign', 'BACKFILL_TRIAL_PROGRESS_REQUIRED'),
+    ('orphan-zip', 'BACKFILL_TRIAL_PROGRESS_REQUIRED'),
+    ('orphan-checksum', 'BACKFILL_TRIAL_PROGRESS_REQUIRED'),
+    ('orphan-bars', 'BACKFILL_TRIAL_PROGRESS_REQUIRED'),
+    ('orphan-receipt', 'BACKFILL_TRIAL_PROGRESS_REQUIRED'),
+    ('orphan-catalog', 'BACKFILL_TRIAL_PROGRESS_REQUIRED'),
+    ('registry-missing', 'REGISTRY_COMMITTED_EVIDENCE_PENDING_SYNC'),
+    ('registry-extra', 'REGISTRY_MISSING_LINEAGE'),
+    ('holdout', 'BACKFILL_TRIAL_PROGRESS_REQUIRED'),
+    ('empty', 'BACKFILL_TRIAL_PROGRESS_REQUIRED'),
+])
+def test_legacy_eth_adoption_refuses_without_writes(tmp_path, problem, error):
+    from aql.warehouse.resume import PROGRESS, backfill_writer, bootstrap_paths
+    from aql.warehouse.runner import catalog_index
+    from aql.warehouse.storage import canonical
+
+    root = tmp_path / 'warehouse'
+    with warehouse(root).writer():
+        pass
+    symbol = 'SOLUSDT' if problem == 'other-symbol' else 'ETHUSDT'
+    target = warehouse(root, symbol=symbol)
+    key = KEY.replace('BTCUSDT', symbol)
+    with target.writer():
+        if problem != 'empty':
+            raw, checksum = fixture(key=key)
+            target.import_archive(raw, checksum, key, observed_ms=START+DAY)
+    source_catalog = next(target.path('catalog').glob('[0-9a-f]' * 64 + '.json'), None)
+    marker, _ = bootstrap_paths(target)
+    if problem in {'intent', 'progress', 'scratch', 'marker', 'foreign'}:
+        paths = {'intent': target.path(commit.INTENT), 'progress': target.path(PROGRESS),
+                 'scratch': target.path(PROGRESS+'.tmp'), 'marker': marker,
+                 'foreign': target.path('raw/unknown.zip')}
+        paths[problem].write_bytes(b'synthetic invalid evidence')
+    elif problem in {'orphan-zip', 'orphan-checksum', 'orphan-bars', 'orphan-receipt', 'orphan-catalog'}:
+        orphan = canonical(dict(schema='synthetic-unexplained'))
+        pin = seal(orphan)
+        relative = {
+            'orphan-zip': f'raw/{pin}.zip',
+            'orphan-checksum': f'raw/{pin}.CHECKSUM',
+            'orphan-bars': 'bars/2024-02-01.sqlite',
+            'orphan-receipt': f'receipts/{pin}.json',
+            'orphan-catalog': f'catalog/{pin}.json',
+        }[problem]
+        if problem == 'orphan-bars':
+            orphan = next(target.path('bars').glob('*.sqlite')).read_bytes()
+        target.path(relative).write_bytes(orphan)
+    elif problem in {'raw', 'checksum'}:
+        suffix = '*.zip' if problem == 'raw' else '*.CHECKSUM'
+        next(target.path('raw').glob(suffix)).write_bytes(b'altered')
+    elif problem == 'receipt':
+        source_catalog.write_bytes(b'{"schema":"aql.research.warehouse-source.v1"}')
+    elif problem == 'registry-missing':
+        for evidence in target.path('catalog/registry').glob('*.json'):
+            evidence.unlink()
+    elif problem == 'registry-extra':
+        with target.writer():
+            extra = target.document('quarantine', dict(key=key, reason='synthetic'))
+            target.rebuild_registry()
+        extra.unlink()
+    elif problem == 'holdout':
+        import json
+
+        receipt = json.loads(source_catalog.read_bytes())
+        receipt['key'] = key.replace('2024-01-01', '2026-11-23')
+        receipt.pop('receipt_sha256')
+        receipt['receipt_sha256'] = seal(canonical(receipt))
+        source_catalog.write_bytes(canonical(receipt))
+
+    # Include both lock files and the external bootstrap marker in the inventory.
+    def hashes():
+        return {path: seal(path.read_bytes()) for path in tmp_path.rglob('*') if path.is_file()}
+
+    before = hashes()
+    with pytest.raises(ValueError, match=error):
+        with backfill_writer(target, catalog_index, trial=True, adopt_legacy_eth=True):
+            pytest.fail('ineligible warehouse was adopted')
+    assert hashes() == before
+
+
+def test_legacy_eth_adoption_rechecks_quarantine_after_preflight(tmp_path):
+    from aql.warehouse.resume import PROGRESS, backfill_writer
+    from aql.warehouse.runner import catalog_index
+    from aql.warehouse.storage import canonical
+    from tools import warehouse_nine as nine
+
+    root = tmp_path / 'DataWarehouse'
+    with warehouse(root).writer():
+        pass
+    store = warehouse(root, symbol='ETHUSDT')
+    key = KEY.replace('BTCUSDT', store.symbol)
+    raw, checksum = fixture(key=key)
+    with store.writer():
+        store.import_archive(raw, checksum, key, observed_ms=START+DAY)
+    private = tmp_path / 'private'
+    private.mkdir()
+    (private / 'warehouse-gap-authority.json').write_bytes(canonical(nine.AUTHORITY))
+    assert nine.check_prerequisites(tmp_path, 'trial', factory=warehouse,
+                                    free_space=lambda _: 2 * nine.RESERVE_BYTES) == nine.AUTHORITY
+
+    # Simulate an independent writer completing after the outer preflight.
+    with store.writer():
+        store.document('quarantine', dict(key=key, reason='SOURCE_BAR_CONFLICT'))
+        store.rebuild_registry()
+    before = {p: seal(p.read_bytes()) for p in tmp_path.rglob('*') if p.is_file()}
+    with pytest.raises(ValueError, match='BACKFILL_TRIAL_PROGRESS_REQUIRED'):
+        with backfill_writer(store, catalog_index, trial=True, adopt_legacy_eth=True,
+                             admission_check=nine.guard_existing):
+            pytest.fail('accepted a new integrity rejection')
+    assert not store.path(PROGRESS).exists()
+    assert {p: seal(p.read_bytes()) for p in tmp_path.rglob('*') if p.is_file()} == before

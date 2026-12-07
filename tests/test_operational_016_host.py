@@ -254,10 +254,12 @@ def frozen_run(tmp_path, monkeypatch):
         producer_selectors=dict(daily_source='daily-' + host.STATUS_ID + '-', live='realtime-' + 'c'*32 + '-'),
         producer_pins=dict(daily=e['completion']['producer_pins'],
                            live=dict(code_sha256='a'*64, config_sha256='b'*64, run_id='c'*32)))
-    def produce(sequence):
+    def produce(sequence, *, elapsed_ms=None, previous_name=None):
+        elapsed_ms = sequence * 300_000 if elapsed_ms is None else elapsed_ms
         return host.operational.refresh.refresh_once(config['paths'], approved_input_root=inp,
-            approved_output_root=output, sequence=sequence, now_ms=e['clock'][0] + sequence*300000,
-            monotonic_ns=1, boot_id='generated', clock_uncertainty_ms=100,
+            approved_output_root=output, sequence=sequence, now_ms=e['clock'][0] + elapsed_ms,
+            monotonic_ns=1 + elapsed_ms * 1_000_000, boot_id='generated', clock_uncertainty_ms=100,
+            previous_name=previous_name,
             producer_pins=config['producer_pins'], producer_selectors=config['producer_selectors'],
             history_terminal_sha256=history_pin)
     return dict(evidence=evidence, output=output, inputs=inp, config=config,
@@ -433,3 +435,49 @@ def test_fixed_final_bundle_excludes_active_monitor_and_database(frozen_run,tmp_
         for item in manifest['files']:
             assert host.wd.digest(archive.read(item['name']))==item['sha256']
     assert result['operational_accepted'] is False and Path(result['path']).stat().st_size<128*1024*1024
+
+
+def test_fresh_readbacks_of_five_cycles_keep_stale_source_evidence(frozen_run):
+    run = frozen_run
+    pilot = host.operational.pilot
+    previous = None
+    for sequence, elapsed_ms in enumerate((0, 300_609, 602_040, 902_296, 1_202_820)):
+        result = run['produce'](sequence, elapsed_ms=elapsed_ms, previous_name=previous)
+        previous = result['snapshot_name']
+        assert result['sequence'] == sequence
+        assert result['status'] == 'REFRESH_PUBLISHED_REPORT_ONLY'
+        reader = pilot.SnapshotReader(run['output'] / result['manifest_name'],
+                                      result['manifest_sha256'], profile='early',
+                                      approved_output_root=run['output'])
+        observed = reader.view['observed_at_ms']
+        clock = [observed, 0]
+        server = pilot.MCPServer(reader, clock=lambda: tuple(clock))
+        clock[:] = [observed + 1, 1_000_000]
+        view = server.current_view()
+        assert view['status'] == 'STALE'
+        assert any(lane["status"] == "STALE" for lane in view["lanes"].values())
+        assert view['request_freshness']['snapshot_status'] == 'FRESH'
+        assert view['trading_authority'] == 'NONE'
+
+
+@pytest.mark.parametrize(('age_ms', 'expected'), [
+    (299_999, 'FRESH'),
+    (300_000, 'FRESH'),
+    (300_001, 'STALE'),
+    (600_000, 'STALE'),
+    (-1, 'UNKNOWN'),
+])
+def test_mcp_snapshot_freshness_boundary(frozen_run, age_ms, expected):
+    run = frozen_run
+    pilot = host.operational.pilot
+    result = run['produce'](0)
+    reader = pilot.SnapshotReader(run['output'] / result['manifest_name'],
+                                  result['manifest_sha256'], profile='early',
+                                  approved_output_root=run['output'])
+    check_ms = reader.view['observed_at_ms'] + age_ms
+    view = pilot.MCPServer(reader, clock=lambda: (check_ms, 0)).current_view()
+    assert view['request_freshness']['snapshot_status'] == expected
+    assert view['request_freshness']['snapshot_age_ms'] == age_ms
+    if age_ms > 300_000:
+        assert view['status'] == 'STALE'
+        assert view['reason'] == 'SNAPSHOT_TTL_EXCEEDED'

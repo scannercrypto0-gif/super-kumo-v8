@@ -1,6 +1,8 @@
 [CmdletBinding()]
 param(
     [switch]$NineTrial,
+    [switch]$AuthorizeListing,
+    [switch]$AttestOwnerListing,
     [switch]$NineFullEth,
     [switch]$NineContinue,
     [switch]$SkipBacktest,
@@ -20,6 +22,18 @@ $ErrorActionPreference = 'Stop'
 if (-not (Test-Path -LiteralPath 'E:\' -PathType Container)) {
     Write-Output 'STOP E_DRIVE_MISSING'
     exit 2
+}
+
+if ($AuthorizeListing -or $AttestOwnerListing) {
+    if (-not ($AuthorizeListing -and $AttestOwnerListing) -or
+        $NineTrial -or $NineFullEth -or $NineContinue -or $CapturePublicFred) {
+        Write-Output 'STOP NINE_LISTING_AUTHORIZATION_STEP_REQUIRED'
+        exit 2
+    }
+    $shell = (Get-Process -Id $PID).Path
+    & $shell -NoProfile -NonInteractive -File (Join-Path $PSScriptRoot 'ATLAS-WAREHOUSE-NINE.ps1') `
+        -AuthorizeListing -AttestOwnerListing -Python $Python -ExpectedHead $ExpectedHead -PythonSha256 $PythonSha256
+    exit $LASTEXITCODE
 }
 
 . (Join-Path $PSScriptRoot 'atlas-owner-runtime.ps1')

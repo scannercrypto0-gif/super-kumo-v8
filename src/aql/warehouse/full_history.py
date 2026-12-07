@@ -123,6 +123,8 @@ def continue_history(warehouse, source, *, clock_ms, progress=None, archive_limi
         state='FULL_HISTORY_BLOCKED_EXACT_SOURCE'
     elif report.get('source_scan_exhausted') and report.get('unresolved_source_obstacles'):
         state='PUBLISHED_SOURCE_SCAN_FINISHED_WITH_QUARANTINED_PARTITIONS'
+    elif report.get('status') in {'PASS_WITH_DOCUMENTED_ANOMALIES', 'DOCUMENTED_ANOMALIES_RESEARCH_BLOCKED'}:
+        state=report['status']
     elif not all_partitions:
         state='BOUNDED_PROGRESS_MORE_PARTITIONS_PENDING'
     elif unknown:
