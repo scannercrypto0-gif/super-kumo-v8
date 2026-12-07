@@ -6,7 +6,7 @@ from pathlib import Path, PureWindowsPath
 import re
 
 from .storage import canonical, need, safe
-from tools.atlas_holdout import HOLDOUT_START_MS
+from aql.holdout import HOLDOUT_START_MS
 
 DAY_MS = 86_400_000
 EPOCH = date(1970, 1, 1)

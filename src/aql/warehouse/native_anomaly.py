@@ -7,7 +7,7 @@ from pathlib import Path
 from .engine import DAY, _parse_archive
 from .source import HOST, MAX_ZIP, archive_window
 from .storage import canonical, need, seal
-from tools.atlas_holdout import HOLDOUT_START_MS
+from aql.holdout import HOLDOUT_START_MS
 
 POLICY = 'AQL-BINANCE-NATIVE-ANOMALY-v1'
 CATALOG = Path(__file__).resolve().parents[3] / 'docs/research/anomaly-catalog-v1.json'
