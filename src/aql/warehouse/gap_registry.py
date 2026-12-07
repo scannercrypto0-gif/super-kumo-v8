@@ -134,7 +134,7 @@ def discovery_checkpoint(store, phase):
          'GAP_REGISTRY_DISCOVERY_CHECKPOINT')
     return checkpoint['listing_sha256']
 
-def acquisition(store, pin, records):
+def acquisition(store, pin, records, *, anomalies=None):
     if pin is None:
         return None
     evidence = sealed_object(store, 'receipts', pin)
@@ -171,8 +171,11 @@ def acquisition(store, pin, records):
     need(bounds, 'GAP_REGISTRY_LISTING_EMPTY')
     receipts = sorted(row['receipt_sha256'] for row in records)
     required = required_partitions(archives)
-    from .native_anomaly import records as native_records
-    settled = {entry['key'] for entry in native_records(store)}
+    if anomalies is None:
+        from .native_anomaly import records as native_records
+
+        anomalies = native_records(store)
+    settled = {entry['key'] for entry in anomalies}
     pending = sorted(required - ({row['source'] for row in records} | settled))
     failures = []
     for failure_pin in evidence['failure_sha256s']:
@@ -224,9 +227,11 @@ def union(ranges):
     return merged
 
 
-def build(store, physical, records, source_sha, proof, incidents, *, scoped_btc=False):
-    from .native_anomaly import records as native_records
-    anomalies = native_records(store)
+def build(store, physical, records, source_sha, proof, incidents, *, scoped_btc=False, anomalies=None):
+    if anomalies is None:
+        from .native_anomaly import records as native_records
+
+        anomalies = native_records(store)
     parked = {}
     excluded = {}
     for anomaly in anomalies:
@@ -261,7 +266,7 @@ def build(store, physical, records, source_sha, proof, incidents, *, scoped_btc=
         ranges = [[start, end]]
     pending = union(proof['pending_ranges']) if proof else []
     verified = union([(row['start_ms'], row['end_ms']) for row in records]
-                     + [item['period'] for item in file_exclusions])
+                     + [tuple(item['period']) for item in file_exclusions])
     anomaly_cuts = {point for opened in parked.keys() | excluded.keys()
                     if opened % MINUTE == 0 for point in (opened, opened + MINUTE)}
     anomaly_cuts.update(point for item in file_exclusions for point in item['period'])
@@ -432,9 +437,14 @@ def require_contiguous(store, start, end, *, strict_scope=False):
 def historical_trial(store, pin):
     """Reconstruct a trial from its immutable publisher bytes after later runs."""
     from .engine import parse_archive
+    from .native_anomaly import records as native_records
 
     _, index = scope(store)
     ledger = read_artifact(store, pin)
+    trial_anomalies = ledger.get('native_anomalies', [])
+    current_anomalies = {canonical(anomaly) for anomaly in native_records(store)}
+    need(all(canonical(anomaly) in current_anomalies for anomaly in trial_anomalies),
+         'GAP_REGISTRY_STALE_TRIAL')
     current, _ = sources(store, index, verify=True)
     catalog = {row['receipt_sha256']: row for row in current}
     records = ledger['source_archives']
@@ -444,7 +454,8 @@ def historical_trial(store, pin):
          and all(current_incidents.get(item['evidence_sha256']) == item for item in incidents),
          'GAP_REGISTRY_STALE_TRIAL')
     source_sha = seal(canonical(records))
-    proof = acquisition(store, (ledger['acquisition'] or {}).get('evidence_sha256'), records)
+    proof = acquisition(store, (ledger['acquisition'] or {}).get('evidence_sha256'), records,
+                        anomalies=trial_anomalies)
     need(proof is not None and proof['phase'] == 'trial' and not proof['failed_source_partitions'],
          'GAP_REGISTRY_TRIAL_PROOF_REQUIRED')
     opens = set()
@@ -459,7 +470,8 @@ def historical_trial(store, pin):
                     internal_gaps=[[left+MINUTE, right] for left, right in zip(times, times[1:])
                                    if left + MINUTE < right],
                     shard_inventory_sha256=ledger['shard_inventory_sha256'])
-    need(ledger == build(store, physical, records, source_sha, proof, incidents),
+    need(ledger == build(store, physical, records, source_sha, proof, incidents,
+                         anomalies=trial_anomalies),
          'GAP_REGISTRY_FACTS_MISMATCH')
     return dict(ledger, gap_registry_sha256=pin)
 

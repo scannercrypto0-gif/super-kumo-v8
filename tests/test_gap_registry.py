@@ -285,3 +285,154 @@ def test_shortened_resealed_listing_cannot_replace_discovery_checkpoint(gapped):
         gap_registry.checkpoint_discovery(store, 'backfill', original)
     with pytest.raises(ValueError, match='DISCOVERY_LISTING_MISMATCH'):
         gap_registry.read(store)
+
+
+@pytest.fixture
+def native_trial(gapped, monkeypatch):
+    from aql.warehouse import native_anomaly
+    from tests.test_warehouse_native_anomaly import (
+        END as anomaly_end, KEY as anomaly_key, START as anomaly_start, archive, pin_fixture,
+    )
+
+    store, _, _ = gapped
+    raw, checksum = archive([(anomaly_start, anomaly_start + 59998, 2)])
+    pin_fixture(monkeypatch, raw, checksum)
+    native_anomaly.catalog()[anomaly_key]['disposition'] = 'FILE_EXCLUDED'
+    with store.writer():
+        listing = store.document('catalog', dict(
+            schema='aql.warehouse.source-listing.v1', authority={}, observed_ms=START+DAY,
+            archives=[dict(key=KEY, start_ms=START, end_ms=START+DAY),
+                      dict(key=anomaly_key, start_ms=anomaly_start, end_ms=anomaly_end)],
+        ))
+        gap_registry.checkpoint_discovery(store, 'trial', listing.stem)
+
+    def register():
+        with store.writer():
+            result = native_anomaly.process(store, raw, checksum, anomaly_key, anomaly_end)
+            store.report()
+        assert result['disposition'] == 'FILE_EXCLUDED'
+
+    def publish(*, settled):
+        with store.writer():
+            return gap_registry.publish(store, dict(
+                listing_snapshot_sha256=listing.stem, gap_phase='trial', failures=[],
+                pending_source_partitions=[] if settled else [anomaly_key],
+                acquisition_plan_exhausted=settled,
+            ))
+
+    return store, register, publish
+
+
+def test_historical_trial_ignores_later_native_anomaly(native_trial, monkeypatch):
+    from aql.warehouse import native_anomaly
+
+    store, register, publish = native_trial
+    pin = publish(settled=False)
+    original = gap_registry.read(store)
+    assert 'native_anomalies' not in original
+    register()
+    records = native_anomaly.records
+    calls = []
+
+    def count_records(warehouse):
+        calls.append(warehouse)
+        return records(warehouse)
+
+    monkeypatch.setattr(native_anomaly, 'records', count_records)
+    assert gap_registry.historical_trial(store, pin) == original
+    assert calls == [store]
+
+
+def test_historical_trial_preserves_original_native_anomalies(native_trial):
+    store, register, publish = native_trial
+    register()
+    pin = publish(settled=True)
+    original = gap_registry.read(store)
+    assert len(original['native_anomalies']) == 1
+    assert gap_registry.historical_trial(store, pin) == original
+
+
+def test_historical_trial_rejects_removed_native_anomaly(native_trial, monkeypatch):
+    from aql.warehouse import native_anomaly
+
+    store, register, publish = native_trial
+    register()
+    pin = publish(settled=True)
+    monkeypatch.setattr(native_anomaly, 'records', lambda _: [])
+    with pytest.raises(ValueError, match='GAP_REGISTRY_STALE_TRIAL'):
+        gap_registry.historical_trial(store, pin)
+
+
+def test_historical_trial_rejects_changed_native_anomaly(native_trial, monkeypatch):
+    from aql.warehouse import native_anomaly
+
+    store, register, publish = native_trial
+    register()
+    pin = publish(settled=True)
+    record, = native_anomaly.records(store)
+    changed = dict(record, detected_at=record['detected_at'] + 1)
+    monkeypatch.setattr(native_anomaly, 'records', lambda _: [changed])
+    with pytest.raises(ValueError, match='GAP_REGISTRY_STALE_TRIAL'):
+        gap_registry.historical_trial(store, pin)
+
+
+def test_acquisition_default_uses_current_native_anomalies(native_trial):
+    store, register, publish = native_trial
+    pin = publish(settled=False)
+    ledger = gap_registry.read_artifact(store, pin)
+    args = store, ledger['acquisition']['evidence_sha256'], ledger['source_archives']
+    register()
+    with pytest.raises(ValueError, match='GAP_REGISTRY_EXHAUSTION_MISMATCH'):
+        gap_registry.acquisition(*args)
+    assert gap_registry.acquisition(*args, anomalies=[]) == ledger['acquisition']
+
+
+def test_build_default_uses_current_native_anomalies(native_trial):
+    store, register, publish = native_trial
+    pin = publish(settled=False)
+    ledger = gap_registry.read_artifact(store, pin)
+    register()
+    shards, index = gap_registry.scope(store)
+    records, digest = gap_registry.sources(store, index, verify=True)
+    args = (store, gap_registry.coverage(store, shards), records, digest,
+            ledger['acquisition'], ledger['incidents'])
+    assert gap_registry.build(*args)['native_anomalies']
+    assert gap_registry.build(*args, anomalies=[]) == ledger
+
+
+def test_publish_uses_current_native_anomalies(native_trial):
+    from aql.warehouse import native_anomaly
+
+    store, register, publish = native_trial
+    register()
+    pin = publish(settled=True)
+    ledger = gap_registry.read(store)
+    assert ledger['gap_registry_sha256'] == pin
+    assert ledger['native_anomalies'] == native_anomaly.records(store)
+    assert ledger['acquisition']['exhausted']
+
+
+def test_read_still_rejects_registry_facts_mismatch(native_trial, monkeypatch):
+    from aql.warehouse import native_anomaly
+
+    store, register, publish = native_trial
+    register()
+    publish(settled=True)
+    record, = native_anomaly.records(store)
+    changed = dict(record, detected_at=record['detected_at'] + 1)
+    monkeypatch.setattr(native_anomaly, 'records', lambda _: [changed])
+    with pytest.raises(ValueError, match='GAP_REGISTRY_FACTS_MISMATCH'):
+        gap_registry.read(store)
+
+
+def test_require_eth_current_only_unchanged(native_trial, tmp_path):
+    from tools.warehouse_nine import require_eth
+
+    store, register, publish = native_trial
+    pin = publish(settled=False)
+    marker = tmp_path / 'trial.json'
+    marker.write_bytes(gap_registry.canonical(dict(gap_registry_sha256=pin)))
+    register()
+    assert gap_registry.historical_trial(store, pin)['gap_registry_sha256'] == pin
+    with pytest.raises(ValueError, match='GAP_REGISTRY_EXHAUSTION_MISMATCH'):
+        require_eth(marker, store, {}, current_only=True)
