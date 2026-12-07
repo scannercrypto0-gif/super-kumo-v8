@@ -159,6 +159,21 @@ def _evidence(warehouse, *, census=None):
                          policy_ref=record.get('policy_ref'), observed_ms=record.get('observed_ms'),
                          before=record.get('before'), after=record, evidence_sha256=path.stem)
             candidates[seal(canonical(event))] = event
+    if warehouse.symbol == 'ETHUSDT':
+        from .native_anomaly import ETH_DECEMBER_KEY, eth_december_evidence, read_stage, records
+        # Completed native dispositions supply documentation only. Do not
+        # treat a historical quarantine record as an admission receipt.
+        if read_stage(warehouse, ETH_DECEMBER_KEY, 'ingestion_complete') is not None:
+            record = next((row for row in records(warehouse) if row['key'] == ETH_DECEMBER_KEY), None)
+            need(record is not None and record['disposition'] == 'FILE_EXCLUDED',
+                 'ETH_DECEMBER_REGISTRY_DISPOSITION')
+            facts, _ = eth_december_evidence(warehouse, record['detected_at'])
+            event = dict(schema='aql.warehouse.documented-publisher-anomaly.v1',
+                         event_type='DOCUMENTED_PUBLISHER_ANOMALY',
+                         dataset_id=dataset_id(warehouse.symbol), source=ETH_DECEMBER_KEY,
+                         policy_ref=facts['diagnostic_policy'], observed_ms=record['detected_at'],
+                         evidence_sha256=record['anomaly_id'], after=facts)
+            candidates[seal(canonical(event))] = event
     from .source import MAX_ZIP
     quarantine = sorted(warehouse.path('quarantine').glob('*.zip')) if census is None else ()
     for path in quarantine:

@@ -10,6 +10,10 @@ from .storage import need, seal
 def recognized_eth_rejection(store, row):
     if store.symbol != september.ETH_SYMBOL:
         return False
+    from .native_anomaly import ETH_DECEMBER_KEY
+    if row.get('key') == ETH_DECEMBER_KEY:
+        return _recognized_eth_december(warehouse=store, row=row)
+
     if row.get('schema') == 'aql.warehouse.rejection.v1':
         if ('native_diagnostic' in row
                 or row.get('key') != september.ETH_KEY
@@ -50,3 +54,50 @@ def quarantine_census(store):
     return dict(quarantine_records=total, transport_interruptions=interrupted,
                 documented_eth_anomaly_records=documented,
                 integrity_quarantine_records=total-interrupted-documented)
+
+
+def _recognized_eth_december(*, warehouse, row):
+    from .native_anomaly import catalog, eth_december_evidence
+
+    if row.get('reason') != 'NATIVE_TIME_OR_MARKET_FIELDS':
+        return False
+    pins = catalog()[row['key']]
+    diagnostic = None
+    if row.get('schema') == 'aql.warehouse.rejection.v1':
+        observed = row.get('observed_ms')
+        if ('native_diagnostic' in row or row.get('source_sha256') != pins['zip_sha256']
+                or row.get('checksum_sha256') != pins['checksum_object_sha256']
+                or row.get('policy_ref') != 'STRICT_NATIVE_VALIDATION'
+                or row.get('trading_authority') != 'NONE' or type(observed) is not int):
+            return False
+    elif 'schema' not in row and row.get('error_type') == 'ValueError':
+        diagnostic = row.get('native_diagnostic')
+        if (type(diagnostic) is not dict or diagnostic.get('source_key') != row['key']
+                or diagnostic.get('source_zip_sha256') != pins['zip_sha256']
+                or diagnostic.get('checksum_sha256') != pins['checksum_object_sha256']
+                or diagnostic.get('member_sha256') != pins['csv_sha256']):
+            return False
+        from .source import archive_window
+        # Parsing requires a closed period. The archive endpoint is a bound,
+        # and is never published as the time of an observation.
+        observed = archive_window(row['key'], symbol=warehouse.symbol)[1]
+    else:
+        return False
+
+    try:
+        facts, reproduced = eth_december_evidence(warehouse, observed)
+    except (OSError, ValueError):
+        return False
+    if diagnostic is None:
+        return True
+    counts = {key: facts[key] for key in ('close_failures', 'offgrid_failures')}
+    if any(diagnostic.get(key) != value for key, value in counts.items()):
+        return False
+    # Require the diagnostic summary, including first failure, to match the
+    # re-derived native report, and require the full failure list to match.
+    summary = ('status', 'validator_error', 'trading_authority', 'source_class',
+               'rows_imported', 'member_bytes', 'source_rows', 'failed_rows',
+               'first_failure', 'source_open_time_gaps')
+    return (all(key in diagnostic and diagnostic[key] == reproduced[key] for key in summary)
+            and isinstance(diagnostic.get('failures'), list)
+            and diagnostic['failures'] == reproduced['failures'])

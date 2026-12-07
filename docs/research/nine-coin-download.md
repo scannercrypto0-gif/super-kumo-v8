@@ -91,3 +91,33 @@ Holdout still stop before payload reads. This applies to direct native
 reports and registry snapshots and to the legacy report command. The
 writer's existing ingestion and recovery accounting stays separate. Same-host publisher XML support
 and owner-device execution are unverified.
+
+### ETHUSDT December 2017 documented Binance publisher anomaly
+
+The sealed catalog identifies
+`data/spot/monthly/klines/ETHUSDT/1m/ETHUSDT-1m-2017-12.zip`
+as a Binance publisher-native timestamp defect under
+`AQL-BINANCE-NATIVE-ANOMALY-v1`.
+
+- Publisher ZIP SHA-256: `3b6a9be23a2f36d0a2934f9c3b979ada13d0e405f73d69978db637b685389b16`
+- CHECKSUM object SHA-256: `56f1b711478524b43e2ed61aa95ecd5157795dd9de3432a9604901d9872dd3b0`
+- CSV SHA-256: `609241ea57aa6963f1d8d8b4edba36b07691b5b8971c711cfa160848fdc4f9ec`
+- Of 44,564 source rows, 20,403 fail native timestamp validation. There
+  are 3 close-time failures and 20,401 off-grid failures, with overlap.
+- The coordinator's attested excluded-open inventory contains all
+  44,564 opens, from 1512086400000 through 1514764740000.
+- The source diagnostics reported the two ranges
+  `[[1513591280810,1513592040000],[1513600200000,1513604040000]]`.
+  The exclusion applies to the entire month `[1512086400000,1514764800000)`,
+  a documented gap of 44,640 minutes. The disposition is `FILE_EXCLUDED`.
+
+Owner decision `AQL-ETH-2017-12-DOCUMENTED-ANOMALY-001`, 2026-12-07.
+After native disposition completes, authorized registry synchronization
+records `DOCUMENTED_PUBLISHER_ANOMALY` in
+`catalog/registry/event-<12-digit-sequence>.json` and binds it to
+`catalog/registry/checkpoint-<12-digit-sequence>.json` and the registry
+snapshot. The native gap ledger exposes the documented exclusion.
+
+`DATA_NOT_MODIFIED`. `GAPS_NOT_SILENTLY_FILLED`.
+`GAP_FILLING_POSTPONED_UNTIL_ACTUAL_OPERATION`. Other unpinned anomalies
+remain subject to the existing integrity checks.
