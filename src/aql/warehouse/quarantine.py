@@ -74,8 +74,7 @@ def _recognized_eth_december(*, warehouse, row):
         diagnostic = row.get('native_diagnostic')
         if (type(diagnostic) is not dict or diagnostic.get('source_key') != row['key']
                 or diagnostic.get('source_zip_sha256') != pins['zip_sha256']
-                or diagnostic.get('checksum_sha256', pins['checksum_object_sha256'])
-                   != pins['checksum_object_sha256']
+                or diagnostic.get('checksum_sha256') != pins['checksum_object_sha256']
                 or diagnostic.get('member_sha256') != pins['csv_sha256']):
             return False
         from .source import archive_window
@@ -95,9 +94,10 @@ def _recognized_eth_december(*, warehouse, row):
     if any(diagnostic.get(key) != value for key, value in counts.items()):
         return False
     # Require the diagnostic summary, including first failure, to match the
-    # re-derived native report. Retained full failure lists must match exactly.
+    # re-derived native report, and require the full failure list to match.
     summary = ('status', 'validator_error', 'trading_authority', 'source_class',
                'rows_imported', 'member_bytes', 'source_rows', 'failed_rows',
                'first_failure', 'source_open_time_gaps')
     return (all(key in diagnostic and diagnostic[key] == reproduced[key] for key in summary)
-            and ('failures' not in diagnostic or diagnostic['failures'] == reproduced['failures']))
+            and isinstance(diagnostic.get('failures'), list)
+            and diagnostic['failures'] == reproduced['failures'])

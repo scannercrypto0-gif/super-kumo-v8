@@ -111,6 +111,13 @@ def test_altered_legacy_record_refused(december, field):
     assert not quarantine.recognized_eth_rejection(store, second)
 
 
+@pytest.mark.parametrize('field', ['checksum_sha256', 'failures'])
+def test_missing_legacy_evidence_refused(december, field):
+    store, _, _, _, second = december
+    del second['native_diagnostic'][field]
+    assert not quarantine.recognized_eth_rejection(store, second)
+
+
 @pytest.mark.parametrize('field', [
     'excluded_first', 'excluded_last', 'excluded_opens_json_sha256', 'excluded_opens_count',
     'source_open_time_gaps',
