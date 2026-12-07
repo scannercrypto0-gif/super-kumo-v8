@@ -33,10 +33,29 @@ def test_relocated_bodies_match_accepted_baseline():
         assert hashlib.sha256(source.encode()).hexdigest() == pin
 
 
-def test_legacy_exports_and_exact_authority():
-    from tools import atlas_holdout, warehouse_nine
+def test_legacy_holdout_loads_without_aql_and_matches_authoritative_value(tmp_path):
+    legacy = ROOT / 'tools/atlas_holdout.py'
+    tree = ast.parse(legacy.read_text(encoding='utf-8'))
+    assert len(tree.body) == 2 and ast.get_docstring(tree)
+    assignment = tree.body[1]
+    assert isinstance(assignment, ast.Assign)
+    assert [target.id for target in assignment.targets] == ['HOLDOUT_START_MS']
+    assert ast.literal_eval(assignment.value) == HOLDOUT_START_MS == 1795392000000
 
-    assert atlas_holdout.HOLDOUT_START_MS == HOLDOUT_START_MS == 1795392000000
+    result = subprocess.run(
+        [sys.executable, '-I', '-B', '-c',
+         "import runpy, sys; "
+         "print(runpy.run_path(sys.argv[1])['HOLDOUT_START_MS']); "
+         "assert not any(name == 'aql' or name.startswith('aql.') for name in sys.modules)",
+         str(legacy)],
+        cwd=tmp_path, capture_output=True, text=True,
+    )
+    assert result.returncode == 0, result.stderr
+    assert int(result.stdout) == HOLDOUT_START_MS
+
+
+def test_legacy_exports_and_exact_authority():
+    from tools import warehouse_nine
     assert warehouse_nine.LISTING_AUTHORITY == authority.LISTING_AUTHORITY
     assert canonical(warehouse_nine.LISTING_AUTHORITY) == canonical(authority.LISTING_AUTHORITY)
     assert seal(canonical(authority.LISTING_AUTHORITY)) == LISTING_PIN
