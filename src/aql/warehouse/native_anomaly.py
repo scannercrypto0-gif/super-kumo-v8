@@ -243,11 +243,16 @@ def process(warehouse, raw, checksum, key, observed_ms):
                 disposition=facts['disposition'])
 
 
-def records(warehouse):
+def records(warehouse, *, keys=None):
     """Re-derive completed incident facts before using them as report evidence."""
 
+    detected = detected_keys(warehouse)
+    if keys is not None:
+        selected = set(keys)
+        need(selected <= set(detected), 'NATIVE_ANOMALY_UNKNOWN_KEY')
+        detected = [key for key in detected if key in selected]
     records = []
-    for key in detected_keys(warehouse):
+    for key in detected:
         raw, checksum, observed_ms = retained(warehouse, key)
         rows, _, facts, identity = verify_registered(warehouse, raw, checksum, key, observed_ms)
         complete = read_stage(warehouse, key, 'ingestion_complete')
