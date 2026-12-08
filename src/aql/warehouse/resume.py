@@ -4,6 +4,7 @@ import json
 import os
 import re
 from contextlib import contextmanager
+from http.client import IncompleteRead
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
@@ -337,8 +338,31 @@ def backfill_writer(warehouse, catalog_index, *, trial=False, admission_check=No
         yield checkpoint, index
 
 
-def acquire_archive(source, warehouse, item):
+def acquire_archive(source, warehouse, item, *, nine_index=None):
     options = dict(expected_size=item['size'])
     if isinstance(source, VisionHTTP):
         options['restart_incomplete'] = True
+        if nine_index is not None:
+            from .nine_obstacles import transport, verify_unavailable_pin
+
+            need(warehouse.locked, 'WRITER_LOCK_REQUIRED')
+            key = item['key']
+            if key not in source.checksums:
+                try:
+                    source.publisher_pin(key)
+                except (OSError, ValueError, IncompleteRead) as exc:
+                    if transport(exc):
+                        try:
+                            verify_unavailable_pin(warehouse, key, nine_index)
+                        except (OSError, ValueError) as custody_error:
+                            if str(custody_error) in {
+                                'NINE_RETAINED_RAW_INTEGRITY_MISMATCH',
+                                'NINE_RETAINED_CHECKSUM_INTEGRITY_MISMATCH',
+                                'NINE_ARCHIVE_HOLDOUT',
+                                'NINE_UNBOUND_RETAINED_RAW_CUSTODY',
+                            }:
+                                raise
+                            raise ValueError('NINE_UNBOUND_RETAINED_RAW_CUSTODY') from custody_error
+                    raise
+            options['preserve_retained'] = True
     return source.acquire(warehouse, item['key'], **options)
