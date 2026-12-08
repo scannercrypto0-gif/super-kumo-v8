@@ -1,6 +1,8 @@
 """Single resumable backfill/daily catch-up runner. No scheduler or WS mutation."""
 import argparse
 import json
+from http.client import IncompleteRead
+from itertools import chain
 from pathlib import Path
 import time
 import sqlite3
@@ -8,7 +10,7 @@ import sqlite3
 from aql.holdout import HOLDOUT_START_MS
 
 from .engine import HistoricalWarehouse, DAY, parse_receipted_archive
-from .source import VisionHTTP, archive_window
+from .source import VisionHTTP, archive_window, verify_nine_retained
 from .symbols import DEFAULT_SYMBOL, SPOT_SYMBOLS
 from .storage import canonical, need, seal
 from .resume import acquire_archive, backfill_writer
@@ -89,9 +91,10 @@ def retained_minutes_covered(warehouse, minutes):
     return all(period_covered(warehouse, start, end) for start, end in ranges)
 
 
-def run(warehouse, source, *, now_ms, archive_limit=12, daily_only=False, recheck_publisher=False, progress=None, clock_ms=None, continue_on_source_error=False, source_plan=None, recheck_rejected=False, trial=False, admission_check=None, document_gaps=False, gap_phase='backfill'):
+def run(warehouse, source, *, now_ms, archive_limit=12, daily_only=False, recheck_publisher=False, progress=None, clock_ms=None, continue_on_source_error=False, source_plan=None, recheck_rejected=False, trial=False, admission_check=None, document_gaps=False, gap_phase='backfill', nine_obstacles=None):
     need(getattr(source, 'symbol', DEFAULT_SYMBOL) == warehouse.symbol,
          'WAREHOUSE_SOURCE_SYMBOL_MISMATCH')
+    need(nine_obstacles is None or document_gaps, 'NINE_OBSTACLE_SCOPE')
     if continue_on_source_error:
         need(admission_check is None and not document_gaps, 'ADMISSION_CHECK_REQUIRES_STRICT_RUNNER')
         from .resilient import run as resilient_run
@@ -102,6 +105,9 @@ def run(warehouse, source, *, now_ms, archive_limit=12, daily_only=False, rechec
     need(type(archive_limit) is int and 1 <= archive_limit <= 10000, 'ARCHIVE_RUN_BOUND')
     need(not document_gaps or (warehouse.symbol != DEFAULT_SYMBOL and admission_check is not None),
          'GAP_ACQUISITION_SCOPE')
+    if nine_obstacles is not None:
+        from .nine_obstacles import transport
+        from .resilient import retry
     from . import native_anomaly
     allow_native_anomaly = isinstance(source, VisionHTTP)
     anomaly_catalog = native_anomaly.catalog() if allow_native_anomaly else {}
@@ -110,12 +116,19 @@ def run(warehouse, source, *, now_ms, archive_limit=12, daily_only=False, rechec
                          adopt_legacy_eth=document_gaps and gap_phase == 'trial') as (checkpoint, index):
         if document_gaps:
             from .gap_registry import checkpoint_discovery, lock_contract, record_discovery_failure
+            if nine_obstacles is not None:
+                nine_obstacles.resume(warehouse)
             lock_contract(warehouse)
         try:
             discovery_ms = min(now_ms, HOLDOUT_START_MS) if allow_native_anomaly else now_ms
-            listing = source.discover(now_ms=discovery_ms)
+            if nine_obstacles is None:
+                listing = source.discover(now_ms=discovery_ms)
+            else:
+                nine_obstacles.context(warehouse, None, 'DISCOVERY')
+                listing, _ = retry(lambda: source.discover(now_ms=discovery_ms),
+                                   event=lambda _: None, sleep=nine_obstacles.sleep)
         except (ValueError, OSError) as exc:
-            if document_gaps:
+            if document_gaps and nine_obstacles is None:
                 record_discovery_failure(warehouse, gap_phase, exc)
             raise
         for item in listing:
@@ -131,6 +144,8 @@ def run(warehouse, source, *, now_ms, archive_limit=12, daily_only=False, rechec
             snapshot.update(listing_evidence)
         listing_pin = warehouse.document('catalog', snapshot).stem
         if document_gaps:
+            if nine_obstacles is not None:
+                nine_obstacles.check_listing({item['key'] for item in listing})
             checkpoint_discovery(warehouse, gap_phase, listing_pin)
         if progress: progress(dict(event='SOURCE_LISTING_READY',archive_objects=len(listing),
             first_period_ms=min(r['start_ms'] for r in listing),
@@ -157,18 +172,29 @@ def run(warehouse, source, *, now_ms, archive_limit=12, daily_only=False, rechec
                 candidates.append(row)
         results, failures = [], []
         examined = 0
-        for item in candidates:
+        last_imported_at = now_ms
+        deferred, revisit, attempts = {}, [], {}
+        for item in chain(candidates, revisit):
+            key = item['key']
+            revisiting = key in deferred
             # Monthly ingestion earlier in this run may already cover a daily
             # candidate. Recheck now to avoid downloading duplicate originals.
             if (not document_gaps and '/daily/' in item['key'] and not recheck_publisher
                     and period_covered(warehouse,item['start_ms'],item['end_ms'],
                                        inception=inception,permitted_gaps=allowed_gaps)):
                 continue
-            if examined >= archive_limit:
-                break
+            if examined >= archive_limit and not revisiting:
+                if nine_obstacles is None:
+                    break
+                continue
             # Completed keys are verified against retained bytes. Revisions
             # are detected by subsequent checksum fetch, never overwritten.
             receipts = index.get(item['key'], [])
+            if nine_obstacles is not None:
+                nine_obstacles.context(warehouse, key, 'RETAINED')
+                for receipt in receipts:
+                    verify_nine_retained(warehouse, receipt['source_zip_sha256'],
+                                         receipt['checksum_sha256'], required=True)
             saved_anomaly = native_anomaly.retained(warehouse, item['key']) if allow_native_anomaly else None
             if saved_anomaly is not None and recheck_publisher:
                 pin = source.publisher_pin(item['key'])
@@ -178,6 +204,8 @@ def run(warehouse, source, *, now_ms, archive_limit=12, daily_only=False, rechec
                 results.append(native_anomaly.process(warehouse, raw, checksum, item['key'], detected_at))
                 index = catalog_index(warehouse)
                 checkpoint.refresh(index)
+                if nine_obstacles is not None:
+                    nine_obstacles.close(warehouse, item, listing_pin, None, 0)
                 continue
             if receipts and not recheck_publisher and item['key'] not in anomaly_catalog:
                 c = receipts[0]
@@ -187,6 +215,8 @@ def run(warehouse, source, *, now_ms, archive_limit=12, daily_only=False, rechec
                      'RETAINED_RAW_CORRUPT')
                 rows, _ = parse_receipted_archive(warehouse, raw, checksum, c)
                 if retained_minutes_covered(warehouse, (row['open_ms'] for row in rows)):
+                    if nine_obstacles is not None:
+                        nine_obstacles.close(warehouse, item, listing_pin, None, 0)
                     continue
                 # Reconcile only missing committed rows from the verified original.
                 result = warehouse.import_archive(raw, checksum, item['key'],
@@ -195,12 +225,33 @@ def run(warehouse, source, *, now_ms, archive_limit=12, daily_only=False, rechec
                 results.append(result)
                 if progress: progress(dict(event='RETAINED_ARCHIVE_RECONCILED',**result))
                 continue
-            examined += 1
+            examined += not revisiting
             path = None
+            stage = 'ACQUIRE'
+            if nine_obstacles is not None:
+                nine_obstacles.context(warehouse, key, stage)
+                admission_check(warehouse)
+
+            def acquire():
+                attempts[key] = attempts.get(key, 0) + 1
+                return acquire_archive(source, warehouse, item,
+                                       nine_index=index if nine_obstacles is not None else None)
+
             try:
-                path, checksum = acquire_archive(source, warehouse, item)
+                if nine_obstacles is None:
+                    path, checksum = acquire_archive(source, warehouse, item)
+                else:
+                    (path, checksum), _ = retry(acquire, event=lambda _: None,
+                                               key=key, sleep=nine_obstacles.sleep)
+                stage = 'INGEST'
+                if nine_obstacles is not None:
+                    nine_obstacles.context(warehouse, key, stage)
+                    admission_check(warehouse)
                 imported_at = clock_ms() if clock_ms else now_ms
-                need(type(imported_at) is int and imported_at >= now_ms,'BACKFILL_CLOCK_REGRESSION')
+                need(type(imported_at) is int and imported_at >= last_imported_at,
+                     'BACKFILL_CLOCK_REGRESSION')
+                if nine_obstacles is not None:
+                    last_imported_at = imported_at
                 raw = path.read_bytes()
                 if allow_native_anomaly:
                     anomaly = native_anomaly.process(warehouse, raw, checksum, item['key'], imported_at)
@@ -208,6 +259,8 @@ def run(warehouse, source, *, now_ms, archive_limit=12, daily_only=False, rechec
                         results.append(anomaly)
                         index = catalog_index(warehouse)
                         checkpoint.refresh(index)
+                        if nine_obstacles is not None:
+                            nine_obstacles.close(warehouse, item, listing_pin, deferred.pop(key, None), attempts[key])
                         continue
                 derivation = None
                 if document_gaps and not allow_native_anomaly:
@@ -221,9 +274,22 @@ def run(warehouse, source, *, now_ms, archive_limit=12, daily_only=False, rechec
                 index.setdefault(item['key'],[]).append(record)
                 checkpoint.refresh(index)
                 inception = min(inception,record['first_open_ms']) if inception is not None else record['first_open_ms']
+                if nine_obstacles is not None:
+                    nine_obstacles.close(warehouse, item, listing_pin, deferred.pop(key, None), attempts[key])
                 if progress: progress(dict(event='ARCHIVE_IMPORTED',**result))
-            except (ValueError, OSError) as exc:
+            except (ValueError, OSError, IncompleteRead) as exc:
+                if isinstance(exc, IncompleteRead) and nine_obstacles is None:
+                    raise
                 stop_if_pending(warehouse, exc)
+                if nine_obstacles is not None and stage == 'ACQUIRE' and transport(exc):
+                    deferred[key] = nine_obstacles.defer(warehouse, item, listing_pin, exc, attempts[key],
+                                                        deferred.get(key))
+                    if not revisiting:
+                        revisit.append(item)
+                    continue
+                if nine_obstacles is not None and str(exc) not in {
+                        'PUBLISHER_CHECKSUM_MISMATCH', 'NATIVE_TIME_OR_MARKET_FIELDS'}:
+                    raise
                 failure = dict(key=item['key'], error_type=type(exc).__name__, reason=str(exc))
                 if path is not None and str(exc) == 'NATIVE_TIME_OR_MARKET_FIELDS':
                     from .diagnose import diagnose_archive
@@ -231,9 +297,13 @@ def run(warehouse, source, *, now_ms, archive_limit=12, daily_only=False, rechec
                         item['key'], observed_ms=now_ms, symbol=warehouse.symbol)
                 warehouse.document('quarantine', failure)
                 failures.append(failure)
+                if nine_obstacles is not None:
+                    raise
                 # Stop on storage, conflict or integrity errors, preserve partial
                 # download for retry. Never silently skip to a success claim.
                 break
+        if nine_obstacles is not None:
+            nine_obstacles.context(warehouse, None, 'VERIFY')
         if progress: progress(dict(event='VERIFYING_FINAL_STORED_COVERAGE'))
         if admission_check is not None:
             admission_check(warehouse)
@@ -269,6 +339,11 @@ def run(warehouse, source, *, now_ms, archive_limit=12, daily_only=False, rechec
                     item['start_ms'],item['end_ms'],inception=inception,permitted_gaps=allowed_gaps):
                 required_keys.add(item['key'])
         pending = sorted(required_keys-admitted_keys)
+        if nine_obstacles is not None:
+            need(set(nine_obstacles.previous) <= set(deferred), 'NINE_OBSTACLE_REVISIT_INCOMPLETE')
+        if deferred:
+            need(set(deferred) <= set(pending), 'NINE_DEFERRED_PARTITION_NOT_PENDING')
+            report['source_obstacles'] = deferred
         exhausted = not failures and not pending
         source_tail_reached = bool(report['stored_last_open_ms'] is not None and
                                    report['stored_last_open_ms']+60000 == source_end)

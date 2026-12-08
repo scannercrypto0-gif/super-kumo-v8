@@ -58,6 +58,21 @@ class NoRedirect(HTTPRedirectHandler):
         raise ValueError('SOURCE_REDIRECT_DENIED')
 
 
+def verify_nine_retained(warehouse, zip_pin, checksum_pin, *, required=False):
+    """Check only finalized, key-bound objects. Never open an unscoped ZIP."""
+    for extension, maximum, expected, error in (
+        ('zip', MAX_ZIP, zip_pin, 'NINE_RETAINED_RAW_INTEGRITY_MISMATCH'),
+        ('CHECKSUM', 512, checksum_pin, 'NINE_RETAINED_CHECKSUM_INTEGRITY_MISMATCH'),
+    ):
+        need(isinstance(expected, str) and re.fullmatch(r'[0-9a-f]{64}', expected), error)
+        target = warehouse.path(f'raw/{expected}.{extension}')
+        if target.exists() or required:
+            need(target.is_file(), error)
+            info = target.stat()
+            need(info.st_nlink == 1 and 0 < info.st_size <= maximum
+                 and seal(target.read_bytes()) == expected, error)
+
+
 class VisionHTTP:
     listing_host = LIST_HOST
 
@@ -151,7 +166,7 @@ class VisionHTTP:
         need(out and len({r['key'] for r in out}) == len(out), 'LIST_EMPTY_OR_DUPLICATE')
         return sorted(out, key=lambda r: (r['start_ms'], r['key']))
 
-    def acquire(self, warehouse, key, *, expected_size=None, restart_incomplete=False):
+    def acquire(self, warehouse, key, *, expected_size=None, restart_incomplete=False, preserve_retained=False):
         need(warehouse.symbol == self.symbol, 'WAREHOUSE_SOURCE_SYMBOL_MISMATCH')
         match = self._key_pattern.fullmatch(key)
         need(match is not None, 'ARCHIVE_KEY_INVALID')
@@ -165,10 +180,14 @@ class VisionHTTP:
         final = warehouse.path(f'raw/{pin}.zip')
         part = warehouse.path(f'raw/{pin}.part')
         checksum_relative = f'raw/{seal(checksum)}.CHECKSUM'
+        if preserve_retained:
+            need(warehouse.locked, 'WRITER_LOCK_REQUIRED')
+            verify_nine_retained(warehouse, pin, seal(checksum))
         if restart_incomplete:
             from .commit import remove_scratch
             remove_scratch(part)
-        may_discard = restart_incomplete and not warehouse.path(f'catalog/{pin}.json').exists()
+        may_discard = (restart_incomplete and not preserve_retained
+                       and not warehouse.path(f'catalog/{pin}.json').exists())
         if final.exists():
             size = final.stat().st_size
             need(size <= MAX_ZIP, 'RETAINED_RAW_SIZE_CONFLICT')

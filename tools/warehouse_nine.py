@@ -21,14 +21,14 @@ from aql.research_warehouse_plan import CAP_BYTES, RESERVE_BYTES
 from aql.warehouse.authority import LISTING_AUTHORITY
 from aql.warehouse.quarantine import quarantine_census, recognized_eth_rejection
 from aql.warehouse.commit import INTENT
-from aql.warehouse import gap_registry
+from aql.warehouse import gap_registry, nine_obstacles as nine_evidence
 from aql.warehouse.gap_catalog import KNOWN_PROBLEMS, KNOWN_STORE_NOTES, SECTION_COINS
 from aql.warehouse import september_correction as september
 from aql.warehouse.resume import BackfillProgress, PROGRESS
 from aql.warehouse.engine import DAY, HistoricalWarehouse
 from aql.warehouse.runner import catalog_index, run
-from aql.warehouse.source import HOST, LIST_HOST, MAX_ZIP, NoRedirect, VisionHTTP, archive_window
-from aql.warehouse.storage import _writer_lock, canonical, need, safe, seal
+from aql.warehouse.source import HOST, LIST_HOST, MAX_ZIP, NoRedirect, VisionHTTP, archive_window, verify_nine_retained
+from aql.warehouse.storage import _writer_lock, canonical, need, safe, seal, sync_directory
 from aql.warehouse.symbols import DEFAULT_SYMBOL, SPOT_SYMBOLS
 from tools.atlas_holdout import HOLDOUT_START_MS
 from tools.realtime_market_feed.close_io import write_immutable
@@ -238,9 +238,9 @@ def writer_lock(root):
     return _writer_lock(lock)
 
 
-def guard_existing(store):
+def guard_existing(store, *, allow_named_pending=False):
     """Inspect metadata before report reads and before writer recovery."""
-    need(not store.path(INTENT).exists(), 'NINE_PENDING_COMMIT_RECOVERY_BLOCKED')
+    need(allow_named_pending or not store.path(INTENT).exists(), 'NINE_PENDING_COMMIT_RECOVERY_BLOCKED')
     # Quarantine ZIP names are digest pairs and carry no independently known period.
     need(not any(store.path('quarantine').glob('*.zip')), 'NINE_QUARANTINE_ZIP_WINDOW_UNKNOWN')
     need(all(archive_window(key, symbol=store.symbol)[1] <= HOLDOUT_START_MS
@@ -286,9 +286,110 @@ def check_prerequisites(atlas, mode, *, symbols=(), factory=HistoricalWarehouse,
                 require_eth(full_marker, eth, authority, full=True)
     return authority
 
+class NineOperations:
+    def __init__(self, reports, sleep):
+        self.reports = reports
+        self.sleep = sleep
+        self.symbol = self.key = None
+        self.stage = 'PREFLIGHT'
+        self.previous = {}
+        self.recheck_eth = None
+
+    def context(self, store, key, stage):
+        self.symbol, self.key, self.stage = store.symbol, key, stage
+
+    def resume(self, store):
+        if self.recheck_eth is not None and store.symbol != SYMBOLS[0]:
+            self.recheck_eth()
+        self.previous = {}
+        pointer = store.path(gap_registry.POINTER)
+        if pointer.is_file():
+            from aql.warehouse.commit import read_state
+
+            state = read_state(pointer, 'GAP_REGISTRY_POINTER_HASH_MISMATCH')
+            ledger = gap_registry.read_artifact(store, state['sha256'])
+            proof = ledger['acquisition'] or {}
+            for key, pin in proof.get('source_obstacles', {}).items():
+                nine_evidence.verify(store, pin, key=key, listing_pin=proof['listing_sha256'])
+                self.previous[key] = pin
+
+    def check_listing(self, keys):
+        need(self.previous.keys() <= keys, 'NINE_OBSTACLE_MISSING_FROM_LISTING')
+
+    def save(self, *, status, item=None, listing_pin=None, exc=None, attempts=0,
+             previous=None, resolution=()):
+        body = dict(schema=nine_evidence.SCHEMA, symbol=self.symbol,
+                    archive_key=item['key'] if item else self.key, listing_sha256=listing_pin,
+                    period=[item['start_ms'], item['end_ms']] if item else None,
+                    status=status, stage=self.stage, attempt_count=attempts,
+                    previous_obstacle_sha256=previous, resolution_sha256s=resolution,
+                    error_chain=nine_evidence.error_details(exc) if exc else [])
+        raw = canonical(dict(body=body, report_sha256=seal(canonical(body))))
+        need(len(raw) <= nine_evidence.MAX_REPORT, 'NINE_OBSTACLE_BOUND')
+        target = safe(self.reports / nine_evidence.DIRECTORY)
+        target.mkdir(parents=True, exist_ok=True)
+        pin = seal(raw)
+        write_immutable(safe(target / f'{pin}.json'), raw)
+        sync_directory(target)
+        return pin
+
+    def defer(self, store, item, listing_pin, exc, attempts, previous):
+        try:
+            pin = self.save(status='DEFERRED_SOURCE', item=item, listing_pin=listing_pin,
+                            exc=exc, attempts=attempts, previous=previous or self.previous.get(item['key']))
+        except Exception as save_error:
+            self.print_error(exc)
+            raise ValueError('NINE_OBSTACLE_WRITE_FAILED') from save_error
+        nine_evidence.verify(store, pin, key=item['key'], listing_pin=listing_pin)
+        print(f'DEFERRED_SOURCE {store.symbol} {item["key"]} {pin}')
+        return pin
+
+    def close(self, store, item, listing_pin, pin, attempts):
+        previous = self.previous.pop(item['key'], None)
+        references = sorted({p for p in (pin, previous) if p is not None})
+        if references:
+            from aql.warehouse import native_anomaly
+
+            resolution = [r['receipt_sha256'] for r in catalog_index(store).get(item['key'], [])]
+            if not resolution:
+                resolution = [r['anomaly_id'] for r in native_anomaly.records(store, keys=(item['key'],))]
+            need(bool(resolution), 'NINE_OBSTACLE_RESOLUTION_REQUIRED')
+            for reference in references:
+                self.save(status='RESOLVED', item=item, listing_pin=listing_pin,
+                          attempts=attempts, previous=reference, resolution=sorted(resolution))
+
+    def print_error(self, exc):
+        print(f'STOP {nine_evidence.safe_message(exc)}')
+        print(canonical(dict(symbol=self.symbol, archive_key=self.key,
+                             stage=self.stage, error_chain=nine_evidence.error_details(exc))).decode())
+
+    def stop(self, exc, *, status='FATAL'):
+        self.print_error(exc)
+        try:
+            return self.save(status=status, exc=exc)
+        except Exception as write_error:
+            print(f'STOP NINE_OBSTACLE_WRITE_FAILED {nine_evidence.safe_message(write_error)}')
+            return None
+
+
+# A failure is local only when the operation is already inside the exact coin's
+# scope and emits an explicit coin-local code. Unknown errors stop the run.
+LOCAL_STOPS = {
+    'NINE_PENDING_COMMIT_RECOVERY_BLOCKED', 'ARCHIVE_COMMIT_RECOVERY_REQUIRED',
+    'NINE_EXISTING_INTEGRITY', 'SHARD_INTEGRITY', 'SHARD_IDENTITY',
+    'SHARD_ROW_BOUND_OR_IDENTITY', 'REGISTRY_UNCOMMITTED_OR_MISSING_ROWS',
+    'REGISTRY_SOURCE_IDENTITY', 'REGISTRY_SOURCE_FACTS',
+    'SOURCE_BAR_CONFLICT', 'REGISTRY_SOURCE_CONFLICT', 'SOURCE_CATALOG_CONFLICT',
+    'REGISTRY_CHAIN_OR_IDENTITY', 'REGISTRY_CHECKPOINT_DIGEST',
+    'REGISTRY_SNAPSHOT_PENDING_OR_CORRUPT', 'GAP_REGISTRY_FACTS_MISMATCH',
+    'GAP_REGISTRY_HASH_MISMATCH', 'GAP_REGISTRY_EVIDENCE_HASH_MISMATCH',
+    'GAP_REGISTRY_INCIDENT_HASH_MISMATCH', 'NATIVE_ANOMALY_SHARD_CHANGED',
+}
+
+
 def execute(atlas, *, mode, symbols=(), archive_limit=1, factory=HistoricalWarehouse,
             source_factory=ScopedVision, free_space=lambda path: disk_usage(path).free,
-            now_ms=None):
+            now_ms=None, operations=None):
     need(mode in ('trial', 'continue', 'backfill', 'report'), 'NINE_MODE')
     selected = requested_symbols(mode, symbols)
     root = safe(atlas / 'DataWarehouse')
@@ -303,79 +404,189 @@ def execute(atlas, *, mode, symbols=(), archive_limit=1, factory=HistoricalWareh
                    total_estimate='UNKNOWN_WITHOUT_A_COMPLETE_PUBLISHER_LISTING_FOR_ALL_NINE',
                    section_coins=SECTION_COINS, known_problems=KNOWN_PROBLEMS,
                    known_store_notes=KNOWN_STORE_NOTES, symbol_reports=[])
-    authority = check_prerequisites(atlas, mode, symbols=symbols, factory=factory,
-                                    free_space=free_space)
-    if source_factory is ScopedVision and mode != 'report' and not (mode == 'trial' and trial_marker.is_file()):
+    if operations is None:
+        authority = check_prerequisites(atlas, mode, symbols=symbols, factory=factory,
+                                        free_space=free_space)
+    else:
+        authority = load_authority(atlas) if mode != 'report' else None
+        if mode != 'report':
+            with writer_lock(root):
+                eth = factory(root, symbol=SYMBOLS[0])
+                guard_existing(eth)
+                if mode != 'trial' or trial_marker.is_file():
+                    require_eth(trial_marker, eth, authority, current_only=mode == 'trial')
+                if mode == 'continue' or (mode == 'backfill' and SYMBOLS[0] not in selected):
+                    require_eth(full_marker, eth, authority, full=True)
+    uses_scoped_source = source_factory is ScopedVision and mode != 'report'
+    if uses_scoped_source and not (mode == 'trial' and trial_marker.is_file()):
         load_listing_authority(atlas)
         source_factory = lambda **kwargs: ScopedVision(atlas=atlas, **kwargs)
     eth = factory(root, symbol=SYMBOLS[0]) if mode != 'report' else None
+
+    def admit_nine(store):
+        guard_existing(store)
+        need(not quarantine_census(store)['integrity_quarantine_records'],
+             'NINE_EXISTING_INTEGRITY')
+        need(load_authority(atlas) == authority, 'NINE_SOURCE_SCOPE_REQUIRED')
+        if uses_scoped_source:
+            load_listing_authority(atlas)
+        need(free_space(atlas) > RESERVE_BYTES, 'WAREHOUSE_FREE_RESERVE')
+    def recheck_eth():
+        try:
+            guard_existing(eth)
+            require_eth(full_marker, eth, authority, full=True)
+        except (ValueError, OSError, sqlite3.Error) as cause:
+            raise ValueError('NINE_ETH_GATE_CHANGED') from cause
+
+    if operations is not None:
+        operations.recheck_eth = recheck_eth
+
     reports.mkdir(exist_ok=True)
     try:
         for symbol in selected:
-            free_before = free_space(atlas)
-            need(free_before > RESERVE_BYTES, 'WAREHOUSE_FREE_RESERVE')
-            store = factory(root, symbol=symbol)
-            with writer_lock(root):
-                guard_existing(store)
-                if mode == 'backfill' and symbol != SYMBOLS[0]:
+            store = prior = None
+            if operations is not None:
+                operations.symbol, operations.key, operations.stage = symbol, None, 'COIN_PREFLIGHT'
+            try:
+                free_before = free_space(atlas)
+                need(free_before > RESERVE_BYTES, 'WAREHOUSE_FREE_RESERVE')
+                store = factory(root, symbol=symbol)
+                if operations is not None:
+                    operations.context(store, None, 'COIN_PREFLIGHT')
+                    pointer = store.path(gap_registry.POINTER)
+                    if pointer.is_file():
+                        from aql.warehouse.commit import read_state
+
+                        prior = read_state(pointer, 'GAP_REGISTRY_POINTER_HASH_MISMATCH').get('sha256')
+
+                with writer_lock(root):
+                    guard_existing(store)
+                    if (mode == 'backfill' or operations is not None and mode == 'continue') and symbol != SYMBOLS[0]:
+                        if operations is not None:
+                            operations.context(eth, None, 'ETH_GATE')
+                        guard_existing(eth)
+                        require_eth(full_marker, eth, authority, full=True)
+                        if operations is not None:
+                            operations.context(store, None, 'COIN_PREFLIGHT')
+                    need(store.used() < CAP_BYTES, 'WAREHOUSE_BUDGET_EXCEEDED')
+                    retained_only = mode == 'report' or (mode == 'trial' and trial_marker.is_file())
+                    if retained_only:
+                        # Refuse a missing/stale ledger before requesting the native report.
+                        gap_registry.read(store)
+                    report = store.report() if retained_only else None
+                    if operations is not None and not retained_only:
+                        for receipts in catalog_index(store).values():
+                            for receipt in receipts:
+                                verify_nine_retained(store, receipt['source_zip_sha256'],
+                                                     receipt['checksum_sha256'], required=True)
+                        if prior is not None:
+                            gap_registry.read(store)
+                        need(not quarantine_census(store)['integrity_quarantine_records'],
+                             'NINE_EXISTING_INTEGRITY')
+                    if not retained_only and store.path('catalog/warehouse-policy.json').is_file():
+                        before = compact_report(store, store.report())
+                        need(not before['integrity_quarantine_records']
+                             and not before['quarantine_zip_count'], 'NINE_EXISTING_INTEGRITY')
+                if not retained_only:
+                    if operations is not None:
+                        operations.context(store, None, 'RUNNER')
+                    source = bounded_listing(source_factory(authority=authority, symbol=symbol),
+                                             min(timestamp, HOLDOUT_START_MS), symbol)
+                    report = run(store, source, now_ms=min(timestamp, HOLDOUT_START_MS), trial=True,
+                                 admission_check=admit_nine if operations is not None else guard_existing,
+                                 document_gaps=True, gap_phase=mode,
+                                 archive_limit=archive_limit if mode == 'trial' else 10000,
+                                 clock_ms=(lambda: time.time_ns() // 1_000_000) if now_ms is None else None,
+                                 nine_obstacles=operations)
+                with writer_lock(root):
+                    guard_existing(store)
+                    item = dict(compact_report(store, report), free_bytes_before=free_before,
+                                cap_bytes=CAP_BYTES, reserve_bytes=RESERVE_BYTES)
+                    ledger = gap_registry.read(store)
+                    if ledger is not None:
+                        pin = ledger['gap_registry_sha256']
+                        item.update(gap_status=ledger['status'], gap_warning=ledger['warning'],
+                                    gap_registry_sha256=pin, missing_candles=ledger['missing_candles'],
+                                    readable_gap_report=f'receipts/{pin}.gap-registry.txt')
+                        if ledger.get('native_anomalies'):
+                            item.update(gaps=[[gap['start_ms'], gap['end_ms']] for gap in ledger['gaps']
+                                              if gap['missing_candles']],
+                                        parked_candles=ledger['parked_candles'],
+                                        native_anomaly_count=len(ledger['native_anomalies']),
+                                        research_blocked=ledger['research_blocked'])
+                        if ledger['warning']:
+                            print(f"WARNING {symbol} gap ratio at least {ledger['warning_threshold_bps']} bps")
+                    if operations is not None:
+                        item['status'] = ledger['status'] if ledger['status'].startswith('ACQUIRED_') else 'PARTIAL'
+                        proof = ledger['acquisition'] or {}
+                        item['source_obstacles'] = proof.get('source_obstacles', {})
+                        item['pending_ranges'] = proof.get('pending_ranges', [])
+                        item['gaps'] = [[gap['start_ms'], gap['end_ms']] for gap in ledger['gaps']
+                                        if gap['missing_candles']]
+                    summary['symbol_reports'].append(item)
+                    if operations is not None and (item['source_obstacles'] or
+                            (mode != 'trial' and item['status'] == 'PARTIAL')):
+                        print(f'PARTIAL {symbol}')
+                        if symbol == SYMBOLS[0] and mode != 'report':
+                            break
+                        continue
+                    if mode != 'report':
+                        need(item['one_minute_rows'] and not item['failures']
+                             and not item['integrity_quarantine_records'] and not item['quarantine_zip_count'],
+                             f'NINE_INTEGRITY_REFUSED_{symbol}')
+                        if mode != 'trial':
+                            need(ledger is not None and ledger['status'] in
+                                 {'ACQUIRED_WITH_GAPS', 'ACQUIRED_NO_GAPS'},
+                                 f'NINE_ACQUISITION_INCOMPLETE_{symbol}')
+                            if symbol == SYMBOLS[0]:
+                                if full_marker.exists():
+                                    require_eth(full_marker, store, authority, full=True)
+                                else:
+                                    mark_eth(full_marker, store, authority, ledger)
+                        elif not trial_marker.exists():
+                            mark_eth(trial_marker, store, authority, ledger)
+                symbol_status = ('DOCUMENTED_ANOMALIES_RESEARCH_BLOCKED' if item.get('research_blocked')
+                                 else 'PASS_WITH_DOCUMENTED_ANOMALIES' if item.get('native_anomaly_count')
+                                 else 'PASS')
+                print(f'{symbol_status} {symbol}')
+            except Exception as exc:
+                if operations is not None and operations.stage == 'DISCOVERY' and nine_evidence.transport(exc):
+                    obstacle = operations.stop(exc, status='DISCOVERY_DEFERRED')
+                    need(obstacle is not None, 'NINE_OBSTACLE_WRITE_FAILED')
+                    summary['symbol_reports'].append(dict(
+                        symbol=symbol, status='PARTIAL', obstacle_sha256=obstacle,
+                        last_documented_ledger_sha256=prior, ledger_status='NOT CURRENT'))
+                    if symbol == SYMBOLS[0]:
+                        break
+                    continue
+                if (operations is None or mode == 'report' or store is None or symbol == SYMBOLS[0]
+                        or operations.stage == 'ETH_GATE' or str(exc) not in LOCAL_STOPS):
+                    raise
+                obstacle = operations.stop(exc, status='PARKED')
+                need(obstacle is not None, 'NINE_OBSTACLE_WRITE_FAILED')
+                # Lock acquisition proves the failed writer was released. Check
+                # shared resources and the ETH marker again before another coin.
+                with writer_lock(root):
+                    need(free_space(atlas) > RESERVE_BYTES, 'WAREHOUSE_FREE_RESERVE')
+                    need(load_authority(atlas) == authority, 'NINE_SOURCE_SCOPE_REQUIRED')
+                    if uses_scoped_source:
+                        load_listing_authority(atlas)
                     guard_existing(eth)
                     require_eth(full_marker, eth, authority, full=True)
-                need(store.used() < CAP_BYTES, 'WAREHOUSE_BUDGET_EXCEEDED')
-                retained_only = mode == 'report' or (mode == 'trial' and trial_marker.is_file())
-                if retained_only:
-                    # Refuse a missing/stale ledger before requesting the native report.
-                    gap_registry.read(store)
-                report = store.report() if retained_only else None
-                if not retained_only and store.path('catalog/warehouse-policy.json').is_file():
-                    before = compact_report(store, store.report())
-                    need(not before['integrity_quarantine_records']
-                         and not before['quarantine_zip_count'], 'NINE_EXISTING_INTEGRITY')
-            if not retained_only:
-                source = bounded_listing(source_factory(authority=authority, symbol=symbol),
-                                         min(timestamp, HOLDOUT_START_MS), symbol)
-                report = run(store, source, now_ms=min(timestamp, HOLDOUT_START_MS), trial=True, admission_check=guard_existing, document_gaps=True, gap_phase=mode,
-                             archive_limit=archive_limit if mode == 'trial' else 10000,
-                             clock_ms=(lambda: time.time_ns() // 1_000_000) if now_ms is None else None)
-            with writer_lock(root):
-                guard_existing(store)
-                item = dict(compact_report(store, report), free_bytes_before=free_before,
-                            cap_bytes=CAP_BYTES, reserve_bytes=RESERVE_BYTES)
-                ledger = gap_registry.read(store)
-                if ledger is not None:
-                    pin = ledger['gap_registry_sha256']
-                    item.update(gap_status=ledger['status'], gap_warning=ledger['warning'],
-                                gap_registry_sha256=pin, missing_candles=ledger['missing_candles'],
-                                readable_gap_report=f'receipts/{pin}.gap-registry.txt')
-                    if ledger.get('native_anomalies'):
-                        item.update(gaps=[[gap['start_ms'], gap['end_ms']] for gap in ledger['gaps']
-                                          if gap['missing_candles']],
-                                    parked_candles=ledger['parked_candles'],
-                                    native_anomaly_count=len(ledger['native_anomalies']),
-                                    research_blocked=ledger['research_blocked'])
-                    if ledger['warning']:
-                        print(f"WARNING {symbol} gap ratio at least {ledger['warning_threshold_bps']} bps")
-                summary['symbol_reports'].append(item)
-                if mode != 'report':
-                    need(item['one_minute_rows'] and not item['failures']
-                         and not item['integrity_quarantine_records'] and not item['quarantine_zip_count'],
-                         f'NINE_INTEGRITY_REFUSED_{symbol}')
-                    if mode != 'trial':
-                        need(ledger is not None and ledger['status'] in
-                             {'ACQUIRED_WITH_GAPS', 'ACQUIRED_NO_GAPS'},
-                             f'NINE_ACQUISITION_INCOMPLETE_{symbol}')
-                        if symbol == SYMBOLS[0]:
-                            if full_marker.exists():
-                                require_eth(full_marker, store, authority, full=True)
-                            else:
-                                mark_eth(full_marker, store, authority, ledger)
-                    elif not trial_marker.exists():
-                        mark_eth(trial_marker, store, authority, ledger)
-            symbol_status = ('DOCUMENTED_ANOMALIES_RESEARCH_BLOCKED' if item.get('research_blocked')
-                             else 'PASS_WITH_DOCUMENTED_ANOMALIES' if item.get('native_anomaly_count')
-                             else 'PASS')
-            print(f'{symbol_status} {symbol}')
-    except (ValueError, OSError, RuntimeError, sqlite3.Error) as exc:
-        summary.update(status='STOP', reason=str(exc))
+                print(f'PARKED {symbol} {obstacle}')
+                summary['symbol_reports'].append(dict(
+                    symbol=symbol, status='PARKED', obstacle_sha256=obstacle,
+                    last_documented_ledger_sha256=prior, ledger_status='NOT CURRENT'))
+    except (Exception, KeyboardInterrupt) as exc:
+        if operations is None and not isinstance(exc, (ValueError, OSError, RuntimeError, sqlite3.Error)):
+            raise
+        if operations is None:
+            summary.update(status='STOP', reason=str(exc))
+        else:
+            summary.update(status='STOP', reason=nine_evidence.safe_message(exc),
+                           failed_symbol=operations.symbol, archive_key=operations.key,
+                           obstacle_sha256=operations.stop(exc),
+                           last_documented_ledger_sha256=prior, ledger_status='NOT CURRENT')
     else:
         items = summary['symbol_reports']
         summary['status'] = (
@@ -383,25 +594,96 @@ def execute(atlas, *, mode, symbols=(), archive_limit=1, factory=HistoricalWareh
             else 'PASS_WITH_DOCUMENTED_ANOMALIES' if any(item.get('native_anomaly_count') for item in items)
             else 'PASS'
         )
+        if operations is not None and (len(items) != len(selected) or any(
+                item['status'] in {'PARKED', 'PARTIAL'} for item in items)):
+            summary['status'] = 'PARTIAL - NOT FULLY ACQUIRED'
     # Content addressing preserves the reports of interrupted and retried runs.
     encoded = canonical(summary)
     write_immutable(reports / f'warehouse-nine-{seal(encoded)}.json', encoded)
     return summary
 
 
+def recover(atlas, *, symbol, key, expected_digest, confirmed, factory=HistoricalWarehouse):
+    from aql.warehouse import native_anomaly, registry
+    from aql.warehouse.commit import DIGEST, SHARD, read_state
+
+    need(confirmed and symbol in SYMBOLS, 'NINE_RECOVER_ATTESTATION_REQUIRED')
+    need(isinstance(expected_digest, str) and DIGEST.fullmatch(expected_digest),
+         'NINE_RECOVER_DIGEST_REQUIRED')
+    start, end = archive_window(key, symbol=symbol)
+    need(end <= HOLDOUT_START_MS, 'NINE_ARCHIVE_HOLDOUT')
+    store = factory(safe(atlas / 'DataWarehouse'), symbol=symbol)
+    need(store.path('catalog/warehouse-policy.json').is_file(), 'NINE_RECOVER_STORE_REQUIRED')
+    load_authority(atlas)
+    lock = safe(store.base_root / 'catalog' / 'writer.lock')
+    need(lock.is_file() and lock.stat().st_nlink == 1, 'BTC_SHARED_LOCK_MUST_ALREADY_EXIST')
+
+    def admit(exists, *, under_lock=False):
+        need(exists, 'NINE_RECOVER_STORE_REQUIRED')
+        intent = store.path(INTENT)
+        need(intent.is_file() and intent.stat().st_nlink == 1
+             and 0 < intent.stat().st_size <= 8 * 1024 * 1024, 'NINE_RECOVER_NAMED_INTENT_REQUIRED')
+        state = read_state(intent, 'ARCHIVE_COMMIT_INVALID')
+        need(seal(intent.read_bytes()) == expected_digest and state['symbol'] == symbol
+             and state['receipt']['key'] == state['result']['key'] == key,
+             'NINE_RECOVER_INTENT_IDENTITY')
+        guard_existing(store, allow_named_pending=True)
+        need(not quarantine_census(store)['integrity_quarantine_records'], 'NINE_EXISTING_INTEGRITY')
+        need(type(state['shards']) is dict and len(state['shards']) <= 31,
+             'NINE_RECOVER_SHARD_SCOPE')
+        for shard in state['shards']:
+            need(SHARD.fullmatch(shard), 'NINE_RECOVER_SHARD_SCOPE')
+            day = (date.fromisoformat(Path(shard).stem) - date(1970, 1, 1)).days * DAY
+            need(start <= day < day + DAY <= end, 'NINE_RECOVER_SHARD_SCOPE')
+        native_anomaly.detected_keys(store)
+        if under_lock:
+            load_authority(atlas)
+            verify_nine_retained(store, state['receipt']['source_zip_sha256'],
+                                 state['receipt']['checksum_sha256'], required=True)
+
+    with store.writer(admission=admit):
+        for detected in native_anomaly.detected_keys(store):
+            if native_anomaly.read_stage(store, detected, 'ingestion_complete') is None:
+                raw, checksum, observed = native_anomaly.retained(store, detected)
+                native_anomaly.process(store, raw, checksum, detected, observed)
+        guard_existing(store)
+        snapshot = registry.snapshot(store)
+    return snapshot['event_watermark']
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('mode', choices=('authorize', 'authorize-listing', 'trial', 'continue', 'report', 'backfill'))
+    parser.add_argument('mode', choices=('authorize', 'authorize-listing', 'trial', 'continue', 'report', 'backfill', 'recover'))
     parser.add_argument('--preflight-only', action='store_true')
     parser.add_argument('--attest-owner-references', action='store_true')
     parser.add_argument('--attest-owner-listing', action='store_true')
     parser.add_argument('--symbols', nargs='*')
     parser.add_argument('--archive-limit', type=int, default=1)
+    parser.add_argument('--recover-symbol', choices=SYMBOLS)
+    parser.add_argument('--recover-key')
+    parser.add_argument('--recover-intent-sha256')
+    parser.add_argument('--attest-recover', action='store_true')
     args = parser.parse_args()
+    operations = None
     try:
         need(sys.platform == 'win32' and Path('E:/').is_dir(), 'E_DRIVE_MISSING')
         atlas = safe(ATLAS)
         need(atlas.resolve(strict=False) == atlas, 'ATLAS_OWNER_PATH_SCOPE')
+        operations = NineOperations(safe(atlas / 'reports'), time.sleep)
+        if args.mode == 'recover':
+            operations.symbol, operations.stage = args.recover_symbol, 'RECOVER'
+            need(args.recover_key and not args.preflight_only and not args.symbols
+                 and not args.attest_owner_listing and not args.attest_owner_references
+                 and args.archive_limit == 1, 'NINE_RECOVER_SCOPE')
+            need(args.recover_symbol is not None, 'NINE_RECOVER_SCOPE')
+            archive_window(args.recover_key, symbol=args.recover_symbol)
+            operations.key = args.recover_key
+            watermark = recover(atlas, symbol=args.recover_symbol, key=args.recover_key,
+                                expected_digest=args.recover_intent_sha256, confirmed=args.attest_recover)
+            print(f'PASS nine recover event_watermark={watermark}')
+            return 0
+        need(not any((args.recover_symbol, args.recover_key, args.recover_intent_sha256,
+                       args.attest_recover)), 'NINE_RECOVER_SCOPE')
         if args.mode == 'authorize-listing':
             need(args.attest_owner_listing and not args.preflight_only and not args.symbols
                  and not args.attest_owner_references, 'NINE_LISTING_ATTESTATION_REQUIRED')
@@ -424,14 +706,23 @@ def main():
             check_prerequisites(atlas, args.mode, symbols=args.symbols)
             print('PASS nine prerequisites')
             return 0
-        result = execute(atlas, mode=args.mode, symbols=args.symbols, archive_limit=args.archive_limit)
-        if result['status'] == 'STOP':
-            print(f"STOP {result['reason']}")
-            return 2
+        result = execute(atlas, mode=args.mode, symbols=args.symbols, archive_limit=args.archive_limit,
+                         operations=operations)
         print(f"{result['status']} nine report")
+        if result['status'] == 'STOP':
+            return 2
+        if result['status'] == 'PARTIAL - NOT FULLY ACQUIRED':
+            operations.stage = 'SUMMARY'
+            operations.stop(ValueError('NINE_NOT_FULLY_ACQUIRED'), status='PARTIAL')
+            return 2
         return 0
-    except (ValueError, OSError, RuntimeError, sqlite3.Error) as exc:
-        print(f'STOP {exc}')
+    except (Exception, KeyboardInterrupt) as exc:
+        if args.mode == 'recover':
+            print('NOT_PASS nine recover')
+        if operations is None:
+            print(f'STOP {nine_evidence.safe_message(exc)}')
+        else:
+            operations.stop(exc)
         return 2
 
 

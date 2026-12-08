@@ -193,6 +193,16 @@ def acquisition(store, pin, records, *, anomalies=None):
          and pending == evidence['pending_source_partitions']
          and exhausted == evidence['acquisition_plan_exhausted'],
          'GAP_REGISTRY_EXHAUSTION_MISMATCH')
+    obstacle_evidence = {}
+    if 'source_obstacles' in evidence:
+        from .nine_obstacles import verify
+
+        obstacles = evidence['source_obstacles']
+        need(type(obstacles) is dict and obstacles and set(obstacles) <= set(pending),
+             'NINE_OBSTACLE_PENDING_SCOPE')
+        for key, obstacle in obstacles.items():
+            verify(store, obstacle, key=key, listing_pin=listing_pin)
+        obstacle_evidence['source_obstacles'] = obstacles
     return dict(evidence_sha256=pin, listing_sha256=listing_pin, phase=evidence['phase'],
                 authority_sha256=seal(canonical(listing['authority'])),
                 required_source_partitions=sorted(required), pending_source_partitions=pending,
@@ -200,7 +210,7 @@ def acquisition(store, pin, records, *, anomalies=None):
                 failure_sha256s=evidence['failure_sha256s'], discovery_failure_sha256=discovery_pin,
                 exhausted=exhausted,
                 start_ms=min(left for left, _ in bounds.values()),
-                end_ms=max(right for _, right in bounds.values()), **listing_custody)
+                end_ms=max(right for _, right in bounds.values()), **listing_custody, **obstacle_evidence)
 
 
 def acquire_evidence(store, report, records):
@@ -214,6 +224,8 @@ def acquire_evidence(store, report, records):
     listing = sealed_object(store, 'catalog', body['listing_sha256'])
     if 'listing_authority_sha256' in listing:
         body['listing_authority_sha256'] = listing['listing_authority_sha256']
+    if 'source_obstacles' in report:
+        body['source_obstacles'] = report['source_obstacles']
     return store.document('receipts', body).stem
 
 
@@ -315,6 +327,8 @@ def build(store, physical, records, source_sha, proof, incidents, *, scoped_btc=
     need(classification, 'GAP_REGISTRY_SECTION_REQUIRED')
     status = ('ACQUIRED_WITH_GAPS' if missing else 'ACQUIRED_NO_GAPS') if complete else (
         'OBSERVED_CENSUS' if proof is None else 'PARTIAL' if rows else 'NO_VERIFIED_ROWS')
+    if proof and proof.get('source_obstacles'):
+        status = 'PARTIAL'
     native_fields = {}
     if anomalies:
         native_fields = dict(native_anomalies=anomalies, parked_candles=parked_count,
