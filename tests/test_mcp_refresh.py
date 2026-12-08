@@ -232,3 +232,61 @@ def test_pilot_will_not_project_untrusted_nine_completion():
         'report_sha256': None, 'symbols': [], 'evidence_linked_obstacles': [],
         'obstacle_activity': 'UNKNOWN',
     }
+
+
+@pytest.mark.parametrize('case', [
+    'report_list', 'obstacle_list', 'obstacle_body_list', 'archive_key_number',
+    'missing_obstacle_pin', 'mixed_obstacle_keys', 'reader_report_list',
+    'reader_obstacle_list',
+])
+def test_malformed_nine_evidence_preserves_healthy_history(tmp_path, monkeypatch, case):
+    from tests.test_atlas_early_observation import NOW, history, paths_for, registry
+
+    inp, out = setup(tmp_path)
+    first, _ = _read_refresh(inp, out, paths_for(inp, hist=history(), reg=registry()), now=NOW)
+    later = NOW + refresh.early.MIN_REFRESH_INTERVAL_MS
+    paths = paths_for(inp, hist=history(later, archives=5, rows=140),
+                      reg=registry(later, watermark=11, rows=140))
+
+    obstacle_dir = inp / 'warehouse-nine-obstacles'
+    obstacle_dir.mkdir()
+    key = 'data/spot/monthly/klines/ETHUSDT/1m/ETHUSDT-1m-2017-09.zip'
+    body = dict(schema='aql.warehouse.nine-obstacle.v1', symbol='ETHUSDT',
+                archive_key=123 if case == 'archive_key_number' else key,
+                status='DEFERRED_SOURCE', stage='ACQUIRE')
+    if case == 'obstacle_body_list':
+        body = []
+    obstacle = dict(body=body, report_sha256=refresh.watchdog.digest(refresh.watchdog.canonical(body)))
+    if case == 'missing_obstacle_pin':
+        del obstacle['report_sha256']
+    if case == 'obstacle_list':
+        obstacle = []
+    obstacle_path, pin = _content_addressed(obstacle_dir, '', obstacle)
+    report = _nine_report(symbol_reports=[
+        dict(symbol='ETHUSDT', status='PARTIAL', source_obstacles={key: pin}),
+    ])
+    report_path, _ = _content_addressed(inp, 'warehouse-nine-', [] if case == 'report_list' else report)
+
+    if case.startswith('reader_') or case == 'mixed_obstacle_keys':
+        # JSON decoding rejects list roots and only yields string object keys.
+        # Inject malformed reader returns to exercise the caller's own boundary.
+        original = refresh.early.read_bounded
+
+        def read_bounded(path, *args, **kwargs):
+            doc, digest, size = original(path, *args, **kwargs)
+            if path == report_path and case == 'reader_report_list':
+                doc = []
+            elif path == obstacle_path and case == 'reader_obstacle_list':
+                doc = []
+            elif path == report_path and case == 'mixed_obstacle_keys':
+                doc['symbol_reports'][0]['source_obstacles'][123] = pin
+            return doc, digest, size
+
+        monkeypatch.setattr(refresh.early, 'read_bounded', read_bounded)
+
+    _, view = _read_refresh(inp, out, dict(paths, nine_report=report_path), sequence=2,
+                            now=later, previous=first['snapshot_name'])
+    lane = view['lanes']['history']
+    assert lane['status'] == 'HEALTHY'
+    assert lane['nine_evidence']['status'] == 'NINE_UNVERIFIED'
+    assert lane['nine_evidence']['evidence_linked_obstacles'] == []

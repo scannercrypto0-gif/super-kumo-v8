@@ -73,6 +73,7 @@ def _nine_obstacle(root, pin, symbol, key):
     early.require(type(pin) is str and re.fullmatch(_NINE_PIN, pin), 'NINE_OBSTACLE_PIN')
     path = root / 'warehouse-nine-obstacles' / f'{pin}.json'
     envelope, actual, _ = early.read_bounded(path, max_bytes=128 * 1024)
+    early.require(type(envelope) is dict, 'NINE_OBSTACLE_BINDING')
     body = envelope.get('body')
     early.require(actual == pin and type(body) is dict
                   and envelope.get('report_sha256') == watchdog.digest(watchdog.canonical(body))
@@ -103,7 +104,8 @@ def _nine_evidence(path, root):
         match = re.fullmatch(rf'warehouse-nine-({_NINE_PIN})[.]json', target.name)
         early.require(match is not None, 'NINE_REPORT_IDENTITY')
         report, digest, _ = early.read_bounded(target)
-        early.require(digest == match[1] and report.get('schema') == 'aql.warehouse.nine.v1'
+        early.require(type(report) is dict and digest == match[1]
+                      and report.get('schema') == 'aql.warehouse.nine.v1'
                       and type(report.get('orders')) is int and report['orders'] == 0
                       and report.get('trading_authority') == 'NONE', 'NINE_REPORT_IDENTITY')
         mode = report.get('mode')
@@ -124,6 +126,8 @@ def _nine_evidence(path, root):
             early.require(type(obstacles) is dict and
                           len(obstacles) + len(references) <= NINE_OBSTACLE_LIMIT,
                           'NINE_OBSTACLE_BOUND')
+            early.require(all(type(key) is str and type(pin) is str
+                              for key, pin in obstacles.items()), 'NINE_OBSTACLE_BINDING')
             references.extend((pin, symbol, key) for key, pin in sorted(obstacles.items()))
             if 'obstacle_sha256' in row:
                 references.append((row['obstacle_sha256'], symbol, None))
