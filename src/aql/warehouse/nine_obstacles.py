@@ -16,6 +16,35 @@ DIRECTORY = 'warehouse-nine-obstacles'
 MAX_REPORT = 128 * 1024
 
 
+# Emit only fixed program codes. Arbitrary text can include credential material
+# even if it looks like an uppercase application status.
+PUBLIC_CODES = frozenset("""
+ARCHIVE_COMMIT_INVALID ARCHIVE_COMMIT_RECOVERY_REQUIRED BACKFILL_CLOCK_REGRESSION
+BACKFILL_TRIAL_PROGRESS_REQUIRED BTC_SHARED_LOCK_MUST_ALREADY_EXIST DOWNLOAD_INTERRUPTED
+E_DRIVE_MISSING ETH_FULL_HISTORY_REQUIRED ETH_TRIAL_REQUIRED FORWARD_OUTPUT_CONFLICT
+GAP_REGISTRY_ARTIFACT_BOUND GAP_REGISTRY_CHANGED GAP_REGISTRY_EVIDENCE_HASH_MISMATCH
+GAP_REGISTRY_EXHAUSTION_MISMATCH GAP_REGISTRY_FACTS_MISMATCH GAP_REGISTRY_HASH_MISMATCH
+GAP_REGISTRY_IDENTITY GAP_REGISTRY_INCIDENT_HASH_MISMATCH GAP_REGISTRY_POINTER_INVALID
+GAP_REGISTRY_POINTER_HASH_MISMATCH GAP_REGISTRY_REQUIRED GAP_REGISTRY_DISCOVERY_LISTING_MISMATCH
+HOLDOUT_SHARD_SCOPE LIST_XML_UNSAFE NATIVE_ANOMALY_INCOMPLETE NATIVE_ANOMALY_SHARD_CHANGED
+NATIVE_TIME_OR_MARKET_FIELDS NINE_ARCHIVE_HOLDOUT NINE_ELIGIBLE_LISTING_EMPTY NINE_ETH_GATE_CHANGED
+NINE_EXISTING_INTEGRITY NINE_LISTING_ATTESTATION_REQUIRED NINE_LISTING_AUTHORITY_REQUIRED
+NINE_LISTING_QUERY_SCOPE NINE_NOT_FULLY_ACQUIRED NINE_OBSTACLE_BOUND NINE_OBSTACLE_HASH_MISMATCH
+NINE_OBSTACLE_IDENTITY NINE_OBSTACLE_WRITE_FAILED NINE_OBSTACLE_LISTING_BINDING
+NINE_PENDING_COMMIT_RECOVERY_BLOCKED NINE_QUARANTINE_ZIP_WINDOW_UNKNOWN
+NINE_RECOVER_ATTESTATION_REQUIRED NINE_RECOVER_CHECKOUT_REQUIRED NINE_RECOVER_DIGEST_REQUIRED
+NINE_RECOVER_HEAD_MISMATCH NINE_RECOVER_INTENT_IDENTITY NINE_RECOVER_NAMED_INTENT_REQUIRED
+NINE_RECOVER_OTHER_INCOMPLETE_ANOMALY NINE_RECOVER_SCOPE NINE_RECOVER_SHARD_SCOPE
+NINE_RECOVER_STORE_REQUIRED NINE_RECOVER_WORKTREE_DIRTY NINE_RETAINED_CHECKSUM_INTEGRITY_MISMATCH
+NINE_RETAINED_RAW_INTEGRITY_MISMATCH NINE_SHARD_HOLDOUT NINE_SOURCE_SCOPE_REQUIRED
+NINE_UNBOUND_RETAINED_RAW_CUSTODY PUBLISHER_CHECKSUM_MISMATCH REGISTRY_CHAIN_OR_IDENTITY
+REGISTRY_CHECKPOINT_DIGEST REGISTRY_SNAPSHOT_PENDING_OR_CORRUPT REGISTRY_SOURCE_IDENTITY
+REGISTRY_SOURCE_FACTS REGISTRY_UNCOMMITTED_OR_MISSING_ROWS RETAINED_RAW_CORRUPT
+SHARD_IDENTITY SHARD_INTEGRITY SOURCE_BAR_CONFLICT SOURCE_CATALOG_INTEGRITY
+SOURCE_HOST_DENIED WAREHOUSE_BUDGET_EXCEEDED WAREHOUSE_FREE_RESERVE WAREHOUSE_WRITER_BUSY
+""".split())
+
+
 def transport(exc):
     if isinstance(exc, HTTPError):
         return exc.code in (404, 408, 410, 429) or 500 <= exc.code <= 599
@@ -28,13 +57,13 @@ def transport(exc):
 def safe_message(exc):
     message = str(exc)
     if isinstance(exc, HTTPError):
-        return f'HTTP {exc.code}'
+        return f'HTTP {exc.code}' if type(exc.code) is int and 100 <= exc.code <= 599 else 'HTTP error'
     if isinstance(exc, URLError):
         return f'URL error ({type(exc.reason).__name__})'
     if isinstance(exc, OSError):
         return (message if message == 'DOWNLOAD_INTERRUPTED'
-                else f'{type(exc).__name__} errno={exc.errno}')
-    if re.fullmatch(r'[A-Z][A-Z0-9_]*(?: [A-Z0-9_:-]+)?', message):
+                else f'{type(exc).__name__} errno={exc.errno if type(exc.errno) is int else None}')
+    if message in PUBLIC_CODES:
         return message
     return 'Unstructured exception message withheld'
 
@@ -66,7 +95,7 @@ def report_path(store, pin):
     return safe(store.base_root.parent / 'reports' / DIRECTORY / f'{pin}.json')
 
 
-def verify(store, pin, *, key, listing_pin):
+def read_report(store, pin):
     path = report_path(store, pin)
     info = path.stat()
     need(path.is_file() and info.st_nlink == 1 and 0 < info.st_size <= MAX_REPORT,
@@ -76,8 +105,13 @@ def verify(store, pin, *, key, listing_pin):
     envelope = json.loads(raw)
     body = envelope['body']
     need(raw == canonical(envelope) and envelope['report_sha256'] == seal(canonical(body))
-         and body['schema'] == SCHEMA and body['symbol'] == store.symbol
-         and body['archive_key'] == key and body['listing_sha256'] == listing_pin
+         and body['schema'] == SCHEMA, 'NINE_OBSTACLE_IDENTITY')
+    return body
+
+
+def verify(store, pin, *, key, listing_pin):
+    body = read_report(store, pin)
+    need(body['symbol'] == store.symbol and body['archive_key'] == key and body['listing_sha256'] == listing_pin
          and body['status'] == 'DEFERRED_SOURCE' and body['stage'] == 'ACQUIRE'
          and type(body['attempt_count']) is int and 1 <= body['attempt_count'] <= 6
          and bool(body['error_chain']), 'NINE_OBSTACLE_IDENTITY')
@@ -124,8 +158,7 @@ def verify_unavailable_pin(warehouse, key, index):
             except ValueError:
                 continue
             need(end <= HOLDOUT_START_MS, 'NINE_ARCHIVE_HOLDOUT')
-            if bound_key == key:
-                verify_nine_retained(warehouse, pin, path.stem, required=True)
+            verify_nine_retained(warehouse, pin, path.stem, required=True)
             unmatched.remove(pin)
             break
     need(not unmatched, 'NINE_UNBOUND_RETAINED_RAW_CUSTODY')

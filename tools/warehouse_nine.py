@@ -3,10 +3,13 @@
 import argparse
 from datetime import date
 import json
+import os
+import re
 from pathlib import Path
 from shutil import disk_usage
 import sys
 import sqlite3
+import subprocess
 import time
 from urllib.parse import parse_qsl, urlencode
 from urllib.request import ProxyHandler, build_opener
@@ -33,6 +36,7 @@ from aql.warehouse.symbols import DEFAULT_SYMBOL, SPOT_SYMBOLS
 from tools.atlas_holdout import HOLDOUT_START_MS
 from tools.realtime_market_feed.close_io import write_immutable
 
+REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 ATLAS = Path('E:/ATLAS')
 SYMBOLS = ('ETHUSDT', 'BNBUSDT', 'XRPUSDT', 'SOLUSDT', 'TRXUSDT',
            'DOGEUSDT', 'ADAUSDT', 'LINKUSDT', 'XLMUSDT')
@@ -304,14 +308,71 @@ class NineOperations:
         self.previous = {}
         pointer = store.path(gap_registry.POINTER)
         if pointer.is_file():
-            from aql.warehouse.commit import read_state
-
-            state = read_state(pointer, 'GAP_REGISTRY_POINTER_HASH_MISMATCH')
-            ledger = gap_registry.read_artifact(store, state['sha256'])
+            ledger, _ = gap_registry.verify_nine_resume(store)
             proof = ledger['acquisition'] or {}
             for key, pin in proof.get('source_obstacles', {}).items():
                 nine_evidence.verify(store, pin, key=key, listing_pin=proof['listing_sha256'])
                 self.previous[key] = pin
+        self.restore_reports(store)
+
+    def restore_reports(self, store):
+        directory = safe(self.reports / nine_evidence.DIRECTORY)
+        if not directory.is_dir():
+            return
+        candidates, resolved, linked, listings = {}, [], set(), {}
+        for path in sorted(directory.glob('*.json')):
+            report = nine_evidence.read_report(store, path.stem)
+            if report['symbol'] != store.symbol:
+                continue
+            status, key = report['status'], report['archive_key']
+            if status == 'RESOLVED':
+                resolved.append(report)
+                continue
+            if status != 'DEFERRED_SOURCE':
+                continue
+            listing_pin = report['listing_sha256']
+            nine_evidence.verify(store, path.stem, key=key, listing_pin=listing_pin)
+            if listing_pin not in listings:
+                listing = gap_registry.sealed_object(store, 'catalog', listing_pin)
+                need(seal(canonical(listing)) == listing_pin
+                     and listing['schema'] == 'aql.warehouse.source-listing.v1'
+                     and listing['source_class'] == 'RETROSPECTIVE_NON_PIT'
+                     and listing['authority'] == AUTHORITY
+                     and type(listing['observed_ms']) is int
+                     and 0 < listing['observed_ms'] <= HOLDOUT_START_MS,
+                     'NINE_OBSTACLE_LISTING_BINDING')
+                entries = {}
+                for item in listing['archives']:
+                    bounds = archive_window(item['key'], symbol=store.symbol)
+                    need(item['key'] not in entries and 0 <= bounds[0] < bounds[1] <= listing['observed_ms']
+                         and bounds == (item['start_ms'], item['end_ms']), 'NINE_OBSTACLE_LISTING_BINDING')
+                    entries[item['key']] = bounds
+                listings[listing_pin] = gap_registry.required_partitions(listing['archives'])
+            need(key in listings[listing_pin], 'NINE_OBSTACLE_LISTING_BINDING')
+            candidates[path.stem] = report
+        for pin, report in candidates.items():
+            predecessor = report['previous_obstacle_sha256']
+            if predecessor in candidates and candidates[predecessor]['archive_key'] == report['archive_key']:
+                linked.add(predecessor)
+        index = catalog_index(store)
+        for report in resolved:
+            previous = report['previous_obstacle_sha256']
+            if previous not in candidates or report['archive_key'] != candidates[previous]['archive_key']:
+                continue
+            key = report['archive_key']
+            receipts = {row['receipt_sha256'] for row in index.get(key, ())}
+            if not receipts:
+                from aql.warehouse import native_anomaly
+
+                if native_anomaly.read_stage(store, key, 'ingestion_complete') is not None:
+                    receipts = {row['anomaly_id'] for row in native_anomaly.records(store, keys=(key,))}
+            # Resolution affects retry hints only. Admission still checks the
+            # original and committed ledger evidence independently.
+            if receipts.intersection(report['resolution_sha256s']):
+                linked.add(previous)
+        for pin, report in sorted(candidates.items()):
+            if pin not in linked:
+                self.previous[report['archive_key']] = pin
 
     def check_listing(self, keys):
         need(self.previous.keys() <= keys, 'NINE_OBSTACLE_MISSING_FROM_LISTING')
@@ -480,7 +541,9 @@ def execute(atlas, *, mode, symbols=(), archive_limit=1, factory=HistoricalWareh
                                 verify_nine_retained(store, receipt['source_zip_sha256'],
                                                      receipt['checksum_sha256'], required=True)
                         if prior is not None:
-                            gap_registry.read(store)
+                            _, current = gap_registry.verify_nine_resume(store)
+                            if not current:
+                                print(f'NOT CURRENT {symbol} {prior}')
                         need(not quarantine_census(store)['integrity_quarantine_records'],
                              'NINE_EXISTING_INTEGRITY')
                     if not retained_only and store.path('catalog/warehouse-policy.json').is_file():
@@ -603,11 +666,35 @@ def execute(atlas, *, mode, symbols=(), archive_limit=1, factory=HistoricalWareh
     return summary
 
 
-def recover(atlas, *, symbol, key, expected_digest, confirmed, factory=HistoricalWarehouse):
+def check_recovery_checkout(expected_head):
+    need(isinstance(expected_head, str) and re.fullmatch(r'[0-9a-f]{40}', expected_head),
+         'NINE_RECOVER_HEAD_MISMATCH')
+    root = safe(REPOSITORY_ROOT)
+    environment = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
+    environment['GIT_OPTIONAL_LOCKS'] = '0'
+
+    def git(*args):
+        try:
+            return subprocess.run(['git', '-C', str(root), *args], cwd=root, env=environment,
+                                  capture_output=True, check=True, timeout=30).stdout
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise ValueError('NINE_RECOVER_CHECKOUT_REQUIRED') from exc
+
+    top = Path(os.fsdecode(git('rev-parse', '--show-toplevel').rstrip(b'\r\n')))
+    need(top.resolve() == root.resolve(), 'NINE_RECOVER_CHECKOUT_REQUIRED')
+    need(git('rev-parse', 'HEAD').strip() == expected_head.encode(), 'NINE_RECOVER_HEAD_MISMATCH')
+    need(not git('status', '--porcelain=v1', '--untracked-files=all', '--ignore-submodules=none'),
+         'NINE_RECOVER_WORKTREE_DIRTY')
+    need(git('rev-parse', 'HEAD').strip() == expected_head.encode(), 'NINE_RECOVER_HEAD_MISMATCH')
+
+
+
+def recover(atlas, *, symbol, key, expected_digest, expected_head, confirmed, factory=HistoricalWarehouse):
     from aql.warehouse import native_anomaly, registry
     from aql.warehouse.commit import DIGEST, SHARD, read_state
 
     need(confirmed and symbol in SYMBOLS, 'NINE_RECOVER_ATTESTATION_REQUIRED')
+    check_recovery_checkout(expected_head)
     need(isinstance(expected_digest, str) and DIGEST.fullmatch(expected_digest),
          'NINE_RECOVER_DIGEST_REQUIRED')
     start, end = archive_window(key, symbol=symbol)
@@ -635,17 +722,21 @@ def recover(atlas, *, symbol, key, expected_digest, confirmed, factory=Historica
             need(SHARD.fullmatch(shard), 'NINE_RECOVER_SHARD_SCOPE')
             day = (date.fromisoformat(Path(shard).stem) - date(1970, 1, 1)).days * DAY
             need(start <= day < day + DAY <= end, 'NINE_RECOVER_SHARD_SCOPE')
-        native_anomaly.detected_keys(store)
+        detected = native_anomaly.detected_keys(store)
+        need(all(other == key or native_anomaly.read_stage(store, other, 'ingestion_complete') is not None
+                 for other in detected), 'NINE_RECOVER_OTHER_INCOMPLETE_ANOMALY')
         if under_lock:
+            check_recovery_checkout(expected_head)
             load_authority(atlas)
             verify_nine_retained(store, state['receipt']['source_zip_sha256'],
                                  state['receipt']['checksum_sha256'], required=True)
 
+    admit(store.root.is_dir())
     with store.writer(admission=admit):
-        for detected in native_anomaly.detected_keys(store):
-            if native_anomaly.read_stage(store, detected, 'ingestion_complete') is None:
-                raw, checksum, observed = native_anomaly.retained(store, detected)
-                native_anomaly.process(store, raw, checksum, detected, observed)
+        if (key in native_anomaly.detected_keys(store)
+                and native_anomaly.read_stage(store, key, 'ingestion_complete') is None):
+            raw, checksum, observed = native_anomaly.retained(store, key)
+            native_anomaly.process(store, raw, checksum, key, observed)
         guard_existing(store)
         snapshot = registry.snapshot(store)
     return snapshot['event_watermark']
@@ -662,6 +753,7 @@ def main():
     parser.add_argument('--recover-symbol', choices=SYMBOLS)
     parser.add_argument('--recover-key')
     parser.add_argument('--recover-intent-sha256')
+    parser.add_argument('--recover-expected-head')
     parser.add_argument('--attest-recover', action='store_true')
     args = parser.parse_args()
     operations = None
@@ -679,10 +771,11 @@ def main():
             archive_window(args.recover_key, symbol=args.recover_symbol)
             operations.key = args.recover_key
             watermark = recover(atlas, symbol=args.recover_symbol, key=args.recover_key,
-                                expected_digest=args.recover_intent_sha256, confirmed=args.attest_recover)
+                                expected_digest=args.recover_intent_sha256,
+                                expected_head=args.recover_expected_head, confirmed=args.attest_recover)
             print(f'PASS nine recover event_watermark={watermark}')
             return 0
-        need(not any((args.recover_symbol, args.recover_key, args.recover_intent_sha256,
+        need(not any((args.recover_symbol, args.recover_key, args.recover_intent_sha256, args.recover_expected_head,
                        args.attest_recover)), 'NINE_RECOVER_SCOPE')
         if args.mode == 'authorize-listing':
             need(args.attest_owner_listing and not args.preflight_only and not args.symbols

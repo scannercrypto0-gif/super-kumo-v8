@@ -440,6 +440,52 @@ def read(store, *, strict_scope=False):
 
 
 
+def verify_nine_resume(store):
+    """Verify a current ledger or prove it differs only by new sealed ETH anomalies."""
+    try:
+        return read(store), True
+    except ValueError as exc:
+        if store.symbol != 'ETHUSDT' or str(exc) not in {
+            'GAP_REGISTRY_EXHAUSTION_MISMATCH', 'GAP_REGISTRY_FACTS_MISMATCH',
+        }:
+            raise
+
+    from .native_anomaly import records as native_records
+    from .registry import snapshot
+
+    shards, index = scope(store)
+    pointer_path = store.path(POINTER)
+    pointer = read_state(pointer_path, 'GAP_REGISTRY_POINTER_HASH_MISMATCH')
+    need(pointer.get('schema') == SCHEMA, 'GAP_REGISTRY_POINTER_INVALID')
+    pin = pointer['sha256']
+    ledger = read_artifact(store, pin)
+    need(seal(canonical(ledger)) == pin, 'GAP_REGISTRY_HASH_MISMATCH')
+    historical = ledger.get('native_anomalies', [])
+    current_anomalies = native_records(store)
+    historical_pins = {canonical(row) for row in historical}
+    current_pins = {canonical(row) for row in current_anomalies}
+    need(historical_pins < current_pins, 'GAP_REGISTRY_FACTS_MISMATCH')
+    added = {row['zip_sha256'] for row in current_anomalies if canonical(row) not in historical_pins}
+    historical_records = ledger['source_archives']
+    current_records, _ = sources(store, index, verify=True)
+    historical_receipts = {row['receipt_sha256'] for row in historical_records}
+    retained = [row for row in current_records if row['receipt_sha256'] in historical_receipts]
+    need(retained == historical_records and all(
+        row['receipt_sha256'] in historical_receipts or row['zip_sha256'] in added
+        for row in current_records), 'GAP_REGISTRY_FACTS_MISMATCH')
+    source_sha = seal(canonical(retained))
+    proof = acquisition(store, pointer.get('acquisition_sha256'), retained, anomalies=historical)
+    expected = build(store, coverage(store, shards), retained, source_sha, proof,
+                     recorded_incidents(store), anomalies=historical)
+    need(ledger == expected, 'GAP_REGISTRY_FACTS_MISMATCH')
+    snapshot(store)
+    need(not store.path(INTENT).exists()
+         and read_state(pointer_path, 'GAP_REGISTRY_POINTER_HASH_MISMATCH') == pointer,
+         'GAP_REGISTRY_CHANGED')
+    return dict(ledger, gap_registry_sha256=pin), False
+
+
+
 def require_contiguous(store, start, end, *, strict_scope=False):
     request_window(start, end)
     ledger = read(store, strict_scope=strict_scope)

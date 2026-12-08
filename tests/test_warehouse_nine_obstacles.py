@@ -1,6 +1,7 @@
 """Exercise the production Nine policy using only locally generated archives."""
 
 import json
+import subprocess
 from pathlib import Path
 from urllib.error import HTTPError
 
@@ -178,7 +179,23 @@ def test_nine_retained_objects_checked_before_restart_cleanup(tmp_path, kind):
         assert (seal(target.read_bytes()), seal(check_path.read_bytes())) == before
 
 
-def test_recover_named_eth_intent_and_refuse_replay(inflight):
+@pytest.fixture
+def recovery_checkout(tmp_path, monkeypatch):
+    root = tmp_path / 'checkout'
+    root.mkdir()
+
+    def git(*args):
+        return subprocess.run(['git', *args], cwd=root, check=True,
+                              capture_output=True, text=True).stdout.strip()
+
+    git('init', '-q')
+    git('-c', 'user.name=Synthetic', '-c', 'user.email=synthetic@example.invalid',
+        'commit', '--allow-empty', '-qm', 'Synthetic recovery checkout')
+    monkeypatch.setattr(nine, 'REPOSITORY_ROOT', root)
+    return root, git('rev-parse', 'HEAD')
+
+
+def test_recover_named_eth_intent_and_refuse_replay(inflight, recovery_checkout):
     store, _ = inflight
     atlas = store.base_root.parent
     private = atlas / 'private'
@@ -186,16 +203,17 @@ def test_recover_named_eth_intent_and_refuse_replay(inflight):
     (private / 'warehouse-gap-authority.json').write_bytes(nine.canonical(nine.AUTHORITY))
     intent = store.path(INTENT)
     pin = seal(intent.read_bytes())
+    _, expected_head = recovery_checkout
     for key, digest in [(SEPTEMBER, '0'*64), (SEPTEMBER.replace('2017-09', '2017-10'), pin)]:
         with pytest.raises(ValueError, match='NINE_RECOVER_INTENT_IDENTITY'):
-            nine.recover(atlas, symbol='ETHUSDT', key=key, expected_digest=digest, confirmed=True, factory=warehouse)
+            nine.recover(atlas, symbol='ETHUSDT', key=key, expected_digest=digest, expected_head=expected_head, confirmed=True, factory=warehouse)
     assert seal(intent.read_bytes()) == pin
     before = {path.name: seal(path.read_bytes()) for path in store.path('bars').glob('*.sqlite')}
-    assert nine.recover(atlas, symbol='ETHUSDT', key=SEPTEMBER, expected_digest=pin,
+    assert nine.recover(atlas, symbol='ETHUSDT', key=SEPTEMBER, expected_digest=pin, expected_head=expected_head,
                         confirmed=True, factory=warehouse) > 0
     assert {path.name: seal(path.read_bytes()) for path in store.path('bars').glob('*.sqlite')} == before
     with pytest.raises(ValueError, match='NINE_RECOVER_NAMED_INTENT_REQUIRED'):
-        nine.recover(atlas, symbol='ETHUSDT', key=SEPTEMBER, expected_digest=pin,
+        nine.recover(atlas, symbol='ETHUSDT', key=SEPTEMBER, expected_digest=pin, expected_head=expected_head,
                      confirmed=True, factory=warehouse)
 
 
@@ -246,7 +264,7 @@ def test_stop_report_contains_chained_cause(lane, capsys):
         try:
             raise ValueError('REGISTRY_SOURCE_IDENTITY')
         except ValueError as inner:
-            raise ValueError('NINE_REGISTRY_FAILURE') from inner
+            raise ValueError('REGISTRY_SNAPSHOT_PENDING_OR_CORRUPT') from inner
     except ValueError as outer:
         unavailable['ETHUSDT'] = [outer]
     result = execute('trial')
@@ -255,7 +273,7 @@ def test_stop_report_contains_chained_cause(lane, capsys):
     report = directory / (result['obstacle_sha256'] + '.json')
     assert seal(report.read_bytes()) == result['obstacle_sha256']
     chain = json.loads(report.read_bytes())['body']['error_chain']
-    assert [error['message'] for error in chain] == ['NINE_REGISTRY_FAILURE', 'REGISTRY_SOURCE_IDENTITY']
+    assert [error['message'] for error in chain] == ['REGISTRY_SNAPSHOT_PENDING_OR_CORRUPT', 'REGISTRY_SOURCE_IDENTITY']
     assert 'REGISTRY_SOURCE_IDENTITY' in capsys.readouterr().out
     assert not warehouse(root, symbol='ETHUSDT').path(gap_registry.POINTER).exists()
 
@@ -426,3 +444,192 @@ def test_documented_anomaly_still_excludes_only_invalid_rows(tmp_path, setup, mo
     ledger = gap_registry.read(store)
     assert ledger['first_open_ms'] == anomaly_start + 60_000 and ledger['rows'] == 99
     assert ledger['gaps'][0]['anomaly_id']
+
+
+def test_recovery_refuses_other_incomplete_stage_without_writing(inflight, recovery_checkout, monkeypatch):
+    from aql.warehouse import native_anomaly as native
+    from tests.test_warehouse_native_anomaly import archive
+
+    store, _ = inflight
+    _, head = recovery_checkout
+    atlas = store.base_root.parent
+    private = atlas / 'private'
+    private.mkdir()
+    (private / 'warehouse-gap-authority.json').write_bytes(nine.canonical(nine.AUTHORITY))
+    later = SEPTEMBER.replace('2017-09', '2017-10')
+    start, end = native.archive_window(later, symbol='ETHUSDT')
+    raw, check = archive([(start, start+1, 2)], key=later)
+    _, _, facts = native.inspect(raw, check, later, symbol='ETHUSDT',
+                                 source_url=native.HOST+later, observed_ms=end)
+    # Simulate the real detected-stage document existing when a separate
+    # archive's producer was interrupted. No completion is written.
+    stage = store.path(native.stage_path(later, 'detected'))
+    stage.write_bytes(nine.canonical(facts))
+    def inventory():
+        return {path.relative_to(store.root): seal(path.read_bytes())
+                for path in store.root.rglob('*') if path.is_file()}
+    before = inventory()
+    monkeypatch.setattr(type(store), 'writer', lambda *a, **kw: pytest.fail('entered writer'))
+    with pytest.raises(ValueError, match='NINE_RECOVER_OTHER_INCOMPLETE_ANOMALY'):
+        nine.recover(atlas, symbol='ETHUSDT', key=SEPTEMBER,
+                     expected_digest=seal(store.path(INTENT).read_bytes()), expected_head=head,
+                     confirmed=True, factory=warehouse)
+    assert inventory() == before
+
+
+def test_recovery_checkout_pin_and_dirty_worktree(recovery_checkout):
+    root, head = recovery_checkout
+    nine.check_recovery_checkout(head)
+    with pytest.raises(ValueError, match='NINE_RECOVER_HEAD_MISMATCH'):
+        nine.check_recovery_checkout('0' * 40)
+    (root / 'untracked.txt').write_text('synthetic drift', encoding='utf8')
+    with pytest.raises(ValueError, match='NINE_RECOVER_WORKTREE_DIRTY'):
+        nine.check_recovery_checkout(head)
+
+
+def test_corrupt_zip_bound_to_other_archive_is_global_on_checksum_404(tmp_path):
+    from tests.test_warehouse import fixture
+
+    store = warehouse(tmp_path)
+    other_key = KEY.replace('2024-01-01', '2024-01-02')
+    raw, check = fixture(start=START+DAY, key=other_key, count=4)
+
+    def refuse(*_args, **_kwargs):
+        raise unavailable_archive()
+
+    with store.writer():
+        target = store.write_once(f'raw/{seal(raw)}.zip', b'wrong local bytes')
+        check_path = store.write_once(f'raw/{seal(check)}.CHECKSUM', check)
+        before = [seal(p.read_bytes()) for p in (target, check_path)]
+        with pytest.raises(ValueError, match='NINE_RETAINED_RAW_INTEGRITY_MISMATCH'):
+            acquire_archive(VisionHTTP(authority=nine.AUTHORITY, opener=refuse), store,
+                            dict(key=KEY, size=1), nine_index={})
+        assert [seal(p.read_bytes()) for p in (target, check_path)] == before
+
+
+def test_orphan_report_restored_and_linked_after_interrupted_publication(lane, monkeypatch):
+    root, _, unavailable, execute = lane
+    unavailable['ETHUSDT'] = [unavailable_archive(), unavailable_archive()]
+    with monkeypatch.context() as patch:
+        def interrupt(*args, **kwargs):
+            raise KeyboardInterrupt
+
+        patch.setattr(gap_registry, 'publish', interrupt)
+        assert execute('trial')['status'] == 'STOP'
+    store = warehouse(root, symbol='ETHUSDT')
+    assert not store.path(gap_registry.POINTER).exists()
+    directory = root.parent / 'reports' / 'warehouse-nine-obstacles'
+    original = {path.stem: path.read_bytes() for path in directory.glob('*.json')
+                if json.loads(path.read_bytes())['body']['status'] == 'DEFERRED_SOURCE'}
+    assert original
+    assert execute('trial')['status'] == 'PASS'
+    resolutions = [json.loads(path.read_bytes())['body'] for path in directory.glob('*.json')]
+    assert any(item['status'] == 'RESOLVED' and item['previous_obstacle_sha256'] in original
+               for item in resolutions)
+    assert all((directory / f'{pin}.json').read_bytes() == raw for pin, raw in original.items())
+
+
+def test_uppercase_untrusted_exception_message_is_never_exposed(lane, capsys):
+    root, _, unavailable, execute = lane
+    # Compose a token-shaped synthetic value, rather than using a credential.
+    sensitive = '_'.join(['SYNTHETIC', 'PRIVATE', 'VALUE', 'ABCDEF0123456789'])
+    try:
+        raise ValueError(sensitive)
+    except ValueError as exc:
+        unavailable['ETHUSDT'] = [exc]
+    result = execute('trial')
+    assert result['status'] == 'STOP'
+    assert sensitive not in capsys.readouterr().out
+    for path in (root.parent / 'reports').rglob('*.json'):
+        assert sensitive.encode() not in path.read_bytes()
+
+
+@pytest.mark.parametrize('tamper', [False, True])
+def test_eth_backfill_recovers_only_verified_stale_ledger(december, recovery_checkout, monkeypatch, tamper, capsys):
+    from aql.warehouse import native_anomaly as native
+    from aql.warehouse.commit import atomic_state
+    from tests.test_warehouse_eth_inflight_anomaly import DECEMBER, DECEMBER_END, DAY_KEY, DAY_END
+    from tests.test_warehouse_eth_inflight_anomaly import END as SEPT_END, START as SEPT_START
+    from tests.test_warehouse_native_anomaly import archive
+
+    store, dec_raw, dec_checksum, _, _ = december
+    atlas = store.base_root.parent
+    private, reports = atlas / 'private', atlas / 'reports'
+    private.mkdir()
+    reports.mkdir()
+    (private / 'warehouse-gap-authority.json').write_bytes(nine.canonical(nine.AUTHORITY))
+    _, head = recovery_checkout
+    dec_start, _ = native.archive_window(DECEMBER, symbol=store.symbol)
+    sep_raw, sep_checksum = archive([
+        (SEPT_START + i*60_000, SEPT_START + (i+1)*60_000 - 1 - (i == 0), 2)
+        for i in range(100)
+    ], key=SEPTEMBER)
+    pins = native.catalog()
+    _, _, detected = native.inspect(sep_raw, sep_checksum, SEPTEMBER, symbol=store.symbol,
+                                    source_url=native.HOST+SEPTEMBER, observed_ms=SEPT_END)
+    pins[SEPTEMBER] = {key: detected[key] for key in pins[DECEMBER]}
+    pins[SEPTEMBER]['disposition'] = 'ROW_EXCLUDED'
+    monkeypatch.setattr(native, 'catalog', lambda: pins)
+    daily_raw, daily_checksum = fixture(start=SEPT_START, key=DAY_KEY, count=100, missing=(0,))
+    old_rows = [dict(key=DAY_KEY, start_ms=SEPT_START, end_ms=DAY_END, size=len(daily_raw)),
+                dict(key=DECEMBER, start_ms=dec_start, end_ms=DECEMBER_END, size=len(dec_raw))]
+    with store.writer():
+        store.import_archive(daily_raw, daily_checksum, DAY_KEY, observed_ms=DAY_END)
+        nine.BackfillProgress(store).refresh(nine.catalog_index(store))
+        listing = store.document('catalog', dict(schema='aql.warehouse.source-listing.v1',
+            authority=nine.AUTHORITY, observed_ms=DECEMBER_END, archives=old_rows))
+        for phase in ('trial', 'backfill'):
+            gap_registry.checkpoint_discovery(store, phase, listing.stem)
+            old_pin = gap_registry.publish(store, dict(listing_snapshot_sha256=listing.stem,
+                gap_phase=phase, failures=[], pending_source_partitions=[DECEMBER],
+                acquisition_plan_exhausted=False))
+            if phase == 'trial':
+                marker = reports / 'warehouse-nine-eth-gap-trial.json'
+                nine.mark_eth(marker, store, nine.AUTHORITY, gap_registry.read(store))
+
+        native.process(store, dec_raw, dec_checksum, DECEMBER, DECEMBER_END)
+        unlink = Path.unlink
+
+        def interrupt(path, *args, **kwargs):
+            if path == store.path(INTENT):
+                raise OSError('synthetic interruption before intent cleanup')
+            return unlink(path, *args, **kwargs)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(Path, 'unlink', interrupt)
+            with pytest.raises(OSError, match='synthetic interruption'):
+                native.process(store, sep_raw, sep_checksum, SEPTEMBER, SEPT_END)
+    nine.recover(atlas, symbol='ETHUSDT', key=SEPTEMBER, expected_head=head,
+                 expected_digest=seal(store.path(INTENT).read_bytes()), confirmed=True, factory=warehouse)
+    assert not store.path(INTENT).exists()
+    with pytest.raises(ValueError, match='GAP_REGISTRY_(EXHAUSTION|FACTS)_MISMATCH'):
+        gap_registry.read(store)
+
+    if tamper:
+        stale = gap_registry.read_artifact(store, old_pin)
+        forged = nine.canonical(dict(stale, missing_candles=0))
+        forged_pin = seal(forged)
+        with store.writer():
+            store.write_once(f'catalog/{forged_pin}.gap-registry.json', forged)
+            atomic_state(store, gap_registry.POINTER, dict(schema=gap_registry.SCHEMA, sha256=forged_pin,
+                acquisition_sha256=stale['acquisition']['evidence_sha256']))
+
+    class OfflineVision(VisionHTTP):
+        def discover(self, **_):
+            assert not tamper
+            return [*old_rows, dict(key=SEPTEMBER, start_ms=SEPT_START,
+                                   end_ms=SEPT_END, size=len(sep_raw))]
+
+        def open(self, *args, **kwargs):
+            pytest.fail('unexpected network for retained archive')
+
+    result = nine.execute(atlas, mode='backfill', symbols=('ETHUSDT',), factory=warehouse,
+        source_factory=lambda **kw: OfflineVision(**kw), now_ms=DECEMBER_END,
+        free_space=lambda _: 2*nine.RESERVE_BYTES,
+        operations=nine.NineOperations(reports, lambda _: None))
+    if tamper:
+        assert result['status'] == 'STOP' and result['reason'] == 'GAP_REGISTRY_FACTS_MISMATCH'
+    else:
+        assert result['status'] == 'PASS_WITH_DOCUMENTED_ANOMALIES'
+        assert f'NOT CURRENT ETHUSDT {old_pin}' in capsys.readouterr().out
+        assert len(gap_registry.read(store)['native_anomalies']) == 2
