@@ -1,9 +1,9 @@
-"""Read-only reconciliation for an independently pinned, verified census receipt.
+"""Read-only reconciliation of caller-pinned projections.
 
-The receipt binds a minute and cutoff to verified source projections. A null
-projection attests absence in that source's census as of the cutoff. The
-caller must obtain the pin from its evidence verifier. Hash equality alone
-establishes neither provenance nor completeness.
+A receipt pin identifies bytes. V1 has no independent verifier for per-source
+absence or availability clocks. MISSING is unreachable and timeliness remains
+UNKNOWN pending independently bound evidence. The legacy clock flag is accepted
+as receipt data only.
 """
 
 from types import MappingProxyType
@@ -29,18 +29,13 @@ _RECEIPT_FIELDS = {
     'schema', 'symbol', 'open_ms', 'evaluation_cutoff_ms',
     'realtime_row', 'daily_row', 'availability_clock_verified',
 }
-_LINEAGE_REFUSALS = {
-    'DAILY_QUERY_CONTEXT_REQUIRED', 'DAILY_QUERY_CONTEXT_INVALID',
-    'DAILY_NATIVE_READBACK_MISMATCH', 'DAILY_QUERY_ROW_NOT_BOUND',
-    'DAILY_QUERY_WINDOW_MISMATCH', 'DAILY_REGISTRY_COVERAGE_MISMATCH',
-    'DAILY_REGISTRY_GAP', 'DAILY_REGISTRY_AS_OF_TOO_OLD',
-    'DAILY_REGISTRY_CONFLICTS_PRESENT', 'DAILY_ARCHIVE_RECEIPT_NOT_BOUND',
-    'REGISTRY_SNAPSHOT_REQUIRED', 'REGISTRY_SNAPSHOT_INVALID',
-    'REGISTRY_SNAPSHOT_INCOMPLETE', 'NATIVE_WAREHOUSE_ROOT_REQUIRED',
+_UNAVAILABLE_EVIDENCE = {
+    'DAILY_QUERY_CONTEXT_REQUIRED',
+    'NATIVE_WAREHOUSE_ROOT_REQUIRED',
 }
 
 
-def _evaluate(receipt, symbol, opened, cutoff, deadline, daily_context, warehouse_root):
+def _evaluate(receipt, symbol, opened, cutoff, daily_context, warehouse_root):
     if receipt is None:
         return 'UNVERIFIED', 'UNKNOWN', 'MISSING_CENSUS_RECEIPT', None, None
     need(type(receipt) is dict and set(receipt) == _RECEIPT_FIELDS
@@ -54,29 +49,25 @@ def _evaluate(receipt, symbol, opened, cutoff, deadline, daily_context, warehous
     for row in (realtime, daily):
         if row is None:
             continue
-        if (type(row) is not dict or row.get('symbol') != symbol
-                or row.get('interval') != '1m' or row.get('open_ms') != opened
-                or type(row.get('available_at_ms')) is not int):
-            return 'UNVERIFIED', 'UNKNOWN', 'PROJECTED_ROW_SCOPE_OR_TIME_INVALID', None, None
+        need(type(row) is dict and row.get('symbol') == symbol
+             and row.get('interval') == '1m' and row.get('open_ms') == opened
+             and type(row.get('available_at_ms')) is int,
+             'PROJECTED_ROW_SCOPE_OR_TIME_INVALID')
         need(row['available_at_ms'] <= cutoff, 'RECONCILIATION_EVIDENCE_AFTER_CUTOFF')
 
     reconciliation = proposal = None
     if realtime is not None or daily is not None:
-        try:
-            reconciliation = reconcile_daily_bar(realtime, daily)
-        except ValueError as exc:
-            if str(exc) != 'PROJECTED_ROW_INVALID':
-                raise
-            return 'UNVERIFIED', 'UNKNOWN', str(exc), None, None
+        reconciliation = reconcile_daily_bar(realtime, daily)
 
     if daily is not None:
+        if daily_context is None:
+            return 'UNVERIFIED', 'UNKNOWN', 'DAILY_QUERY_CONTEXT_REQUIRED', reconciliation, None
         if type(daily_context) is dict:
             snapshot = daily_context.get('registry')
             as_of = snapshot.get('as_of_ms') if type(snapshot) is dict else None
             query_cutoff = daily_context.get('cutoff_ms')
-            if (daily_context.get('requested_window') != [opened, opened + MINUTE_MS]
-                    or daily_context.get('bars') != [daily]):
-                return 'UNVERIFIED', 'UNKNOWN', 'RECONCILIATION_CONTEXT_SCOPE', reconciliation, None
+            need(daily_context.get('requested_window') == [opened, opened + MINUTE_MS]
+                 and daily_context.get('bars') == [daily], 'RECONCILIATION_CONTEXT_SCOPE')
             need(type(query_cutoff) is not int or query_cutoff <= cutoff,
                  'RECONCILIATION_EVIDENCE_AFTER_CUTOFF')
             need(type(as_of) is not int or as_of <= cutoff,
@@ -85,23 +76,19 @@ def _evaluate(receipt, symbol, opened, cutoff, deadline, daily_context, warehous
             proposal = build_registry_proposal(reconciliation, daily_context,
                                                warehouse_root=warehouse_root)
         except ValueError as exc:
-            if str(exc) not in _LINEAGE_REFUSALS:
+            reason = str(exc)
+            if reason == 'DAILY_REGISTRY_CONFLICTS_PRESENT':
+                return 'CONFLICT', 'UNKNOWN', reason, reconciliation, None
+            if reason not in _UNAVAILABLE_EVIDENCE:
                 raise
-            return 'UNVERIFIED', 'UNKNOWN', str(exc), reconciliation, None
+            return 'UNVERIFIED', 'UNKNOWN', reason, reconciliation, None
 
     if realtime is None or daily is None:
-        if not receipt['availability_clock_verified']:
-            return 'UNVERIFIED', 'UNKNOWN', 'CENSUS_CUTOFF_CLOCK_UNVERIFIED', reconciliation, proposal
-        if cutoff <= deadline:
-            return 'UNVERIFIED', 'UNKNOWN', 'DEADLINE_NOT_PASSED', reconciliation, proposal
-        return 'MISSING', 'UNKNOWN', 'PINNED_CENSUS_ABSENCE', reconciliation, proposal
+        return ('UNVERIFIED', 'UNKNOWN', 'INDEPENDENT_ABSENCE_PROOF_REQUIRED',
+                reconciliation, proposal)
 
     status = {'MATCH_IDEMPOTENT': 'MATCH', 'CONFLICT': 'CONFLICT'}[reconciliation['status']]
-    if not receipt['availability_clock_verified']:
-        return status, 'UNKNOWN', 'AVAILABILITY_CLOCK_UNVERIFIED', reconciliation, proposal
-    available = max(realtime['available_at_ms'], daily['available_at_ms'])
-    timeliness = 'ON_TIME' if available <= deadline else 'LATE'
-    return status, timeliness, 'VERIFIED_COMPARISON', reconciliation, proposal
+    return status, 'UNKNOWN', 'AVAILABILITY_CLOCK_UNVERIFIED', reconciliation, proposal
 
 
 def summarize_minute(*, symbol, open_ms, evaluation_cutoff_ms, policy_sha256,
@@ -119,7 +106,7 @@ def summarize_minute(*, symbol, open_ms, evaluation_cutoff_ms, policy_sha256,
     day_end = (open_ms // DAY_MS + 1) * DAY_MS
     deadline = day_end + DAILY_RECONCILIATION_POLICY_V1['deadline_offset_ms']
     integrity, timeliness, reason, reconciliation, proposal = _evaluate(
-        receipt, symbol, open_ms, evaluation_cutoff_ms, deadline, daily_context, warehouse_root)
+        receipt, symbol, open_ms, evaluation_cutoff_ms, daily_context, warehouse_root)
     body = dict(schema='aql.daily-reconciliation-summary.v1', symbol=symbol, open_ms=open_ms,
                 evaluation_cutoff_ms=evaluation_cutoff_ms, utc_day_end_exclusive_ms=day_end,
                 deadline_ms=deadline, policy=dict(DAILY_RECONCILIATION_POLICY_V1),

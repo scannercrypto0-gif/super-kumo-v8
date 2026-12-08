@@ -40,11 +40,11 @@ def inputs(store, *, available=DEADLINE, cutoff=DEADLINE + 2, close='1', clock=T
 
 
 @pytest.mark.parametrize(('availability', 'close', 'integrity', 'timeliness'), [
-    (DEADLINE - 1, '1', 'MATCH', 'ON_TIME'),
-    (DEADLINE, '1', 'MATCH', 'ON_TIME'),
-    (DEADLINE + 1, '1', 'MATCH', 'LATE'),
-    (DEADLINE + 1, '2', 'CONFLICT', 'LATE'),
-    (DEADLINE, '2', 'CONFLICT', 'ON_TIME'),
+    (DEADLINE - 1, '1', 'MATCH', 'UNKNOWN'),
+    (DEADLINE, '1', 'MATCH', 'UNKNOWN'),
+    (DEADLINE + 1, '1', 'MATCH', 'UNKNOWN'),
+    (DEADLINE + 1, '2', 'CONFLICT', 'UNKNOWN'),
+    (DEADLINE, '2', 'CONFLICT', 'UNKNOWN'),
 ])
 def test_independent_axes_and_native_seals(source, availability, close, integrity, timeliness):
     args = inputs(source, available=availability, close=close)
@@ -59,15 +59,23 @@ def test_independent_axes_and_native_seals(source, availability, close, integrit
         native, args['daily_context'], warehouse_root=source.root)
 
 
-@pytest.mark.parametrize(('cutoff', 'expected'), [
-    (DEADLINE, 'UNVERIFIED'), (DEADLINE + 1, 'MISSING'),
-])
-def test_missing_requires_pinned_census_and_passed_deadline(source, cutoff, expected):
-    args = inputs(source, cutoff=cutoff)
-    args['receipt']['realtime_row'] = None
+@pytest.mark.parametrize('absent', [('realtime_row',), ('daily_row',),
+                                    ('realtime_row', 'daily_row')])
+def test_self_sealed_census_cannot_prove_absence(source, absent):
+    args = inputs(source)
+    for field in absent:
+        args['receipt'][field] = None
     args['receipt_sha256'] = seal(canonical(args['receipt']))
     result = summary.summarize_minute(**args)
-    assert (result['integrity'], result['timeliness']) == (expected, 'UNKNOWN')
+    assert (result['integrity'], result['timeliness'], result['reason']) == (
+        'UNVERIFIED', 'UNKNOWN', 'INDEPENDENT_ABSENCE_PROOF_REQUIRED')
+
+
+@pytest.mark.parametrize('flag', [False, True])
+def test_caller_clock_flag_cannot_verify_timeliness(source, flag):
+    result = summary.summarize_minute(**inputs(source, clock=flag))
+    assert (result['integrity'], result['timeliness'], result['reason']) == (
+        'MATCH', 'UNKNOWN', 'AVAILABILITY_CLOCK_UNVERIFIED')
 
 
 def test_missing_census_clock_and_lineage(source):
@@ -152,3 +160,31 @@ def test_verified_feed_and_warehouse_bytes_unchanged(source, tmp_path):
     assert summary.summarize_minute(**args)['integrity'] == 'MATCH'
     assert {p: p.read_bytes() for p in source.root.rglob('*') if p.is_file()} == before
     assert feed_path.read_bytes() == feed_before
+
+
+@pytest.mark.parametrize('reason', ['REGISTRY_SNAPSHOT_INVALID', 'DAILY_NATIVE_READBACK_MISMATCH'])
+def test_named_integrity_failures_propagate(source, monkeypatch, reason):
+    def refuse(*_args, **_kwargs):
+        raise ValueError(reason)
+
+    monkeypatch.setattr(summary, 'build_registry_proposal', refuse)
+    with pytest.raises(ValueError, match=reason):
+        summary.summarize_minute(**inputs(source))
+
+
+def test_native_registry_conflict_is_reported(source, monkeypatch):
+    def refuse(*_args, **_kwargs):
+        raise ValueError('DAILY_REGISTRY_CONFLICTS_PRESENT')
+
+    monkeypatch.setattr(summary, 'build_registry_proposal', refuse)
+    report = summary.summarize_minute(**inputs(source))
+    assert report['integrity'] == 'CONFLICT'
+    assert report['integrity_accepted'] is False
+    assert report['reason'] == 'DAILY_REGISTRY_CONFLICTS_PRESENT'
+
+
+def test_altered_native_context_is_refused(source):
+    args = inputs(source)
+    args['daily_context']['registry']['snapshot_sha256'] = '0' * 64
+    with pytest.raises(ValueError, match='DAILY_NATIVE_READBACK_MISMATCH'):
+        summary.summarize_minute(**args)
