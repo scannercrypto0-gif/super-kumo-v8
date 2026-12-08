@@ -8,7 +8,7 @@ from urllib.error import HTTPError, URLError
 from http.client import IncompleteRead
 
 from aql.holdout import HOLDOUT_START_MS
-from .source import archive_window
+from .source import archive_window, verify_nine_retained
 from .storage import canonical, need, safe, seal
 
 SCHEMA = 'aql.warehouse.nine-obstacle.v1'
@@ -85,3 +85,47 @@ def verify(store, pin, *, key, listing_pin):
     need(body['period'] == [start, end] and end <= HOLDOUT_START_MS,
          'NINE_OBSTACLE_SCOPE')
     return body
+
+
+def verify_unavailable_pin(warehouse, key, index):
+    """Resolve local custody by sealed metadata before classifying a source failure."""
+    from .native_anomaly import records
+
+    bound = {receipt['source_zip_sha256']
+             for receipts in index.values() for receipt in receipts}
+    unmatched = {p.stem for p in warehouse.path('raw').glob('*.zip')} - bound
+    for receipt in index.get(key, ()):
+        verify_nine_retained(warehouse, receipt['source_zip_sha256'],
+                             receipt['checksum_sha256'], required=True)
+    if not unmatched:
+        return
+    unmatched.difference_update(record['zip_sha256'] for record in records(warehouse))
+    if not unmatched:
+        return
+    for candidate in warehouse.path('raw').glob('*.CHECKSUM'):
+        path = warehouse.path(f'raw/{candidate.name}')
+        info = path.stat()
+        if not path.is_file() or info.st_nlink != 1 or not 0 < info.st_size <= 512:
+            continue
+        raw = path.read_bytes()
+        if seal(raw) != path.stem:
+            continue
+        match = re.fullmatch(rb'([a-fA-F0-9]{64})[ 	]+\*?([A-Za-z0-9-]+\.zip)\s*', raw)
+        if match is None:
+            continue
+        pin, name = match[1].decode().lower(), match[2].decode()
+        if pin not in unmatched:
+            continue
+        prefix = f'data/spot/{{}}/klines/{warehouse.symbol}/1m/{name}'
+        for cadence in ('daily', 'monthly'):
+            bound_key = prefix.format(cadence)
+            try:
+                _, end = archive_window(bound_key, symbol=warehouse.symbol)
+            except ValueError:
+                continue
+            need(end <= HOLDOUT_START_MS, 'NINE_ARCHIVE_HOLDOUT')
+            if bound_key == key:
+                verify_nine_retained(warehouse, pin, path.stem, required=True)
+            unmatched.remove(pin)
+            break
+    need(not unmatched, 'NINE_UNBOUND_RETAINED_RAW_CUSTODY')

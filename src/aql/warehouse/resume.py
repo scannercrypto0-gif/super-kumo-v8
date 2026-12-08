@@ -9,7 +9,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 from .commit import INTENT, atomic_state, read_state, remove_scratch, state_bytes
-from .source import VisionHTTP, archive_window, verify_nine_retained
+from .source import VisionHTTP, archive_window
 from .storage import LAYOUT, canonical, durable_replace, need, safe, seal, sync_directory
 
 PROGRESS = 'catalog/backfill-progress.json'
@@ -338,57 +338,12 @@ def backfill_writer(warehouse, catalog_index, *, trial=False, admission_check=No
         yield checkpoint, index
 
 
-def _verify_unavailable_nine_pin(warehouse, key, index):
-    """Resolve local custody by sealed metadata before classifying a source failure."""
-    from aql.holdout import HOLDOUT_START_MS
-    from .native_anomaly import records
-
-    bound = {receipt['source_zip_sha256']
-             for receipts in index.values() for receipt in receipts}
-    unmatched = {p.stem for p in warehouse.path('raw').glob('*.zip')} - bound
-    for receipt in index.get(key, ()):
-        verify_nine_retained(warehouse, receipt['source_zip_sha256'],
-                             receipt['checksum_sha256'], required=True)
-    if not unmatched:
-        return
-    unmatched.difference_update(record['zip_sha256'] for record in records(warehouse))
-    if not unmatched:
-        return
-    for candidate in warehouse.path('raw').glob('*.CHECKSUM'):
-        path = warehouse.path(f'raw/{candidate.name}')
-        info = path.stat()
-        if not path.is_file() or info.st_nlink != 1 or not 0 < info.st_size <= 512:
-            continue
-        raw = path.read_bytes()
-        if seal(raw) != path.stem:
-            continue
-        match = re.fullmatch(rb'([a-fA-F0-9]{64})[ 	]+\*?([A-Za-z0-9-]+\.zip)\s*', raw)
-        if match is None:
-            continue
-        pin, name = match[1].decode().lower(), match[2].decode()
-        if pin not in unmatched:
-            continue
-        prefix = f'data/spot/{{}}/klines/{warehouse.symbol}/1m/{name}'
-        for cadence in ('daily', 'monthly'):
-            bound_key = prefix.format(cadence)
-            try:
-                _, end = archive_window(bound_key, symbol=warehouse.symbol)
-            except ValueError:
-                continue
-            need(end <= HOLDOUT_START_MS, 'NINE_ARCHIVE_HOLDOUT')
-            if bound_key == key:
-                verify_nine_retained(warehouse, pin, path.stem, required=True)
-            unmatched.remove(pin)
-            break
-    need(not unmatched, 'NINE_UNBOUND_RETAINED_RAW_CUSTODY')
-
-
 def acquire_archive(source, warehouse, item, *, nine_index=None):
     options = dict(expected_size=item['size'])
     if isinstance(source, VisionHTTP):
         options['restart_incomplete'] = True
         if nine_index is not None:
-            from .nine_obstacles import transport
+            from .nine_obstacles import transport, verify_unavailable_pin
 
             need(warehouse.locked, 'WRITER_LOCK_REQUIRED')
             key = item['key']
@@ -398,7 +353,7 @@ def acquire_archive(source, warehouse, item, *, nine_index=None):
                 except (OSError, ValueError, IncompleteRead) as exc:
                     if transport(exc):
                         try:
-                            _verify_unavailable_nine_pin(warehouse, key, nine_index)
+                            verify_unavailable_pin(warehouse, key, nine_index)
                         except (OSError, ValueError) as custody_error:
                             if str(custody_error) in {
                                 'NINE_RETAINED_RAW_INTEGRITY_MISMATCH',
