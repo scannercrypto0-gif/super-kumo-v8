@@ -110,3 +110,125 @@ def test_selector_bounded_names_no_recursion_and_no_traversal(tmp_path):
     with pytest.raises(ValueError,match='PREFIX'):refresh.select_latest(inp,'../history-')
     for index in range(512):(inp/f'unrelated-{index}').touch()
     with pytest.raises(ValueError,match='ENTRY_BOUND'):refresh.select_latest(inp,'history-bbbbbbbbbbbbbbbb-')
+
+
+def _content_addressed(root, prefix, body):
+    raw = refresh.watchdog.canonical(body)
+    pin = refresh.watchdog.digest(raw)
+    path = root / f'{prefix}{pin}.json'
+    path.write_bytes(raw)
+    return path, pin
+
+
+def _nine_report(**changes):
+    return dict({
+        'schema': 'aql.warehouse.nine.v1',
+        'mode': 'backfill',
+        'orders': 0,
+        'trading_authority': 'NONE',
+        'status': 'PARTIAL - NOT FULLY ACQUIRED',
+        'symbol_reports': [{'symbol': 'ETHUSDT', 'status': 'PARTIAL'}],
+    }, **changes)
+
+
+def _read_refresh(inp, out, paths, *, sequence=1, now=1_800_000_000_000, previous=None):
+    result = refresh.refresh_once(paths, approved_input_root=inp, approved_output_root=out,
+                                  sequence=sequence, now_ms=now, monotonic_ns=now * 1_000_000,
+                                  boot_id='test', clock_uncertainty_ms=100, previous_name=previous)
+    reader = pilot.SnapshotReader(out / result['manifest_name'], result['manifest_sha256'],
+                                  profile='early', approved_output_root=out)
+    return result, reader.view
+
+
+@pytest.mark.parametrize(('case', 'expected'), [
+    ('missing', 'NINE_UNKNOWN'),
+    ('partial', 'NINE_PARTIAL'),
+    ('corrupt', 'NINE_UNVERIFIED'),
+    ('wrong_coin', 'NINE_UNVERIFIED'),
+    ('wrong_mode_scope', 'NINE_UNVERIFIED'),
+    ('duplicate_coin', 'NINE_UNVERIFIED'),
+    ('completion', 'NINE_UNVERIFIED'),
+])
+def test_nine_evidence_is_separate_and_never_infers_completion(tmp_path, case, expected):
+    inp, out = setup(tmp_path)
+    report = _nine_report()
+    if case == 'wrong_coin':
+        report['symbol_reports'][0]['symbol'] = 'BTCUSDT'
+    elif case == 'wrong_mode_scope':
+        report['mode'] = 'continue'
+    elif case == 'duplicate_coin':
+        report['symbol_reports'] *= 2
+    elif case == 'completion':
+        report['status'] = 'PASS'
+        report['symbol_reports'] = [dict(symbol=symbol, status='ACQUIRED_NO_GAPS')
+                                    for symbol in sorted(refresh.NINE_COINS)]
+    path, pin = _content_addressed(inp, 'warehouse-nine-', report)
+    if case == 'corrupt':
+        path.write_bytes(path.read_bytes() + b' ')
+    _, view = _read_refresh(inp, out, {} if case == 'missing' else {'nine_report': path})
+    section = view['lanes']['history']['nine_evidence']
+    assert section['status'] == expected
+    assert section['freshness'] == 'UNKNOWN'
+    assert section['scope'] == 'LAST_REPORTED_ONLY'
+    assert section['obstacle_activity'] == 'UNKNOWN'
+    if case == 'partial':
+        assert section['report_sha256'] == pin
+        assert 'published_ms' not in report
+    assert view['lanes']['history']['status'] == 'UNKNOWN'
+
+
+@pytest.mark.parametrize('matching', [True, False])
+def test_only_bound_obstacle_evidence_is_projected(tmp_path, matching):
+    inp, out = setup(tmp_path)
+    obstacle_dir = inp / 'warehouse-nine-obstacles'
+    obstacle_dir.mkdir()
+    key = 'data/spot/monthly/klines/ETHUSDT/1m/ETHUSDT-1m-2017-09.zip'
+    body = dict(schema='aql.warehouse.nine-obstacle.v1', archive_key=key,
+                symbol='ETHUSDT' if matching else 'BNBUSDT', status='DEFERRED_SOURCE',
+                stage='ACQUIRE')
+    _, pin = _content_addressed(obstacle_dir, '', {
+        'body': body, 'report_sha256': refresh.watchdog.digest(refresh.watchdog.canonical(body)),
+    })
+    path, _ = _content_addressed(inp, 'warehouse-nine-', _nine_report(symbol_reports=[
+        dict(symbol='ETHUSDT', status='PARTIAL', source_obstacles={key: pin}),
+    ]))
+    _, view = _read_refresh(inp, out, {'nine_report': path})
+    section = view['lanes']['history']['nine_evidence']
+    assert section['status'] == ('NINE_PARTIAL' if matching else 'NINE_UNVERIFIED')
+    assert section['evidence_linked_obstacles'] == (
+        [{'symbol': 'ETHUSDT', 'report_sha256': pin}] if matching else [])
+    assert section['obstacle_activity'] == 'UNKNOWN'
+
+
+def test_healthy_history_has_identical_legacy_projection_with_nine_partial(tmp_path):
+    from tests.test_atlas_early_observation import NOW, history, paths_for, registry
+
+    inp, out = setup(tmp_path)
+    paths = paths_for(inp, hist=history(), reg=registry())
+    first, _ = _read_refresh(inp, out, paths, now=NOW)
+    later = NOW + refresh.early.MIN_REFRESH_INTERVAL_MS
+    paths = paths_for(inp, hist=history(later, archives=5, rows=140),
+                      reg=registry(later, watermark=11, rows=140))
+    report, _ = _content_addressed(inp, 'warehouse-nine-', _nine_report())
+    _, legacy = _read_refresh(inp, out, paths, sequence=2, now=later,
+                              previous=first['snapshot_name'])
+    result, actual = _read_refresh(inp, out, dict(paths, nine_report=report), sequence=3,
+                                   now=later, previous=first['snapshot_name'])
+    history_view = actual['lanes']['history']
+    assert history_view['status'] == 'HEALTHY'
+    assert history_view.pop('nine_evidence')['status'] == 'NINE_PARTIAL'
+    legacy['lanes']['history'].pop('nine_evidence')
+    assert actual['lanes'] == legacy['lanes']
+    assert actual['status'] == legacy['status']
+
+    snapshot = json.loads((out / result['snapshot_name']).read_bytes())
+    snapshot['lanes']['history'].pop('nine_evidence')
+    assert pilot.SnapshotReader.project_early(snapshot, result['snapshot_sha256'])['lanes'] == actual['lanes']
+
+
+def test_pilot_will_not_project_untrusted_nine_completion():
+    assert pilot.project_nine_evidence({'status': 'NINE_COMPLETE', 'freshness': 'FRESH'}) == {
+        'status': 'NINE_UNVERIFIED', 'freshness': 'UNKNOWN', 'scope': 'LAST_REPORTED_ONLY',
+        'report_sha256': None, 'symbols': [], 'evidence_linked_obstacles': [],
+        'obstacle_activity': 'UNKNOWN',
+    }

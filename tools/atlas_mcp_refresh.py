@@ -59,6 +59,86 @@ def select_latest(root, prefix):
     return root/best[1] if best else None
 
 
+# Asset scope of aql.warehouse.nine.v1. The optional reader does not load
+# the warehouse runner or give MCP access to warehouse files.
+NINE_COINS = frozenset({
+    'ETHUSDT', 'BNBUSDT', 'XRPUSDT', 'SOLUSDT', 'TRXUSDT',
+    'DOGEUSDT', 'ADAUSDT', 'LINKUSDT', 'XLMUSDT',
+})
+NINE_OBSTACLE_LIMIT = 16
+_NINE_PIN = r'[a-f0-9]{64}'
+
+
+def _nine_obstacle(root, pin, symbol, key):
+    early.require(type(pin) is str and re.fullmatch(_NINE_PIN, pin), 'NINE_OBSTACLE_PIN')
+    path = root / 'warehouse-nine-obstacles' / f'{pin}.json'
+    envelope, actual, _ = early.read_bounded(path, max_bytes=128 * 1024)
+    body = envelope.get('body')
+    early.require(actual == pin and type(body) is dict
+                  and envelope.get('report_sha256') == watchdog.digest(watchdog.canonical(body))
+                  and body.get('schema') == 'aql.warehouse.nine-obstacle.v1'
+                  and body.get('symbol') == symbol, 'NINE_OBSTACLE_BINDING')
+    if key is None:
+        early.require(body.get('status') in ('PARKED', 'DISCOVERY_DEFERRED'),
+                      'NINE_OBSTACLE_BINDING')
+    else:
+        stem = rf'klines/{symbol}/1m/{symbol}-1m-[0-9]{{4}}-[0-9]{{2}}'
+        pattern = rf'data/spot/(?:daily/{stem}-[0-9]{{2}}|monthly/{stem})[.]zip'
+        early.require(type(key) is str and re.fullmatch(pattern, key)
+                      and body.get('archive_key') == key
+                      and body.get('status') == 'DEFERRED_SOURCE'
+                      and body.get('stage') == 'ACQUIRE', 'NINE_OBSTACLE_BINDING')
+    return {'symbol': symbol, 'report_sha256': pin}
+
+
+def _nine_evidence(path, root):
+    evidence = dict(status='NINE_UNKNOWN', freshness='UNKNOWN',
+                    scope='LAST_REPORTED_ONLY', report_sha256=None, symbols=[],
+                    evidence_linked_obstacles=[], obstacle_activity='UNKNOWN')
+    if path is None:
+        return evidence
+    evidence.update(status='NINE_UNVERIFIED')
+    try:
+        target = early.require_direct_child(path, root, 'NINE_REPORT_SCOPE')
+        match = re.fullmatch(rf'warehouse-nine-({_NINE_PIN})[.]json', target.name)
+        early.require(match is not None, 'NINE_REPORT_IDENTITY')
+        report, digest, _ = early.read_bounded(target)
+        early.require(digest == match[1] and report.get('schema') == 'aql.warehouse.nine.v1'
+                      and type(report.get('orders')) is int and report['orders'] == 0
+                      and report.get('trading_authority') == 'NONE', 'NINE_REPORT_IDENTITY')
+        mode = report.get('mode')
+        early.require(type(mode) is str and mode in {'trial', 'continue', 'backfill', 'report'},
+                      'NINE_REPORT_SCOPE')
+        allowed = ({'ETHUSDT'} if mode == 'trial' else NINE_COINS - {'ETHUSDT'}
+                   if mode == 'continue' else NINE_COINS)
+        rows = report.get('symbol_reports')
+        early.require(type(rows) is list and 0 < len(rows) <= len(allowed), 'NINE_REPORT_SCOPE')
+        symbols = set()
+        references = []
+        for row in rows:
+            early.require(type(row) is dict and type(row.get('symbol')) is str
+                          and row['symbol'] in allowed - symbols, 'NINE_REPORT_SCOPE')
+            symbol = row['symbol']
+            symbols.add(symbol)
+            obstacles = row.get('source_obstacles', {})
+            early.require(type(obstacles) is dict and
+                          len(obstacles) + len(references) <= NINE_OBSTACLE_LIMIT,
+                          'NINE_OBSTACLE_BOUND')
+            references.extend((pin, symbol, key) for key, pin in sorted(obstacles.items()))
+            if 'obstacle_sha256' in row:
+                references.append((row['obstacle_sha256'], symbol, None))
+            early.require(len(references) <= NINE_OBSTACLE_LIMIT, 'NINE_OBSTACLE_BOUND')
+        evidence.update(report_sha256=digest, symbols=sorted(symbols))
+        if report.get('status') == 'PARTIAL - NOT FULLY ACQUIRED':
+            linked = [_nine_obstacle(root, *reference) for reference in references]
+            evidence.update(status='NINE_PARTIAL', evidence_linked_obstacles=linked)
+    except (OSError, ValueError, RecursionError):
+        # Optional evidence never changes legacy History acceptance.
+        return evidence
+    return evidence
+
+
+
 def refresh_once(paths, *, approved_input_root, approved_output_root, sequence,
                  now_ms, monotonic_ns, boot_id, clock_uncertainty_ms=None,
                  producer_pins=None, previous_name=None, producer_selectors=None,
@@ -89,6 +169,9 @@ def refresh_once(paths, *, approved_input_root, approved_output_root, sequence,
         boot_id=boot_id, clock_uncertainty_ms=clock_uncertainty_ms, producer_pins=pins,
         started_ns=started_ns,cpu_started_ns=cpu_started_ns,
         history_terminal_sha256=history_terminal_sha256)
+    snapshot['lanes']['history']['nine_evidence'] = _nine_evidence(paths.get('nine_report'), root)
+    body = {key: value for key, value in snapshot.items() if key != 'sha256'}
+    snapshot['sha256'] = watchdog.digest(watchdog.canonical(body))
     snap_path = early.require_direct_child(output/f'early-{sequence:012d}.json', output, 'OUTPUT_OUTSIDE_APPROVED_ROOT')
     manifest_path = early.require_direct_child(output/f'early-{sequence:012d}.manifest.json', output, 'OUTPUT_OUTSIDE_APPROVED_ROOT')
     # Refuse conflicts before any output. A later failure leaves at most an
@@ -123,6 +206,7 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     for name in ('history','registry','daily','daily_source','live'):
         parser.add_argument('--'+name.replace('_','-'),type=Path)
+    parser.add_argument('--nine-report', type=Path, help='Explicit content-addressed Nine report in the approved input root')
     parser.add_argument('--approved-input-root',type=Path,required=True)
     parser.add_argument('--approved-output-root',type=Path,required=True)
     parser.add_argument('--previous-name')
@@ -135,7 +219,7 @@ def main():
     for name in ('history_code_sha256','history_config_sha256','daily_source_code_sha256','daily_source_config_sha256','live_code_sha256','live_config_sha256'):
         parser.add_argument('--'+name.replace('_','-'))
     a=parser.parse_args()
-    paths={k:getattr(a,k) for k in ('history','registry','daily','daily_source','live')}
+    paths={k:getattr(a,k) for k in ('history','registry','daily','daily_source','live','nine_report')}
     selectors={k:getattr(a,k+'_producer_prefix') for k in ('history','daily_source','live')
                if getattr(a,k+'_producer_prefix') is not None}
     pins={'history':{'code_sha256':a.history_code_sha256,'config_sha256':a.history_config_sha256},
