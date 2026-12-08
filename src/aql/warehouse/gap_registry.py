@@ -193,6 +193,16 @@ def acquisition(store, pin, records, *, anomalies=None):
          and pending == evidence['pending_source_partitions']
          and exhausted == evidence['acquisition_plan_exhausted'],
          'GAP_REGISTRY_EXHAUSTION_MISMATCH')
+    obstacle_evidence = {}
+    if 'source_obstacles' in evidence:
+        from .nine_obstacles import verify
+
+        obstacles = evidence['source_obstacles']
+        need(type(obstacles) is dict and obstacles and set(obstacles) <= set(pending),
+             'NINE_OBSTACLE_PENDING_SCOPE')
+        for key, obstacle in obstacles.items():
+            verify(store, obstacle, key=key, listing_pin=listing_pin)
+        obstacle_evidence['source_obstacles'] = obstacles
     return dict(evidence_sha256=pin, listing_sha256=listing_pin, phase=evidence['phase'],
                 authority_sha256=seal(canonical(listing['authority'])),
                 required_source_partitions=sorted(required), pending_source_partitions=pending,
@@ -200,7 +210,7 @@ def acquisition(store, pin, records, *, anomalies=None):
                 failure_sha256s=evidence['failure_sha256s'], discovery_failure_sha256=discovery_pin,
                 exhausted=exhausted,
                 start_ms=min(left for left, _ in bounds.values()),
-                end_ms=max(right for _, right in bounds.values()), **listing_custody)
+                end_ms=max(right for _, right in bounds.values()), **listing_custody, **obstacle_evidence)
 
 
 def acquire_evidence(store, report, records):
@@ -214,6 +224,8 @@ def acquire_evidence(store, report, records):
     listing = sealed_object(store, 'catalog', body['listing_sha256'])
     if 'listing_authority_sha256' in listing:
         body['listing_authority_sha256'] = listing['listing_authority_sha256']
+    if 'source_obstacles' in report:
+        body['source_obstacles'] = report['source_obstacles']
     return store.document('receipts', body).stem
 
 
@@ -315,6 +327,8 @@ def build(store, physical, records, source_sha, proof, incidents, *, scoped_btc=
     need(classification, 'GAP_REGISTRY_SECTION_REQUIRED')
     status = ('ACQUIRED_WITH_GAPS' if missing else 'ACQUIRED_NO_GAPS') if complete else (
         'OBSERVED_CENSUS' if proof is None else 'PARTIAL' if rows else 'NO_VERIFIED_ROWS')
+    if proof and proof.get('source_obstacles'):
+        status = 'PARTIAL'
     native_fields = {}
     if anomalies:
         native_fields = dict(native_anomalies=anomalies, parked_candles=parked_count,
@@ -423,6 +437,60 @@ def read(store, *, strict_scope=False):
          read_state(store.path(POINTER), 'GAP_REGISTRY_POINTER_HASH_MISMATCH') == pointer,
          'GAP_REGISTRY_CHANGED')
     return dict(ledger, gap_registry_sha256=pin)
+
+
+
+def verify_nine_resume(store):
+    """Verify a current ledger or prove it differs only by new sealed ETH anomalies."""
+    try:
+        return read(store), True
+    except ValueError as exc:
+        reason = str(exc)
+        if store.symbol != 'ETHUSDT' or reason not in {
+            'GAP_REGISTRY_EXHAUSTION_MISMATCH', 'GAP_REGISTRY_FACTS_MISMATCH',
+            'GAP_REGISTRY_FAILURE_SCOPE',
+        }:
+            raise
+
+    from .native_anomaly import records as native_records
+    from .registry import snapshot
+
+    shards, index = scope(store)
+    pointer_path = store.path(POINTER)
+    pointer = read_state(pointer_path, 'GAP_REGISTRY_POINTER_HASH_MISMATCH')
+    need(pointer.get('schema') == SCHEMA, 'GAP_REGISTRY_POINTER_INVALID')
+    pin = pointer['sha256']
+    ledger = read_artifact(store, pin)
+    need(seal(canonical(ledger)) == pin, 'GAP_REGISTRY_HASH_MISMATCH')
+    historical = ledger.get('native_anomalies', [])
+    current_anomalies = native_records(store)
+    historical_pins = {canonical(row) for row in historical}
+    current_pins = {canonical(row) for row in current_anomalies}
+    need(historical_pins < current_pins, 'GAP_REGISTRY_FACTS_MISMATCH')
+    additions = [row for row in current_anomalies if canonical(row) not in historical_pins]
+    added = {row['zip_sha256'] for row in additions}
+    historical_records = ledger['source_archives']
+    current_records, _ = sources(store, index, verify=True)
+    historical_receipts = {row['receipt_sha256'] for row in historical_records}
+    retained = [row for row in current_records if row['receipt_sha256'] in historical_receipts]
+    need(retained == historical_records and all(
+        row['receipt_sha256'] in historical_receipts or row['zip_sha256'] in added
+        for row in current_records), 'GAP_REGISTRY_FACTS_MISMATCH')
+    source_sha = seal(canonical(retained))
+    proof = acquisition(store, pointer.get('acquisition_sha256'), retained, anomalies=historical)
+    if reason == 'GAP_REGISTRY_FAILURE_SCOPE':
+        # acquisition() verifies the sealed failure objects against historical
+        # pending keys. Only newly verified native records can settle them here.
+        failures = set(proof['failed_source_partitions']) if proof is not None else set()
+        need(failures and failures <= {row['key'] for row in additions}, reason)
+    expected = build(store, coverage(store, shards), retained, source_sha, proof,
+                     recorded_incidents(store), anomalies=historical)
+    need(ledger == expected, 'GAP_REGISTRY_FACTS_MISMATCH')
+    snapshot(store)
+    need(not store.path(INTENT).exists()
+         and read_state(pointer_path, 'GAP_REGISTRY_POINTER_HASH_MISMATCH') == pointer,
+         'GAP_REGISTRY_CHANGED')
+    return dict(ledger, gap_registry_sha256=pin), False
 
 
 
