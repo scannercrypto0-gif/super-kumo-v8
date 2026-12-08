@@ -164,7 +164,7 @@ def _evidence(warehouse, *, census=None):
         # Completed native dispositions supply documentation only. Do not
         # treat a historical quarantine record as an admission receipt.
         if read_stage(warehouse, ETH_DECEMBER_KEY, 'ingestion_complete') is not None:
-            record = next((row for row in records(warehouse) if row['key'] == ETH_DECEMBER_KEY), None)
+            record = next(iter(records(warehouse, keys=(ETH_DECEMBER_KEY,))), None)
             need(record is not None and record['disposition'] == 'FILE_EXCLUDED',
                  'ETH_DECEMBER_REGISTRY_DISPOSITION')
             facts, _ = eth_december_evidence(warehouse, record['detected_at'])
