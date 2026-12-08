@@ -445,8 +445,10 @@ def verify_nine_resume(store):
     try:
         return read(store), True
     except ValueError as exc:
-        if store.symbol != 'ETHUSDT' or str(exc) not in {
+        reason = str(exc)
+        if store.symbol != 'ETHUSDT' or reason not in {
             'GAP_REGISTRY_EXHAUSTION_MISMATCH', 'GAP_REGISTRY_FACTS_MISMATCH',
+            'GAP_REGISTRY_FAILURE_SCOPE',
         }:
             raise
 
@@ -465,7 +467,8 @@ def verify_nine_resume(store):
     historical_pins = {canonical(row) for row in historical}
     current_pins = {canonical(row) for row in current_anomalies}
     need(historical_pins < current_pins, 'GAP_REGISTRY_FACTS_MISMATCH')
-    added = {row['zip_sha256'] for row in current_anomalies if canonical(row) not in historical_pins}
+    additions = [row for row in current_anomalies if canonical(row) not in historical_pins]
+    added = {row['zip_sha256'] for row in additions}
     historical_records = ledger['source_archives']
     current_records, _ = sources(store, index, verify=True)
     historical_receipts = {row['receipt_sha256'] for row in historical_records}
@@ -475,6 +478,11 @@ def verify_nine_resume(store):
         for row in current_records), 'GAP_REGISTRY_FACTS_MISMATCH')
     source_sha = seal(canonical(retained))
     proof = acquisition(store, pointer.get('acquisition_sha256'), retained, anomalies=historical)
+    if reason == 'GAP_REGISTRY_FAILURE_SCOPE':
+        # acquisition() verifies the sealed failure objects against historical
+        # pending keys. Only newly verified native records can settle them here.
+        failures = set(proof['failed_source_partitions']) if proof is not None else set()
+        need(failures and failures <= {row['key'] for row in additions}, reason)
     expected = build(store, coverage(store, shards), retained, source_sha, proof,
                      recorded_incidents(store), anomalies=historical)
     need(ledger == expected, 'GAP_REGISTRY_FACTS_MISMATCH')

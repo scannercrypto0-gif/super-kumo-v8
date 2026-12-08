@@ -544,15 +544,18 @@ def test_uppercase_untrusted_exception_message_is_never_exposed(lane, capsys):
         assert sensitive.encode() not in path.read_bytes()
 
 
-@pytest.mark.parametrize('tamper', [False, True])
-def test_eth_backfill_recovers_only_verified_stale_ledger(december, recovery_checkout, monkeypatch, tamper, capsys):
+@pytest.mark.parametrize('case', [
+    'no_failure', 'sealed_failure', 'resealed_ledger', 'resealed_ledger_no_failure',
+    'modified_ledger', 'forged_failure', 'outside_listing', 'never_pending',
+])
+def test_eth_backfill_recovers_only_verified_stale_ledger(december, recovery_checkout, monkeypatch, case, capsys):
     from aql.warehouse import native_anomaly as native
     from aql.warehouse.commit import atomic_state
     from tests.test_warehouse_eth_inflight_anomaly import DECEMBER, DECEMBER_END, DAY_KEY, DAY_END
     from tests.test_warehouse_eth_inflight_anomaly import END as SEPT_END, START as SEPT_START
     from tests.test_warehouse_native_anomaly import archive
 
-    store, dec_raw, dec_checksum, _, _ = december
+    store, dec_raw, dec_checksum, failure, _ = december
     atlas = store.base_root.parent
     private, reports = atlas / 'private', atlas / 'reports'
     private.mkdir()
@@ -571,6 +574,7 @@ def test_eth_backfill_recovers_only_verified_stale_ledger(december, recovery_che
     pins[SEPTEMBER]['disposition'] = 'ROW_EXCLUDED'
     monkeypatch.setattr(native, 'catalog', lambda: pins)
     daily_raw, daily_checksum = fixture(start=SEPT_START, key=DAY_KEY, count=100, missing=(0,))
+    has_failure = case not in {'no_failure', 'resealed_ledger_no_failure'}
     old_rows = [dict(key=DAY_KEY, start_ms=SEPT_START, end_ms=DAY_END, size=len(daily_raw)),
                 dict(key=DECEMBER, start_ms=dec_start, end_ms=DECEMBER_END, size=len(dec_raw))]
     with store.writer():
@@ -578,10 +582,14 @@ def test_eth_backfill_recovers_only_verified_stale_ledger(december, recovery_che
         nine.BackfillProgress(store).refresh(nine.catalog_index(store))
         listing = store.document('catalog', dict(schema='aql.warehouse.source-listing.v1',
             authority=nine.AUTHORITY, observed_ms=DECEMBER_END, archives=old_rows))
+        if has_failure:
+            failure_path = store.document('quarantine', failure)
+            store.report()
         for phase in ('trial', 'backfill'):
+            failures = [failure] if phase == 'backfill' and has_failure else []
             gap_registry.checkpoint_discovery(store, phase, listing.stem)
             old_pin = gap_registry.publish(store, dict(listing_snapshot_sha256=listing.stem,
-                gap_phase=phase, failures=[], pending_source_partitions=[DECEMBER],
+                gap_phase=phase, failures=failures, pending_source_partitions=[DECEMBER],
                 acquisition_plan_exhausted=False))
             if phase == 'trial':
                 marker = reports / 'warehouse-nine-eth-gap-trial.json'
@@ -602,9 +610,47 @@ def test_eth_backfill_recovers_only_verified_stale_ledger(december, recovery_che
     nine.recover(atlas, symbol='ETHUSDT', key=SEPTEMBER, expected_head=head,
                  expected_digest=seal(store.path(INTENT).read_bytes()), confirmed=True, factory=warehouse)
     assert not store.path(INTENT).exists()
-    with pytest.raises(ValueError, match='GAP_REGISTRY_(EXHAUSTION|FACTS)_MISMATCH'):
+    strict = ('GAP_REGISTRY_FAILURE_SCOPE' if has_failure
+              else 'GAP_REGISTRY_(EXHAUSTION|FACTS)_MISMATCH')
+    with pytest.raises(ValueError, match=strict):
         gap_registry.read(store)
 
+    if case == 'modified_ledger':
+        ledger_path = store.path(f'catalog/{old_pin}.gap-registry.json')
+        ledger_path.write_bytes(ledger_path.read_bytes() + b'\n')
+        with pytest.raises(ValueError, match='GAP_REGISTRY_HASH_MISMATCH'):
+            gap_registry.verify_nine_resume(store)
+        return
+    if case == 'forged_failure':
+        before = failure_path.read_bytes()
+        failure_path.write_bytes(nine.canonical(dict(failure, reason='ALTERED_FAILURE')))
+        assert failure_path.read_bytes() != before
+        with pytest.raises(ValueError, match='GAP_REGISTRY_EVIDENCE_HASH_MISMATCH'):
+            gap_registry.verify_nine_resume(store)
+        return
+    if case in {'outside_listing', 'never_pending'}:
+        # Keep the quarantine object, witness and ledger individually sealed.
+        # The witness now names a key that was never pending in the old listing.
+        false_key = DECEMBER.replace('2017-12', '2017-11') if case == 'outside_listing' else DAY_KEY
+        stale = gap_registry.read_artifact(store, old_pin)
+        original_witness = stale['acquisition']['evidence_sha256']
+        witness = gap_registry.sealed_object(store, 'receipts', original_witness)
+        with store.writer():
+            false_failure = store.document('quarantine', dict(failure, key=false_key)).stem
+            false_witness = store.document('receipts', dict(witness, failure_sha256s=[false_failure])).stem
+            stale['acquisition'].update(evidence_sha256=false_witness,
+                                        failure_sha256s=[false_failure],
+                                        failed_source_partitions=[false_key])
+            raw = nine.canonical(stale)
+            forged_pin = seal(raw)
+            store.write_once(f'catalog/{forged_pin}.gap-registry.json', raw)
+            atomic_state(store, gap_registry.POINTER, dict(schema=gap_registry.SCHEMA,
+                sha256=forged_pin, acquisition_sha256=false_witness))
+        with pytest.raises(ValueError, match='GAP_REGISTRY_FAILURE_SCOPE'):
+            gap_registry.verify_nine_resume(store)
+        return
+
+    tamper = case in {'resealed_ledger', 'resealed_ledger_no_failure'}
     if tamper:
         stale = gap_registry.read_artifact(store, old_pin)
         forged = nine.canonical(dict(stale, missing_candles=0))
@@ -633,3 +679,23 @@ def test_eth_backfill_recovers_only_verified_stale_ledger(december, recovery_che
         assert result['status'] == 'PASS_WITH_DOCUMENTED_ANOMALIES'
         assert f'NOT CURRENT ETHUSDT {old_pin}' in capsys.readouterr().out
         assert len(gap_registry.read(store)['native_anomalies']) == 2
+
+
+def test_non_eth_does_not_enter_historical_failure_scope_reproof(tmp_path):
+    store = warehouse(tmp_path, symbol='BNBUSDT')
+    key = KEY.replace('BTCUSDT', store.symbol)
+    raw, check = fixture(key=key, count=4)
+    failure = dict(key=key, reason='SYNTHETIC_FAILURE')
+    with store.writer():
+        store.document('quarantine', failure)
+        listing = store.document('catalog', dict(schema='aql.warehouse.source-listing.v1',
+            authority=nine.AUTHORITY, observed_ms=START+DAY,
+            archives=[dict(key=key, start_ms=START, end_ms=START+DAY)]))
+        gap_registry.checkpoint_discovery(store, 'backfill', listing.stem)
+        gap_registry.publish(store, dict(listing_snapshot_sha256=listing.stem,
+            gap_phase='backfill', failures=[failure], pending_source_partitions=[key],
+            acquisition_plan_exhausted=False))
+        store.import_archive(raw, check, key, observed_ms=START+DAY)
+    for verify in (gap_registry.read, gap_registry.verify_nine_resume):
+        with pytest.raises(ValueError, match='GAP_REGISTRY_FAILURE_SCOPE'):
+            verify(store)
