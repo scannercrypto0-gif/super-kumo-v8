@@ -1,10 +1,12 @@
 """Produce a descriptive BTC regime EDGE report from a sealed research artifact."""
 
 import argparse
+from bisect import bisect_right
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
 import json
 import math
+import re
 from pathlib import Path
 import sys
 
@@ -20,7 +22,7 @@ from aql.warehouse.research_inventory import (
 )
 from aql.warehouse.storage import canonical, need, safe, seal
 from tools.btc_pipeline_proof import DAY, END, MINUTE, START, SYMBOL, HistoricalWarehouse, read_slice
-from tools.btc_price_regime import REGIMES, REGIME_V1, REGIME_V1_SHA256, UNKNOWN, closed_labels, entry_regime
+from tools.btc_price_regime import FOUR_HOURS, REGIMES, REGIME_V1, REGIME_V1_SHA256, UNKNOWN, closed_labels, entry_regime
 from tools.realtime_market_feed.close_io import write_immutable
 
 EVIDENCE = 'RETROSPECTIVE_NON_PIT'
@@ -120,6 +122,11 @@ def inputs(artifact):
         need(artifact.get('status') == 'RESEARCH_ONLY' and artifact.get('interval') == '1m'
              and type(assumptions) is dict and assumptions.get('strategy') == 'EMA_8_21_CROSS',
              'BTC_EDGE_ARTIFACT_SCOPE')
+        before = artifact.get('warehouse_inventory_before')
+        need(artifact.get('inventory_scope') == INVENTORY_SCOPE
+             and isinstance(before, str) and re.fullmatch(r'[0-9a-f]{64}', before)
+             and artifact.get('warehouse_inventory_after') == before,
+             'BTC_EDGE_BASELINE_INVENTORY_MISMATCH')
         window = artifact
         arms = {'base': dict(artifact, strategy_version='btc-ema8-21-v1', fast=8, slow=21)}
         label = 'BASELINE_POST_HOC_DESCRIPTIVE'
@@ -157,45 +164,91 @@ def metrics(returns):
                 minimum_sample_met=count >= 20)
 
 
-def report_rows(arms, labels):
-    boundaries = tuple(labels)
-    coverage = defaultdict(Counter)
-    for boundary, label in labels.items():
-        # Midnight belongs to the month containing the closing bucket.
+def source_coverage(bars, labels, start, end):
+    """Count full UTC buckets inside the window, grouped by close month."""
+    totals = defaultdict(Counter)
+    counts = Counter()
+    invalid = set()
+    for opened, _, _, _, _, close, _ in bars:
+        boundary = (opened // FOUR_HOURS + 1) * FOUR_HOURS
+        counts[boundary] += 1
+        if type(close) not in (int, float) or not math.isfinite(close) or close <= 0:
+            invalid.add(boundary)
+
+    available = set()
+    first_boundary = ((start + FOUR_HOURS - 1) // FOUR_HOURS + 1) * FOUR_HOURS
+    for boundary in range(first_boundary, end + 1, FOUR_HOURS):
+        usable = counts[boundary] == REGIME_V1['minute_census'] and boundary not in invalid
+        if usable:
+            available.add(boundary)
+        classified = usable and labels.get(boundary, UNKNOWN) != UNKNOWN
         for month in (month_of(boundary - 1), 'ALL_MONTHS'):
-            coverage[month][label] += 1
+            totals[month].update(expected_4h_bars=1, available_4h_bars=int(usable),
+                                 classified_4h_bars=int(classified),
+                                 unknown_4h_bars=int(not classified))
+    months = sorted({month_of(day) for day in range(start // DAY * DAY, end, DAY)})
+    fields = ('expected_4h_bars', 'available_4h_bars', 'classified_4h_bars', 'unknown_4h_bars')
+    return ([dict(close_month_utc=month, **{field: totals[month][field] for field in fields})
+             for month in [*months, 'ALL_MONTHS']], available)
+
+
+def report_rows(arms, labels, *, available_boundaries=None):
+    boundaries = tuple(labels)
+    if available_boundaries is None:
+        available_boundaries = {time for time, label in labels.items() if label != UNKNOWN}
     rows, portfolios = [], []
     for name, arm in arms.items():
         strategy = f"EMA_{arm['fast']}_{arm['slow']}_CROSS"
         identity = dict(symbol=SYMBOL, strategy=strategy, strategy_version=arm['strategy_version'],
                         evidence_type=EVIDENCE, arm=name, context_relationship='SAME_INSTRUMENT')
-        groups = defaultdict(list)
+        groups, decision_coverage = defaultdict(list), defaultdict(Counter)
         for trade in arm['trades']:
             decision = trade['entry_signal_close_ms']
             regime = entry_regime(labels, boundaries, decision)
+            index = bisect_right(boundaries, decision + 1) - 1
+            available = index >= 0 and boundaries[index] in available_boundaries
             month = month_of(trade['entry_open_ms'])
             for key in ((month, regime), ('ALL_MONTHS', regime), ('ALL_MONTHS', 'ALL_REGIMES')):
                 groups[key].append(trade['net_return'])
+                decision_coverage[key].update(available=int(available), classified=int(regime != UNKNOWN))
         for month in [row['month'] for row in arm['per_month']] + ['ALL_MONTHS']:
             for regime in REGIMES + (('ALL_REGIMES',) if month == 'ALL_MONTHS' else ()):
-                counts = coverage[month]
-                classified = sum(counts.values()) - counts[UNKNOWN]
+                group = groups[month, regime]
+                counts = decision_coverage[month, regime]
                 rows.append(dict(identity, entry_month_utc=month, entry_regime=regime,
                                  market_context=regime, traded_coin_regime=regime,
-                                 coverage=dict(expected_4h_bars=sum(counts.values()),
-                                               classified_4h_bars=classified,
-                                               regime_4h_bars=(sum(counts.values()) if regime == 'ALL_REGIMES'
-                                                               else counts[regime])),
-                                 **metrics(groups[month, regime])))
+                                 entry_decision_coverage=dict(expected=len(group),
+                                                              available=counts['available'],
+                                                              classified=counts['classified'],
+                                                              unknown=len(group)-counts['classified']),
+                                 **metrics(group)))
         portfolios.append(dict(identity, per_month=arm['per_month'], open_position=arm['open_position']))
     return rows, portfolios
+
+
+def decision_coverage_by_month(rows):
+    totals = defaultdict(Counter)
+    for row in rows:
+        month, regime = row['entry_month_utc'], row['entry_regime']
+        if (month == 'ALL_MONTHS') == (regime == 'ALL_REGIMES'):
+            totals[row['arm'], month].update(row['entry_decision_coverage'])
+    return [dict(arm=arm, entry_month_utc=month, **counts)
+            for (arm, month), counts in totals.items()]
+
 
 
 def run(warehouse, artifact):
     start, end, arms, label, input_pin, paired = inputs(artifact)
     need(warehouse.symbol == SYMBOL and not warehouse.locked, 'BTC_EDGE_READ_ONLY_BTC_REQUIRED')
     refuse_pending_commit(warehouse)
-    before = scoped_inventory(warehouse)
+    try:
+        before = scoped_inventory(warehouse)
+    except (OSError, ValueError) as exc:
+        if paired:
+            raise
+        raise ValueError('BTC_EDGE_BASELINE_INVENTORY_UNVERIFIED') from exc
+    if not paired:
+        need(before == artifact['warehouse_inventory_before'], 'BTC_EDGE_BASELINE_INVENTORY_MISMATCH')
     try:
         refuse_pending_commit(warehouse)
         bars, _ = read_slice(warehouse, start, end)
@@ -204,7 +257,8 @@ def run(warehouse, artifact):
         if paired:
             need(bar_pin == artifact.get('input_sha256'), 'BTC_EDGE_PAIRED_BARS_DIGEST')
         labels = closed_labels(bars, start, end)
-        rows, portfolios = report_rows(arms, labels)
+        coverage, available = source_coverage(bars, labels, start, end)
+        rows, portfolios = report_rows(arms, labels, available_boundaries=available)
     finally:
         refuse_pending_commit(warehouse)
         need(before == scoped_inventory(warehouse), 'PIPELINE_WAREHOUSE_CHANGED')
@@ -216,11 +270,15 @@ def run(warehouse, artifact):
                 price_bars_sha256=bar_pin, warehouse_inventory_sha256=before,
                 execution_assumptions=artifact.get('execution' if paired else 'assumptions'),
                 inventory_scope=INVENTORY_SCOPE, regime=dict(REGIME_V1), regime_sha256=REGIME_V1_SHA256,
-                rows=rows, monthly_mark_to_market_portfolio=portfolios,
+                rows=rows, source_bar_coverage_by_close_month=coverage,
+                entry_decision_coverage_by_entry_month=decision_coverage_by_month(rows),
+                monthly_mark_to_market_portfolio=portfolios,
                 methods=dict(win_rate='NET_RETURN_STRICTLY_POSITIVE',
                              win_rate_interval='WILSON_95_DESCRIPTIVE_IGNORES_TRADE_TIME_DEPENDENCE',
                              group_drawdown='COMPOUNDED_CLOSED_TRADE_NET_RETURNS_FROM_UNIT_EQUITY',
-                             coverage='UTC_FOUR_HOUR_BOUNDARIES_WITHIN_WINDOW; INCOMPLETE_BUCKETS_UNKNOWN',
+                             source_coverage='FULL UTC FOUR-HOUR BUCKETS INSIDE WINDOW; CLOSE MONTH USES END MINUS ONE MS',
+                             entry_decision_coverage='CLOSED TRADES BY ENTRY MONTH; LATEST CLOSED BUCKET',
+                             coverage_unknown='EXPECTED MINUS CLASSIFIED; INCLUDES MISSING AND WARMUP',
                              warmup_scope='STARTS_AT_ARTIFACT_WINDOW; NO EARLIER PRICE SEED',
                              minimum_closed_trades=20, r3='SIDEWAYS_OR_UNCLEAR_OR_MIXED_TREND'),
                 limits=['ONE_ACCEPTED_183_DAY_SLICE_OR_SUBWINDOW', 'ONE_STRATEGY_FAMILY',

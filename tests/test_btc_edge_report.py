@@ -176,3 +176,115 @@ def test_trade_crossing_month_is_attributed_once_to_entry_month():
     assert april['closed_trades'] == 1 and april['net_expectancy'] == .2
     assert not any(row['closed_trades'] for row in rows if row['entry_month_utc'] == '2023-05')
     assert portfolios[0]['per_month'] == arm['per_month']
+
+
+def test_baseline_refuses_changed_prices_before_reading_slice(produced, monkeypatch):
+    import sqlite3
+    from contextlib import closing
+
+    store, artifact = produced
+    shard = store.path('bars/2023-04-01.sqlite')
+    with closing(sqlite3.connect(shard)) as database:
+        payload, = database.execute('SELECT payload FROM finalized_bars WHERE open_ms = ?', (START,)).fetchone()
+        changed = dict(json.loads(payload), c='2')
+        database.execute('UPDATE finalized_bars SET payload = ? WHERE open_ms = ?',
+                         (canonical(changed).decode(), START))
+        database.commit()
+    assert edge.scoped_inventory(store) != artifact['warehouse_inventory_before']
+    monkeypatch.setattr(edge, 'read_slice', lambda *_: pytest.fail('read an unbound price slice'))
+    with pytest.raises(ValueError, match='BTC_EDGE_BASELINE_INVENTORY_MISMATCH'):
+        edge.run(store, artifact)
+
+
+@pytest.mark.parametrize('change', [
+    {'warehouse_inventory_after': '0' * 64},
+    {'inventory_scope': 'different scope'},
+    {'warehouse_inventory_before': None, 'warehouse_inventory_after': None},
+])
+def test_resealed_baseline_cannot_change_its_inventory_evidence(produced, monkeypatch, change):
+    store, artifact = produced
+    monkeypatch.setattr(edge, 'scoped_inventory', lambda *_: pytest.fail('read before checking artifact'))
+    with pytest.raises(ValueError, match='BTC_EDGE_BASELINE_INVENTORY_MISMATCH'):
+        edge.run(store, reseal(dict(artifact, **change)))
+
+
+def test_unavailable_inventory_proof_refuses_baseline(produced, monkeypatch):
+    store, artifact = produced
+
+    def unreadable(_):
+        raise OSError('synthetic unreadable shard')
+
+    monkeypatch.setattr(edge, 'scoped_inventory', unreadable)
+    with pytest.raises(ValueError, match='BTC_EDGE_BASELINE_INVENTORY_UNVERIFIED'):
+        edge.run(store, artifact)
+
+
+def test_midnight_entry_counts_in_new_month_but_source_closes_in_old_month():
+    from tools.btc_price_regime import FOUR_HOURS, REGIMES
+
+    may = START + 30*DAY
+    start, end = may-FOUR_HOURS, may+FOUR_HOURS
+    bars = [(t, t+MINUTE-1, 100, 100, 100, 100, 1) for t in range(start, end, MINUTE)]
+    labels = {may: REGIMES[0], end: REGIMES[1]}
+    source, available = edge.source_coverage(bars, labels, start, end)
+    assert [(row['close_month_utc'], row['classified_4h_bars']) for row in source] == [
+        ('2023-04', 1), ('2023-05', 1), ('ALL_MONTHS', 2)]
+    arm = dict(trades=[trade(may, may+MINUTE, .1)], fast=8, slow=21,
+               strategy_version='btc-ema8-21-v1', open_position=None,
+               per_month=[dict(month='2023-04'), dict(month='2023-05')])
+    rows, _ = edge.report_rows({'base': arm}, labels, available_boundaries=available)
+    april = next(row for row in rows if row['entry_month_utc'] == '2023-04'
+                 and row['entry_regime'] == REGIMES[0])
+    entry = next(row for row in rows if row['entry_month_utc'] == '2023-05'
+                 and row['entry_regime'] == REGIMES[0])
+    assert april['entry_decision_coverage'] == dict(expected=0, available=0, classified=0, unknown=0)
+    assert entry['entry_decision_coverage'] == dict(expected=1, available=1, classified=1, unknown=0)
+    assert entry['closed_trades'] == 1
+    assert edge.decision_coverage_by_month(rows) == [
+        dict(arm='base', entry_month_utc='2023-04', expected=0, available=0, classified=0, unknown=0),
+        dict(arm='base', entry_month_utc='2023-05', expected=1, available=1, classified=1, unknown=0),
+        dict(arm='base', entry_month_utc='ALL_MONTHS', expected=1, available=1, classified=1, unknown=0),
+    ]
+
+
+def test_source_expected_coverage_excludes_clipped_buckets_and_counts_missing():
+    from tools.btc_price_regime import FOUR_HOURS, REGIMES, UNKNOWN
+
+    start, end = START+MINUTE, START+3*FOUR_HOURS+MINUTE
+    bars = [(t, t+MINUTE-1, 100, 100, 100, 100, 1) for t in range(start, end, MINUTE)
+            if t != START+2*FOUR_HOURS+MINUTE]
+    # The first label refers to a clipped bucket, and the third is absent.
+    labels = {START+FOUR_HOURS: UNKNOWN, START+2*FOUR_HOURS: REGIMES[2]}
+    coverage, available = edge.source_coverage(bars, labels, start, end)
+    assert available == {START+2*FOUR_HOURS}
+    assert coverage[-1] == dict(close_month_utc='ALL_MONTHS', expected_4h_bars=2,
+                                available_4h_bars=1, classified_4h_bars=1, unknown_4h_bars=1)
+
+
+def test_6438_trade_artifact_generated_by_the_real_baseline_writer(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from tools.btc_pipeline_proof import END
+
+    trade_count = 6438
+    store = warehouse(tmp_path / 'warehouse')
+    bars = [(t, t+MINUTE-1, 100, 100, 100, 100, 1) for t in range(START, END, MINUTE)]
+    signals = [SimpleNamespace(decision_cutoff_ms=START+i*MINUTE,
+                               signal='ENTER_LONG' if i % 2 else 'EXIT_LONG')
+               for i in range(1, 2*trade_count+1)]
+    inventory = seal(b'synthetic scoped inventory')
+    for module, field in [(baseline, 'inventory'), (edge, 'scoped_inventory')]:
+        monkeypatch.setattr(module, field, lambda _: inventory)
+        monkeypatch.setattr(module, 'read_slice', lambda *_: (bars, []))
+    monkeypatch.setattr(baseline, 'ema_crossover_decisions', lambda *_, **__: signals)
+    artifact = baseline.run(store)
+    assert artifact['trade_count'] == trade_count
+    assert all({'entry_signal_close_ms', 'exit_signal_close_ms', 'entry_execution_price',
+                'exit_execution_price', 'entry_fee', 'exit_fee'} <= row.keys() for row in artifact['trades'])
+    path = tmp_path / 'btc-research-backtest.json'
+    path.write_bytes(canonical(artifact) + b'\n')
+    monkeypatch.setattr(baseline, 'simulate', lambda *_: pytest.fail('replayed sealed baseline'))
+    report = edge.run(store, edge.load_artifact(path))
+    total, = [row for row in report['rows'] if row['entry_regime'] == 'ALL_REGIMES']
+    assert total['entry_decision_coverage']['expected'] == total['closed_trades'] == trade_count
+    assert report['label'] == 'BASELINE_POST_HOC_DESCRIPTIVE'
+    assert report['warehouse_inventory_sha256'] == inventory
