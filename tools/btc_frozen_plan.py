@@ -19,6 +19,7 @@ from aql.warehouse.research_inventory import (
 )
 from tools.atlas_holdout import HOLDOUT_START_MS
 from tools.btc_pipeline_proof import DAY, END, START, SYMBOL, HistoricalWarehouse, read_slice
+from tools.btc_price_regime import REGIME_V1_SHA256
 from tools.btc_research_backtest import FEE_BPS, FRACTION, SLIPPAGE_BPS, simulate
 from tools.pit_oos_readiness.qualification import paired_uncertainty
 from tools.realtime_market_feed.close_io import exclusive, write_immutable
@@ -112,9 +113,16 @@ def compare(warehouse, plan):
     return dict(verdict=verdict, paired_statistics=statistics, risk_pass=risk_pass,
                 slots=[[slot, *pair] for slot, pair in zip(slots, paired)], input_sha256=seal(canonical(bars)),
                 bar_count=len(bars), warehouse_inventory_sha256=before, inventory_scope=INVENTORY_SCOPE, coverage='1',
-                arms={arm: {field: model[field] for field in ('equity_curve_sha256', 'max_drawdown',
-                                                             'trade_count', 'net_return')}
-                      for arm, model in zip(('base', 'shadow'), models)})
+                evaluated_window=dict(first_open_ms=start, end_exclusive_ms=end),
+                holdout_start_ms=HOLDOUT_START_MS, symbol=SYMBOL, execution=plan['execution'],
+                regime_sha256=REGIME_V1_SHA256,
+                arms={arm: dict(
+                    {field: model[field] for field in (
+                        'equity_curve_sha256', 'max_drawdown', 'trade_count', 'net_return',
+                        'trades', 'per_month', 'open_position',
+                    )}, strategy_version=plan[arm]['version'], fast=plan[arm]['fast'],
+                    slow=plan[arm]['slow'],
+                ) for arm, model in zip(('base', 'shadow'), models)})
 
 
 def experiment_identity(plan):

@@ -138,3 +138,70 @@ def test_paired_reader_refuses_pending_commit(tmp_path, monkeypatch, phase):
     monkeypatch.setattr(frozen, 'simulate', lambda *_: pytest.fail('pending commit reached replay'))
     with pytest.raises(ValueError, match='RESEARCH_WAREHOUSE_COMMIT_PENDING'):
         frozen.compare(store, frozen.freeze())
+
+
+def test_single_attempt_seals_both_arm_trades_and_can_be_read_without_replay(tmp_path, monkeypatch):
+    from tools import btc_edge_report as edge
+    from tools import btc_research_backtest as backtest
+
+    root = tmp_path / 'warehouse'
+    ledger = tmp_path / 'ledger'
+    preflight = tmp_path / 'preflight'
+    plan = frozen.freeze(ledger_path=ledger, evaluation=('2023-06-04', '2023-06-06'))
+    pin = frozen.seal(frozen.canonical(plan))
+    start, end = plan['windows']['evaluation']
+    bars = []
+    for index, opened in enumerate(range(start, end, 60_000)):
+        price = 200 if index % 60 < 30 else 100
+        bars.append((opened, opened + 59_999, price, price, price, price, 1))
+    for module, inventory in [(frozen, 'inventory'), (edge, 'scoped_inventory')]:
+        monkeypatch.setattr(module, 'refuse_pending_commit', lambda _: None)
+        monkeypatch.setattr(module, 'read_slice', lambda *_: (bars, []))
+        monkeypatch.setattr(module, inventory, lambda _: 'synthetic inventory')
+
+    result = frozen.evaluate(root, plan, pin, ledger, preflight=preflight, test_root=True)
+    artifact = json.loads((ledger / 'attempt-1.result.json').read_bytes())
+    assert result == artifact
+    assert artifact['regime_sha256'] == edge.REGIME_V1_SHA256
+    altered = dict(artifact, regime_sha256='0' * 64)
+    altered.pop('result_sha256')
+    altered['result_sha256'] = edge.seal(edge.canonical(altered))
+    with pytest.raises(ValueError, match='BTC_EDGE_PAIRED_REGIME_PIN'):
+        edge.inputs(altered)
+    for name in ('base', 'shadow'):
+        expected = backtest.simulate(bars, frozen.FEE_BPS, frozen.SLIPPAGE_BPS,
+                                     slow=plan[name]['slow'], include_daily=True)
+        assert expected['trades']
+        assert artifact['arms'][name]['trades'] == expected['trades']
+        assert artifact['arms'][name]['per_month'] == expected['per_month']
+    budgets = preflight / 'experiments'
+    before = {p.name: p.read_bytes() for p in budgets.iterdir() if p.is_file()}
+    monkeypatch.setattr(frozen, 'simulate', lambda *_: pytest.fail('EDGE replayed an arm'))
+    report = edge.run(frozen.HistoricalWarehouse(root, symbol=frozen.SYMBOL, test_root=True), artifact)
+    assert report['label'] == 'FROZEN_EVALUATION_WINDOW_DESCRIPTIVE'
+    assert {p['arm'] for p in report['monthly_mark_to_market_portfolio']} == {'base', 'shadow'}
+    assert {p.name: p.read_bytes() for p in budgets.iterdir() if p.is_file()} == before
+    with pytest.raises(ValueError, match='FROZEN_TRIAL_BUDGET_EXHAUSTED'):
+        frozen.evaluate(root, plan, pin, ledger, preflight=preflight, test_root=True)
+
+
+def test_interruption_keeps_experiment_budget_consumed(tmp_path, monkeypatch):
+    root = tmp_path / 'warehouse'
+    ledger = tmp_path / 'ledger'
+    preflight = tmp_path / 'preflight'
+    plan = frozen.freeze(ledger_path=ledger)
+    pin = frozen.seal(frozen.canonical(plan))
+
+    def interrupt(*_):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(frozen, 'compare', interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        frozen.evaluate(root, plan, pin, ledger, preflight=preflight, test_root=True)
+    assert (ledger / 'attempt-1.pending.json').is_file()
+    assert not (ledger / 'attempt-1.result.json').exists()
+    alternative = tmp_path / 'alternate'
+    replacement = frozen.freeze(ledger_path=alternative)
+    with pytest.raises(ValueError, match='FROZEN_TRIAL_BUDGET_EXHAUSTED'):
+        frozen.evaluate(root, replacement, frozen.seal(frozen.canonical(replacement)), alternative,
+                        preflight=preflight, test_root=True)
