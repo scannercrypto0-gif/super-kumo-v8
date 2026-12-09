@@ -54,7 +54,11 @@ def retain_stage(staging, *, run_id, stage, command, command_pin, previous_pin, 
         predecessor = _read(root / f'{index - 1}.receipt.json')
         need(seal(predecessor) == previous_pin, 'REHEARSAL_PREDECESSOR_PIN')
         parent = json.loads(predecessor)
-        need(parent.get('integration_run_id') == run_id
+        need(type(parent) is dict and parent.get('schema') == 'aql.rehearsal.stage-receipt.v1'
+             and all(type(parent.get(key)) is type(value) and parent[key] == value
+                     for key, value in SAFETY.items())
+             and _is_pin(parent.get('command_sha256'))
+             and parent.get('integration_run_id') == run_id
              and parent.get('stage_id') == STAGES[index - 1]
              and parent.get('log_sha256') == seal(_read(root / f'{index - 1}.log'))
              and parent.get('output_sha256') == seal(_read(root / f'{index - 1}.output.json'))
@@ -74,22 +78,44 @@ def retain_stage(staging, *, run_id, stage, command, command_pin, previous_pin, 
     return _write(root / f'{index}.receipt.json', canonical(receipt))
 
 
-def publish_completion(staging, *, run_id, command_pins, terminal_pin):
-    """Read back the full chain before creating an accepted completion receipt."""
+def _verify_terminal(staging, *, run_id, command_pins, terminal_pin, allow_unavailable):
     root = _root(staging)
     need(set(command_pins) == set(STAGES), 'REHEARSAL_COMMAND_CENSUS')
     previous = None
+    unavailable = False
     for index, stage in enumerate(STAGES):
         raw = _read(root / f'{index}.receipt.json')
         receipt = json.loads(raw)
+        need(type(receipt) is dict, 'REHEARSAL_COMPLETION_REFUSED')
+        status = receipt.get('status')
+        need(status == 'PASS' and not unavailable or allow_unavailable and status == 'UNAVAILABLE',
+             'REHEARSAL_COMPLETION_REFUSED')
+        unavailable = unavailable or status == 'UNAVAILABLE'
         need(receipt == dict(schema='aql.rehearsal.stage-receipt.v1', **SAFETY,
-                            integration_run_id=run_id, stage_id=stage, status='PASS',
+                            integration_run_id=run_id, stage_id=stage, status=status,
                             command_sha256=command_pins[stage], previous_receipt_sha256=previous,
                             log_sha256=seal(_read(root / f'{index}.log')),
                             output_sha256=seal(_read(root / f'{index}.output.json')))
              and _is_pin(command_pins[stage]), 'REHEARSAL_COMPLETION_REFUSED')
         previous = seal(raw)
     need(previous == terminal_pin, 'REHEARSAL_TERMINAL_PIN')
+    return root, unavailable
+
+
+def publish_unavailable(staging, *, run_id, command_pins, terminal_pin):
+    """Record a verified diagnostic outcome separately from successful completion."""
+    root, unavailable = _verify_terminal(staging, run_id=run_id, command_pins=command_pins,
+                                         terminal_pin=terminal_pin, allow_unavailable=True)
+    need(unavailable and not (root / 'completion.json').exists(), 'REHEARSAL_DIAGNOSTIC_REFUSED')
+    return _write(root / 'unavailable.json', canonical(dict(
+        schema='aql.rehearsal.diagnostic-terminal.v1', **SAFETY,
+        integration_run_id=run_id, terminal_receipt_sha256=terminal_pin, status='UNAVAILABLE')))
+
+
+def publish_completion(staging, *, run_id, command_pins, terminal_pin):
+    """Read back the full chain before creating an accepted completion receipt."""
+    root, _ = _verify_terminal(staging, run_id=run_id, command_pins=command_pins,
+                               terminal_pin=terminal_pin, allow_unavailable=False)
     if (root / 'completion.json').exists():
         raise FileExistsError('REHEARSAL_COMPLETION_EXISTS')
     candidate = root / 'completion.candidate.json'
