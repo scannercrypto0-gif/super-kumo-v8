@@ -35,6 +35,7 @@ def test_readback_and_nonadjacent_duplicate(tmp_path):
     assert pq.read_table(next(live.glob('*.parquet')))['aggregate_id'].to_pylist() == [0, 2]
     assert manifest['state'] == 'FINALIZED'
     assert manifest['completion_status'] == 'NOT_ATTESTED'
+    assert manifest['aggregate_id_discontinuities'] == [[0, 2]]
     assert not history.exists()
     assert inspect_segment(live, '0' * 32, manifest_sha256=seal(canonical(manifest))) == 'FINALIZED'
     next(live.glob('*.zst')).write_bytes(b'changed')
@@ -139,6 +140,9 @@ def test_supervisor_rotates_with_fresh_samples_and_stops_on_clock_drift(tmp_path
                                    connect=None, utc_ns=None, monotonic_ns=None, sleep=None, stop=lambda: False)
     assert len(captures) == 2 and len(measurements) == 3 and len(set(measurements)) == 1
     assert captures[0]['attempt_history'] is captures[1]['attempt_history']
+    failure = json.loads(next(tmp_path.glob('*.clock-failure.json')).read_bytes())
+    assert failure['status'] == 'INVALID_CLOCK'
+    assert failure['unverified_since_utc_ns'] == 1_000_000_000
     assert captures[1]['prior_segments_pin'] == seal(canonical(
         {captures[0]['segment_id']: seal(captures[0]['segment_id'].encode())}))
 
@@ -194,3 +198,86 @@ def test_nonfinal_and_out_of_order_kline_retained(tmp_path):
     assert normalized['open_ms'].to_pylist() == [900_000, 0]
     assert normalized['source_confirmed_close'].to_pylist() == [False, True]
     assert [row['open_ms'] for row in manifest['indicators']] == [0]
+
+
+def test_process_death_resume_requires_pinned_interrupted_bytes(tmp_path):
+    import subprocess
+    import sys
+
+    pytest.importorskip('pyarrow')
+    from aql.observation.btc_live_capture_session import capture_session
+
+    root = tmp_path / 'capture'
+    root.mkdir()
+    identity = '8' * 32
+    marker = root / f'{identity}.open.json'
+    spool = root / f'{identity}.capture.ndjson'
+    helper = """
+import os
+from pathlib import Path
+import sys
+for name, content in zip(sys.argv[1:], (b'{"state":"OPEN"}', b'{"partial":')):
+    with Path(name).open('xb') as output:
+        output.write(content)
+        output.flush()
+        os.fsync(output.fileno())
+os._exit(19)
+"""
+    result = subprocess.run([sys.executable, '-I', '-B', '-c', helper, str(marker), str(spool)])
+    assert result.returncode == 19
+    scope = {identity: {'interrupted_files': {
+        '.open.json': seal(marker.read_bytes()), '.capture.ndjson': seal(spool.read_bytes()),
+    }}}
+    history = tmp_path / 'unopened'
+    measurement = dict(source='fixture', synchronized=True, measurement=dict(
+        session='new-process', utc_ns=0, monotonic_ns=0, offset_us=0, uncertainty_us=0))
+
+    class Connection:
+        def __init__(self):
+            self.frames = iter([('TEXT', next(messages())['text']), ('NORMAL_CLOSE', None)])
+        def receive(self, *, timeout):
+            return next(self.frames)
+        def close(self):
+            pass
+
+    args = dict(history_root=history, run_id='resume', segment_id='9' * 32,
+                clock_record=measurement, clock_record_pin=seal(canonical(measurement)),
+                approved_clock_source='fixture', started_utc='2026-12-09T00:00:00Z',
+                connect=lambda *args, **kwargs: Connection(), utc_ns=lambda: 0, monotonic_ns=lambda: 0,
+                sleep=lambda _: None, stop=lambda: False)
+    with pytest.raises(ValueError, match='LIVE_RESTART_INVENTORY_SCOPE'):
+        capture_session(root, prior_segments={}, prior_segments_pin=seal(canonical({})), **args)
+    previous = spool.read_bytes()
+    spool.write_bytes(b'substitution')
+    with pytest.raises(ValueError, match='LIVE_RESTART_INTERRUPTED_PIN'):
+        capture_session(root, prior_segments=scope, prior_segments_pin=seal(canonical(scope)), **args)
+    spool.write_bytes(previous)
+    manifest = capture_session(root, prior_segments=scope, prior_segments_pin=seal(canonical(scope)), **args)
+    assert manifest['evidence']['prior_segments'][0]['state'] == 'INTERRUPTED'
+    assert spool.read_bytes() == previous
+    assert not (root / f'{identity}.finalized.json').exists()
+    assert not history.exists()
+
+
+def test_finalized_indicators_recompute_from_retained_raw(tmp_path):
+    pa = pytest.importorskip('pyarrow')
+    from aql.observation.btc_live_indicators import STEP, indicators
+    from aql.observation.btc_live_segment import _decode
+
+    root = tmp_path / 'capture'
+    root.mkdir()
+    events = []
+    for index in [*range(54), 55]:
+        opened = index * STEP
+        text = json.dumps(dict(stream='btcusdt@kline_15m', data=dict(
+            e='kline', s='BTCUSDT', E=opened + STEP - 1, k=dict(s='BTCUSDT', i='15m', x=True,
+                t=opened, T=opened + STEP - 1, h=str(102 + index), l=str(100 + index), c=str(101 + index)))))
+        events.append(dict(text=text, session='fixture', local_receive_utc=index,
+                           local_receive_monotonic=index, processing_time_utc=index))
+    segment = write_segment(root, 'a' * 32, events, clock(), history_root=tmp_path / 'unopened')
+    retained = pa.Codec('zstd').decompress(next(root.glob('*.zst')).read_bytes(),
+                                          segment['raw_bytes']).to_pybytes()
+    reproduced = indicators(_decode(json.loads(line)['text'])[1] for line in retained.splitlines())
+    assert reproduced == segment['indicators']
+    assert segment['gaps'] == [[54 * STEP, 55 * STEP]]
+    assert reproduced[-1]['regime'] == 'UNKNOWN'

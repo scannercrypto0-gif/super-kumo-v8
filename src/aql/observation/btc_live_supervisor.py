@@ -5,13 +5,15 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 import stat
+import subprocess
 import sys
 import time
 from uuid import uuid4
 
 from aql.observation.btc_live_capture_session import capture_session
 from aql.observation.btc_live_clock import Measurement, ObservationClock
-from aql.observation.btc_live_segment import _safe_root
+from aql.observation.btc_live_retention import LEASE_NAME, restart_manifest
+from aql.observation.btc_live_segment import _create, _safe_root
 from aql.observation.btc_live_transport import connect_public_stream
 from aql.observation.btc_live_windows_clock import acquire_windows_clock
 from aql.warehouse.storage import canonical, need, seal
@@ -23,7 +25,7 @@ MAX_ROTATIONS = 24
 def _exclusive(root):
     import msvcrt
 
-    path = root / 'collector.lease'
+    path = root / LEASE_NAME
     if path.exists() or path.is_symlink():
         info = path.lstat()
         need(stat.S_ISREG(info.st_mode) and info.st_nlink == 1
@@ -50,9 +52,16 @@ def _rotate(root, *, history_root, prior_segments, prior_segments_pin,
     for _ in range(MAX_ROTATIONS):
         if stop():
             return current
-        record = measure(session)
-        clock.check_measurement(Measurement(**record['measurement']))
         identity = uuid4().hex
+        try:
+            record = measure(session)
+            clock.check_measurement(Measurement(**record['measurement']))
+        except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
+            previous = clock.measurement
+            evidence = dict(status='INVALID_CLOCK', clock_session=session,
+                            unverified_since_utc_ns=previous.utc_ns if previous is not None else None)
+            _create(root / f'{identity}.clock-failure.json', canonical(evidence))
+            raise
         manifest = capture_session(
             root, history_root=history_root, run_id=uuid4().hex, segment_id=identity,
             clock_record=record, clock_record_pin=seal(canonical(record)),
@@ -80,6 +89,9 @@ def collect_windows(root, *, history_root, prior_segments, prior_segments_pin,
                                      approved_source=approved_clock_source, session=session)
 
     with _exclusive(root):
+        restart_manifest(root, run_id='restart-check', prior_segments=prior_segments,
+                         prior_segments_pin=prior_segments_pin,
+                         started_utc=datetime.now(timezone.utc).isoformat())
         return _rotate(root, history_root=history, prior_segments=prior_segments,
                        prior_segments_pin=prior_segments_pin, measure=measure,
                        connect=connect_public_stream, utc_ns=time.time_ns,

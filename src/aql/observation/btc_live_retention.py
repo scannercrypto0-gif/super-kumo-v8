@@ -1,5 +1,6 @@
 """Create-only retention and restart checks for BTC live evidence."""
 
+from hashlib import file_digest
 import shutil
 import stat
 
@@ -12,6 +13,12 @@ from aql.warehouse.storage import canonical, need, seal
 MAX_ROOT_BYTES = 100 * 1024**3
 MAX_ROOT_ENTRIES = 100_000
 SEGMENT_RESERVATION = 4 * MAX_SEGMENT_BYTES
+SEGMENT_SUFFIXES = frozenset((
+    '.open.json', '.clock.json', '.clock-failure.json', '.transport.ndjson', '.capture.ndjson',
+    '.ndjson.zst', '.parquet', '.finalized.json', '.run.json',
+))
+LEASE_NAME = 'collector.lease'
+
 
 
 def verify_destination(root, *, needed=SEGMENT_RESERVATION):
@@ -72,6 +79,30 @@ def backup_segment(source, backup, segment_id, *, manifest_pin):
          'LIVE_BACKUP_READBACK')
 
 
+def _segment_inventory(root):
+    files = {}
+    for path in root.iterdir():
+        if path.name == LEASE_NAME:
+            continue
+        segment, delimiter, suffix = path.name.partition('.')
+        need(delimiter and SEGMENT_ID.fullmatch(segment) and '.' + suffix in SEGMENT_SUFFIXES,
+             'LIVE_RESTART_UNRECOGNIZED_FILE')
+        files.setdefault(segment, {})['.' + suffix] = path
+    return files
+
+
+def _interrupted_files(paths):
+    pins = {}
+    for suffix, path in sorted(paths.items()):
+        info = path.lstat()
+        need(stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+             and not getattr(info, 'st_file_attributes', 0) & 0x400
+             and info.st_size <= MAX_SEGMENT_BYTES, 'LIVE_RESTART_INTERRUPTED_SCOPE')
+        with path.open('rb') as handle:
+            pins[suffix] = file_digest(handle, 'sha256').hexdigest()
+    return pins
+
+
 def restart_manifest(root, *, run_id, prior_segments, prior_segments_pin, started_utc):
     """Re-verify a separately pinned segment inventory before resuming capture."""
     need(type(run_id) is str and bool(run_id.strip()) and type(started_utc) is str,
@@ -80,13 +111,23 @@ def restart_manifest(root, *, run_id, prior_segments, prior_segments_pin, starte
          'LIVE_RESTART_INVENTORY_PIN')
     root = _safe_root(root)
     verify_destination(root)
+    files = _segment_inventory(root)
+    need(set(files) == set(prior_segments), 'LIVE_RESTART_INVENTORY_SCOPE')
     segments = []
     for key, pin in sorted(prior_segments.items()):
         need(type(key) is str and SEGMENT_ID.fullmatch(key), 'LIVE_SEGMENT_ID')
-        state = inspect_segment(root, key, manifest_sha256=pin)
-        need((state == 'FINALIZED' and pin is not None) or (state == 'INTERRUPTED' and pin is None),
-             'LIVE_RESTART_SEGMENT_INTEGRITY')
-        segments.append(dict(segment_id=key, state=state, manifest_sha256=pin))
+        paths = files[key]
+        if type(pin) is dict:
+            need(set(pin) == {'interrupted_files'}
+                 and '.finalized.json' not in paths and '.run.json' not in paths
+                 and _interrupted_files(paths) == pin['interrupted_files'],
+                 'LIVE_RESTART_INTERRUPTED_PIN')
+            segments.append(dict(segment_id=key, state='INTERRUPTED', manifest_sha256=None,
+                                 interrupted_files=pin['interrupted_files']))
+        else:
+            need(inspect_segment(root, key, manifest_sha256=pin) == 'FINALIZED',
+                 'LIVE_RESTART_SEGMENT_INTEGRITY')
+            segments.append(dict(segment_id=key, state='FINALIZED', manifest_sha256=pin))
     return dict(schema='aql.research-run-manifest.v1', run_id=run_id, started_utc=started_utc,
                 run_type='LIVE_OBSERVATION', status='RESTART_CHECKED', source=ENDPOINT,
                 evidence=dict(prior_segments=segments, inventory_sha256=prior_segments_pin),

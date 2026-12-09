@@ -59,3 +59,24 @@ def test_public_connector_pins_endpoint_and_disables_redirects(monkeypatch):
     connection = connect_public_stream(ENDPOINT, timeout=10)
     connection.close()
     assert calls == [(ENDPOINT, dict(timeout=10, redirect_limit=0, http_proxy_host=None))]
+
+
+def test_reconnect_records_bounds_without_claiming_gap_recovery():
+    events, sleeps, messages = [], [], []
+    scripts = iter([[('TEXT', 'first'), ('ABNORMAL_CLOSE', None)],
+                    [('TEXT', 'second'), ('NORMAL_CLOSE', None)]])
+
+    class Connection:
+        def __init__(self, script):
+            self.script = iter(script)
+        def receive(self, *, timeout):
+            return next(self.script)
+        def close(self):
+            pass
+
+    capture_frames(lambda *_a, **_k: Connection(next(scripts)), monotonic=lambda: sum(sleeps),
+                   sleep=sleeps.append, stop=lambda: False,
+                   record=lambda *row: events.append(row), observe=messages.append)
+    assert messages == ['first', 'second']
+    assert ('DISCONNECTED_GAP_OPEN', 0) in events
+    assert ('RECONNECTED_GAP_UNRESOLVED', {'start': 0, 'end': 1}) in events

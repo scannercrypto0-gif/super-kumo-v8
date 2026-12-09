@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 
 from aql.holdout import HOLDOUT_START_MS
-from aql.observation.btc_live_clock import CADENCE_NS, Measurement, ObservationClock
+from aql.observation.btc_live_clock import CADENCE_NS, InvalidClock, Measurement, ObservationClock
 from aql.observation.btc_live_retention import restart_manifest
 from aql.observation.btc_live_segment import ENDPOINT, SEGMENT_ID, _create, _safe_root, write_segment
 from aql.observation.btc_live_transport import iter_capture_frames
@@ -71,7 +71,11 @@ def capture_session(root, *, history_root, run_id, segment_id, clock_record, clo
         with closing(iter_capture_frames(connect, monotonic=lambda: monotonic_ns() / 1_000_000_000,
                                          sleep=sleep, stop=expired, record=record,
                                          attempt_history=attempt_history)) as frames:
-            segment = write_segment(root, segment_id, messages(frames), clock, history_root=history)
+            try:
+                segment = write_segment(root, segment_id, messages(frames), clock, history_root=history)
+            except InvalidClock:
+                record('INVALID_CLOCK', {'unverified_since_utc_ns': sample.utc_ns})
+                raise
     manifest = dict(resumed, status='OBSERVATION_RETAINED', completion_status='NOT_ATTESTED',
                     source=ENDPOINT, holdout_start_ms=HOLDOUT_START_MS, orders=0,
                     trading_authority='NONE', segment_sha256=seal(canonical(segment)),

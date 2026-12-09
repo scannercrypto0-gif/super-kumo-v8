@@ -32,6 +32,7 @@ def iter_capture_frames(connect, *, monotonic, sleep, stop, record, attempt_hist
     """Yield public messages with transport ownership scoped to iteration."""
     attempts = deque() if attempt_history is None else attempt_history
     failures = 0
+    gap_start = None
     while not stop():
         now = monotonic()
         while attempts and now - attempts[0] >= ATTEMPT_WINDOW_SECONDS:
@@ -43,6 +44,9 @@ def iter_capture_frames(connect, *, monotonic, sleep, stop, record, attempt_hist
             connection = connect(ENDPOINT, timeout=HANDSHAKE_SECONDS)
             started = last_ping = monotonic()
             record('CONNECTED', started)
+            if gap_start is not None:
+                record('RECONNECTED_GAP_UNRESOLVED', {'start': gap_start, 'end': started})
+                gap_start = None
             while not stop():
                 now = monotonic()
                 ping_remaining = PING_DEADLINE_SECONDS - (now - last_ping)
@@ -72,7 +76,10 @@ def iter_capture_frames(connect, *, monotonic, sleep, stop, record, attempt_hist
                 if frame in ('PING', 'TEXT'):
                     failures = 0
         except TransportInterrupted:
-            record('DISCONNECTED_GAP_OPEN', monotonic())
+            disconnected = monotonic()
+            if gap_start is None:
+                gap_start = disconnected
+            record('DISCONNECTED_GAP_OPEN', disconnected)
             if failures >= len(BACKOFF_SECONDS):
                 raise
             delay = BACKOFF_SECONDS[failures]

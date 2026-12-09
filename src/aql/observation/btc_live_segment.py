@@ -144,11 +144,14 @@ def write_segment(root, segment_id, messages, clock, *, history_root):
     _create(normalized_path, derived)
     need(normalized_path.read_bytes() == derived, 'LIVE_NORMALIZED_READBACK')
     opens = sorted(candles)
+    trade_ids = sorted(seen_trades)
     manifest = dict(state='FINALIZED', segment_id=segment_id, source_identity=ENDPOINT,
                     symbol='BTCUSDT', interval='15m', schema='aql.btc-live-segment.v1',
                     raw_sha256=seal(retained), raw_records=len(lines), raw_bytes=len(raw),
                     normalized_sha256=seal(derived), normalized_records=len(normalized),
                     indicator_policy_sha256=POLICY_SHA256,
+                    aggregate_id_discontinuities=[[left, right] for left, right in zip(trade_ids, trade_ids[1:])
+                                                  if right > left + 1],
                     indicators=indicators(candles[key] for key in opens),
                     gaps=[[left + STEP, right] for left, right in zip(opens, opens[1:])
                           if right != left + STEP], completion_status='NOT_ATTESTED')
@@ -179,6 +182,8 @@ def inspect_segment(root, segment_id, *, manifest_sha256=None):
         import pyarrow as pa
 
         decoded = pa.Codec('zstd').decompress(raw, manifest['raw_bytes']).to_pybytes()
-        return 'FINALIZED' if len(decoded.splitlines()) == manifest['raw_records'] else 'CORRUPTED'
+        spool = prefix.with_suffix('.capture.ndjson')
+        return ('FINALIZED' if len(decoded.splitlines()) == manifest['raw_records']
+                and spool.stat().st_size == len(decoded) and spool.read_bytes() == decoded else 'CORRUPTED')
     except (OSError, ValueError, KeyError, TypeError):
         return 'CORRUPTED'
