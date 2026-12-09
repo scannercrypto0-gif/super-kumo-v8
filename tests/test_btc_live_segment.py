@@ -53,3 +53,26 @@ def test_invalid_event_retains_capture_without_finalizing(tmp_path):
     assert json.loads(next(live.glob('*.capture.ndjson')).read_bytes()) == bad
     assert not list(live.glob('*.finalized.json'))
     assert inspect_segment(live, '1' * 32) == 'INTERRUPTED'
+
+
+def test_backup_verify_and_restart(tmp_path):
+    pytest.importorskip('pyarrow')
+    from aql.observation.btc_live_retention import backup_segment, restart_manifest
+
+    live, backup, history = (tmp_path / key for key in ('live', 'backup', 'history'))
+    live.mkdir()
+    backup.mkdir()
+    segment = '2' * 32
+    manifest = write_segment(live, segment, messages(), clock(), history_root=history)
+    pin = seal(canonical(manifest))
+    backup_segment(live, backup, segment, manifest_pin=pin)
+    scope = {segment: pin}
+    args = dict(run_id='new-run', prior_segments=scope, prior_segments_pin=seal(canonical(scope)),
+                started_utc='2026-12-09T00:00:00Z')
+    restart = restart_manifest(backup, **args)
+    assert restart['evidence']['prior_segments'][0]['state'] == 'FINALIZED'
+    assert 'NEW_TRUSTED_CLOCK_SAMPLE_REQUIRED' in restart['limitations']
+    next(backup.glob('*.parquet')).write_bytes(b'corrupted')
+    with pytest.raises(ValueError, match='LIVE_RESTART_SEGMENT_INTEGRITY'):
+        restart_manifest(backup, **args)
+    assert not history.exists()

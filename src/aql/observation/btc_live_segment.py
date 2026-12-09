@@ -4,7 +4,6 @@ import json
 import os
 from pathlib import Path
 import re
-import shutil
 import stat
 
 from aql.observation.btc_live_indicators import POLICY_SHA256, STEP, indicators
@@ -80,7 +79,9 @@ def write_segment(root, segment_id, messages, clock, *, history_root):
          and not history_root.is_relative_to(candidate), 'LIVE_WAREHOUSE_OVERLAP')
     root = _safe_root(candidate)
     need(type(segment_id) is str and SEGMENT_ID.fullmatch(segment_id), 'LIVE_SEGMENT_ID')
-    need(shutil.disk_usage(root).free >= DISK_RESERVE + 4 * MAX_SEGMENT_BYTES, 'LIVE_DISK_RESERVE')
+    from aql.observation.btc_live_retention import verify_destination
+
+    verify_destination(root)
 
     import pyarrow as pa
     import pyarrow.parquet as pq
@@ -126,6 +127,7 @@ def write_segment(root, segment_id, messages, clock, *, history_root):
     raw = b'\n'.join(lines) + b'\n'
     need(prefix.with_suffix('.capture.ndjson').read_bytes() == raw, 'LIVE_CAPTURE_READBACK')
     compressed = pa.Codec('zstd').compress(raw).to_pybytes()
+    need(len(compressed) <= MAX_SEGMENT_BYTES, 'LIVE_COMPRESSED_SEGMENT_LIMIT')
     raw_path = prefix.with_suffix('.ndjson.zst')
     _create(raw_path, compressed)
     retained = raw_path.read_bytes()
@@ -137,6 +139,7 @@ def write_segment(root, segment_id, messages, clock, *, history_root):
     table = pa.Table.from_pydict({key: [row.get(key) for row in normalized] for key in keys})
     pq.write_table(table, sink, compression='zstd')
     derived = sink.getvalue().to_pybytes()
+    need(len(derived) <= MAX_SEGMENT_BYTES, 'LIVE_NORMALIZED_SEGMENT_LIMIT')
     normalized_path = prefix.with_suffix('.parquet')
     _create(normalized_path, derived)
     need(normalized_path.read_bytes() == derived, 'LIVE_NORMALIZED_READBACK')
