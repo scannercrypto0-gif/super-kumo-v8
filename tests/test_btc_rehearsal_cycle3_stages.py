@@ -98,3 +98,23 @@ def test_detached_stage_chain(tmp_path, monkeypatch, drill):
     assert manifest['evidence']['census_sha256'] == outputs['2']
     assert not (staging / 'completion.json').exists()
     assert not (tmp_path / 'unused-owner-path').exists()
+
+    from aql.research import btc_rehearsal_final_stage
+    from aql.research.btc_rehearsal_receipts import publish_unavailable
+
+    before = dict(schema='aql.rehearsal.warehouse-attestation.v1', integration_run_id='fixture',
+                  source_identity='fixture', phase='BEFORE', inventory_sha256=seal(b'fixture'),
+                  inventory_scope_sha256=seal(b'fixture-scope'))
+    after = dict(before, phase='AFTER')
+    final_command = seal(Path(btc_rehearsal_final_stage.__file__).read_bytes())
+    command_pins = dict.fromkeys(STAGES[:-1], command_pin)
+    final_plan = dict(staging=str(staging), run_id='fixture', command_sha256=final_command,
+                      command_pins=command_pins, previous_receipt_sha256=previous, source_identity='fixture',
+                      before=before, after=after, before_sha256=seal(canonical(before)),
+                      after_sha256=seal(canonical(after)))
+    plan_path.write_bytes(canonical(final_plan))
+    terminal = btc_rehearsal_final_stage.execute(plan_path, seal(canonical(final_plan)))
+    publish_unavailable(staging, run_id='fixture', terminal_pin=terminal,
+                        command_pins=command_pins | {STAGES[-1]: final_command})
+    assert json.loads((staging / 'unavailable.json').read_bytes())['status'] == 'UNAVAILABLE'
+    assert not (staging / 'completion.json').exists()

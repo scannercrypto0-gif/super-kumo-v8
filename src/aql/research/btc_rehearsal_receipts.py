@@ -78,12 +78,12 @@ def retain_stage(staging, *, run_id, stage, command, command_pin, previous_pin, 
     return _write(root / f'{index}.receipt.json', canonical(receipt))
 
 
-def _verify_terminal(staging, *, run_id, command_pins, terminal_pin, allow_unavailable):
+def _verify_terminal(staging, *, run_id, command_pins, terminal_pin, allow_unavailable, stages=STAGES):
     root = _root(staging)
-    need(set(command_pins) == set(STAGES), 'REHEARSAL_COMMAND_CENSUS')
+    need(set(command_pins) == set(stages), 'REHEARSAL_COMMAND_CENSUS')
     previous = None
     unavailable = False
-    for index, stage in enumerate(STAGES):
+    for index, stage in enumerate(stages):
         raw = _read(root / f'{index}.receipt.json')
         receipt = json.loads(raw)
         need(type(receipt) is dict, 'REHEARSAL_COMPLETION_REFUSED')
