@@ -28,9 +28,9 @@ def capture_frames(connect, *, monotonic, sleep, stop, record, observe):
         observe(payload)
 
 
-def iter_capture_frames(connect, *, monotonic, sleep, stop, record):
+def iter_capture_frames(connect, *, monotonic, sleep, stop, record, attempt_history=None):
     """Yield public messages with transport ownership scoped to iteration."""
-    attempts = deque()
+    attempts = deque() if attempt_history is None else attempt_history
     failures = 0
     while not stop():
         now = monotonic()

@@ -112,3 +112,85 @@ def test_fixture_transport_writes_and_resumes_without_changing_old_files(tmp_pat
     assert restarted['evidence']['prior_segments'][0]['state'] == 'FINALIZED'
     assert all(path.read_bytes() == expected for path, expected in snapshot.items())
     assert not history.exists()
+
+
+def test_supervisor_rotates_with_fresh_samples_and_stops_on_clock_drift(tmp_path, monkeypatch):
+    from aql.observation import btc_live_supervisor
+    from aql.observation.btc_live_clock import InvalidClock
+
+    captures, measurements = [], []
+
+    def measure(session):
+        measurements.append(session)
+        index = len(measurements) - 1
+        return {'source': 'fixture', 'synchronized': True,
+                'measurement': dict(session=session, utc_ns=index * 1_000_000_000,
+                                    monotonic_ns=index * 1_000_000_000,
+                                    offset_us=0 if index < 2 else 200_000, uncertainty_us=0)}
+
+    def capture(root, **kwargs):
+        captures.append(kwargs)
+        return {'segment_sha256': seal(kwargs['segment_id'].encode())}
+
+    monkeypatch.setattr(btc_live_supervisor, 'capture_session', capture)
+    with pytest.raises(InvalidClock, match='INVALID CLOCK'):
+        btc_live_supervisor._rotate(tmp_path, history_root=tmp_path / 'unused', prior_segments={},
+                                   prior_segments_pin=seal(canonical({})), measure=measure,
+                                   connect=None, utc_ns=None, monotonic_ns=None, sleep=None, stop=lambda: False)
+    assert len(captures) == 2 and len(measurements) == 3 and len(set(measurements)) == 1
+    assert captures[0]['attempt_history'] is captures[1]['attempt_history']
+    assert captures[1]['prior_segments_pin'] == seal(canonical(
+        {captures[0]['segment_id']: seal(captures[0]['segment_id'].encode())}))
+
+
+def test_low_disk_refuses_before_creating_segment(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from aql.observation import btc_live_retention
+
+    root = tmp_path / 'live'
+    root.mkdir()
+    monkeypatch.setattr(btc_live_retention.shutil, 'disk_usage', lambda _: SimpleNamespace(free=0))
+    with pytest.raises(ValueError, match='LIVE_DISK_RESERVE'):
+        write_segment(root, '5' * 32, messages(), clock(), history_root=tmp_path / 'history')
+    assert not list(root.iterdir())
+
+
+def test_write_failure_keeps_raw_spool_and_withholds_finalization(tmp_path, monkeypatch):
+    pytest.importorskip('pyarrow')
+    from aql.observation import btc_live_segment
+
+    root = tmp_path / 'live'
+    root.mkdir()
+    create = btc_live_segment._create
+
+    def fail_parquet(path, raw):
+        if path.suffix == '.parquet':
+            raise OSError('fixture disk failure')
+        create(path, raw)
+
+    monkeypatch.setattr(btc_live_segment, '_create', fail_parquet)
+    with pytest.raises(OSError, match='fixture disk failure'):
+        write_segment(root, '6' * 32, messages(), clock(), history_root=tmp_path / 'history')
+    assert next(root.glob('*.capture.ndjson')).is_file()
+    assert not list(root.glob('*.finalized.json'))
+
+
+def test_nonfinal_and_out_of_order_kline_retained(tmp_path):
+    pytest.importorskip('pyarrow')
+    import pyarrow.parquet as pq
+
+    root = tmp_path / 'live'
+    root.mkdir()
+    events = []
+    for received, (opened, event_time, final) in enumerate(((900_000, 1_799_999, False),
+                                                           (0, 899_999, True))):
+        text = json.dumps(dict(stream='btcusdt@kline_15m', data=dict(
+            e='kline', s='BTCUSDT', E=event_time, k=dict(s='BTCUSDT', i='15m', x=final,
+                t=opened, T=opened + 899_999, h='2', l='1', c='1'))))
+        events.append(dict(text=text, session='fixture', local_receive_utc=received,
+                           local_receive_monotonic=received, processing_time_utc=received))
+    manifest = write_segment(root, '7' * 32, events, clock(), history_root=tmp_path / 'history')
+    normalized = pq.read_table(next(root.glob('*.parquet')))
+    assert normalized['open_ms'].to_pylist() == [900_000, 0]
+    assert normalized['source_confirmed_close'].to_pylist() == [False, True]
+    assert [row['open_ms'] for row in manifest['indicators']] == [0]

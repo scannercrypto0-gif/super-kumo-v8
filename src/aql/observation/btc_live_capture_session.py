@@ -17,7 +17,7 @@ LOG_LIMIT = 1024 * 1024
 
 def capture_session(root, *, history_root, run_id, segment_id, clock_record, clock_record_pin,
                     approved_clock_source, prior_segments, prior_segments_pin, started_utc,
-                    connect, utc_ns, monotonic_ns, sleep, stop):
+                    connect, utc_ns, monotonic_ns, sleep, stop, attempt_history=None):
     """Resume into a fresh bounded segment from independently pinned clock evidence.
 
     The caller obtains and authenticates the clock record out of band. The
@@ -69,7 +69,8 @@ def capture_session(root, *, history_root, run_id, segment_id, clock_record, clo
                            local_receive_monotonic=monotonic, processing_time_utc=utc_ns())
 
         with closing(iter_capture_frames(connect, monotonic=lambda: monotonic_ns() / 1_000_000_000,
-                                         sleep=sleep, stop=expired, record=record)) as frames:
+                                         sleep=sleep, stop=expired, record=record,
+                                         attempt_history=attempt_history)) as frames:
             segment = write_segment(root, segment_id, messages(frames), clock, history_root=history)
     manifest = dict(resumed, status='OBSERVATION_RETAINED', completion_status='NOT_ATTESTED',
                     source=ENDPOINT, holdout_start_ms=HOLDOUT_START_MS, orders=0,
