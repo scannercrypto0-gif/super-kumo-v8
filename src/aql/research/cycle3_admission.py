@@ -33,11 +33,12 @@ def _read_admission(export, pin_file, authority_sha256):
     info = pin_file.lstat()
     need(stat.S_ISREG(info.st_mode) and info.st_nlink == 1, 'CYCLE3_AUTHORITY_PATH')
     with pin_file.open('rb') as handle:
-        raw = handle.read(32769)
-    need(len(raw) <= 32768 and seal(raw) == authority_sha256, 'CYCLE3_AUTHORITY_PIN_MISMATCH')
+        raw = handle.read(4 * 1024 * 1024 + 1)
+    need(len(raw) <= 4 * 1024 * 1024 and seal(raw) == authority_sha256, 'CYCLE3_AUTHORITY_PIN_MISMATCH')
     authority = json.loads(raw)
+    optional = ' decision_evidence' if isinstance(authority, dict) and 'decision_evidence' in authority else ''
     _fields(authority, 'schema source_bytes_sha256 registry_sha256 dataset_id source_version '
-            'query_sha256 symbol interval start_ms end_ms cutoff_ms factory_pins', 'CYCLE3_AUTHORITY_SHAPE')
+            'query_sha256 symbol interval start_ms end_ms cutoff_ms factory_pins' + optional, 'CYCLE3_AUTHORITY_SHAPE')
     need(authority['schema'] == 'aql.cycle3.source-authority.v1'
          and authority['symbol'] == 'BTCUSDT' and authority['interval'] == '15m'
          and all(type(authority[key]) is int for key in ('start_ms', 'end_ms', 'cutoff_ms'))
