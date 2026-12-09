@@ -157,18 +157,21 @@ def _positive(index, plan, root, read_only, snapshot, gate, staged, kwargs, auth
                     opportunity_pin=opportunity_pin, census=census, census_pin=plan['stage_output_pins']['2'])
     strategy = _document(read_only / 'strategy.json', plan['definition_sha256'])
     evaluate_args = dict(evidence, export=snapshot, export_pin=export_pin, definition=strategy)
-    packet = fixture.evaluate_fixture(**evaluate_args) if index == 3 else staged(3)
+    adapter = fixture.evaluate_fixture(**evaluate_args) if index == 3 else staged(3)
+    packet = adapter['factory_packet']
     pin_keys = ('strategy_definition_sha256', 'strategy_plugin_sha256', 'config_sha256',
                 'scanner_policy_sha256', 'scanner_evaluator_code_sha256', 'factory_code_sha256')
     need(authority['factory_pins'] == {key: packet[key] for key in pin_keys},
          'REHEARSAL_POSITIVE_FACTORY_PINS')
     if index == 3:
-        return packet
+        return adapter
     database = root / 'fixture-factory.sqlite'
     if index == 4:
-        return fixture.factory_fixture(packet, database, evaluate_args=evaluate_args)
+        return fixture.factory_fixture(adapter, database, evaluate_args=evaluate_args)
     accepted = staged(4)
-    need(seal(_read(database)) == accepted['db_sha256'], 'REHEARSAL_FIXTURE_FACTORY_DB')
+    need(seal(_read(database)) == accepted['db_sha256']
+         and accepted['offline_service_sha256'] == adapter['offline_service']['sha256'],
+         'REHEARSAL_FIXTURE_FACTORY_DB')
     if index == 5:
         coverage = fixture.reconcile_fixture(**evidence, packet=packet, accepted=accepted)
         need(coverage['status'] == 'PASS' and len(coverage['dispositions']) == census['count'],
@@ -188,6 +191,7 @@ def _positive(index, plan, root, read_only, snapshot, gate, staged, kwargs, auth
                 results=dict(opportunities=census['count'], dispositions=len(coverage['dispositions'])),
                 evidence=dict(census_sha256=evidence['census_pin'], adapter_sha256=plan['stage_output_pins']['3'],
                               factory_sha256=plan['stage_output_pins']['4'],
+                              offline_service_sha256=adapter['offline_service']['sha256'],
                               reconciliation_sha256=plan['stage_output_pins']['5']),
                 limitations=['NO_HISTORICAL_PIT_CLAIM', 'NO_OPERATIONAL_AUTHORITY'])
 

@@ -24,7 +24,7 @@ def test_detached_stage_chain(tmp_path, monkeypatch, request, drill):
     if not checkout:
         pytest.skip('Cross-track fixture requires a separate Track A checkout')
     checkout = Path(checkout).resolve(strict=True)
-    expected = '58a5067b6dc0f77647c3f60d63f1e7dff80b1412'
+    expected = 'c18ba9741a5a96e9c774d2711bb09d7dc3640b37'
     actual = subprocess.run(['git', '-C', str(checkout), 'rev-parse', 'HEAD'], check=True,
                             capture_output=True, text=True).stdout.strip()
     assert actual == expected, 'Track A fixture checkout differs from the reviewed dependency'
@@ -238,11 +238,14 @@ def test_detached_stage_chain(tmp_path, monkeypatch, request, drill):
     manifest = json.loads((staging / '6.output.json').read_bytes())
     reconciliation = json.loads((staging / '5.output.json').read_bytes())
     if mode == 'POSITIVE_FIXTURE':
-        packet = json.loads((staging / '3.output.json').read_bytes())
+        adapter = json.loads((staging / '3.output.json').read_bytes())
+        packet = adapter['factory_packet']
+        assert adapter['offline_service']['payload']['unique_feature_computations'] > 0
         signals = packet['scanner_signal_batch']['payload']['signal_counts']
         assert signals['UNKNOWN'] < 2880
         accepted = json.loads((staging / '4.output.json').read_bytes())
         assert accepted['result']['factory_report_sha256']
+        assert manifest['evidence']['offline_service_sha256'] == accepted['offline_service_sha256']
         assert reconciliation['status'] == 'PASS' and len(reconciliation['dispositions']) == 2880
         assert manifest['status'] == 'PASS' and manifest['results']['opportunities'] == 2880
         assert manifest['evidence']['factory_sha256'] == outputs['4']
