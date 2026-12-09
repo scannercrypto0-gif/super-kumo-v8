@@ -4,7 +4,7 @@ from datetime import datetime
 from pathlib import Path
 
 from aql.research.cycle3_admission import _read_admission
-from aql.research.cycle3_census import SAFETY, STEP, _fields, _sealed, produce, reconcile
+from aql.research.cycle3_census import SAFETY, STEP, _sealed
 from aql.warehouse.storage import canonical, need, seal
 from tools.scanner_strategy_f import research_strategy_plugin as scanner
 
@@ -13,7 +13,7 @@ def _digest(document):
     return seal(canonical(document))
 
 
-def _rederive(export, pin_file, authority_sha256, definition, census=None):
+def _rederive(export, pin_file, authority_sha256, definition):
     query, authority = _read_admission(export, pin_file, authority_sha256)
     plugin = scanner.register_strategy_plugin(
         definition, config_digest=scanner.manual_config_digest(definition))
@@ -37,9 +37,6 @@ def _rederive(export, pin_file, authority_sha256, definition, census=None):
                 start_ms=query['start_ms'], end_ms=query['end_exclusive_ms'],
                 cutoff_ms=query['decision_cutoff_ms'], strategy=strategy,
                 adapter_sha256=seal(Path(__file__).read_bytes()))
-    if 'decision_evidence' in authority:
-        return _evaluate_admitted(query, authority['decision_evidence'], plan, definition, census)
-    need(census is None, 'CYCLE3_CENSUS_WITHOUT_AUTHORITY')
     # The detached export contract sets historical_known_at_ms to None.
     # No candidate with this shape is submitted for evaluation or scoring.
     rows = []
@@ -55,86 +52,9 @@ def _rederive(export, pin_file, authority_sha256, definition, census=None):
                 decision_points=rows, plugin_batch_sha256=None)
 
 
-def run_adapter(export, pin_file, *, authority_sha256, definition, census=None):
+def run_adapter(export, pin_file, *, authority_sha256, definition):
     """Produce a deterministic withheld-evaluation receipt for detached evidence."""
-    return _rederive(export, pin_file, authority_sha256, definition, census)
-
-
-def _evaluate_admitted(query, evidence, plan, definition, census):
-    _fields(evidence, 'source opportunity_definition census_sha256', 'CYCLE3_WITNESS_SHAPE')
-    source = evidence['source']
-    opportunity_definition = evidence['opportunity_definition']
-    source_pin, definition_pin = _digest(source), _digest(opportunity_definition)
-    census_pin = evidence['census_sha256']
-    _sealed(census, census_pin)
-    need(census == produce(source, source_pin, opportunity_definition, definition_pin),
-         'CYCLE3_CENSUS_DRIFT')
-    bars = query['bars']
-    need(source['source_identity'] == query['dataset_id']
-         and source['source_version'] == str(query['version'])
-         and opportunity_definition['warmup_start_ms'] == query['start_ms']
-         and opportunity_definition['end_ms'] == query['end_exclusive_ms']
-         and opportunity_definition['end_ms'] + opportunity_definition['decision_delay_ms']
-         <= query['decision_cutoff_ms'], 'CYCLE3_WITNESS_SCOPE')
-    witnessed = {row['open_ms']: row for row in source['candles']}
-    by_open = {row['bar_open_ms']: row for row in bars}
-    need(all(opened in by_open and row['observation_sha256'] == by_open[opened]['bar_checksum']
-             and row['event_time'] == by_open[opened]['bar_close_ms']
-             and (row['available_at'] is None or row['available_at'] >= opened + STEP)
-             for opened, row in witnessed.items()), 'CYCLE3_WITNESS_BINDING')
-
-    excluded = {row['open_ms']: row['reason'] for row in census['exclusions']}
-    runs, contiguous = [], []
-    points = []
-    for bar in bars:
-        opened = bar['bar_open_ms']
-        witness = witnessed.get(opened)
-        available = witness['available_at'] if witness else None
-        reason = excluded.get(opened)
-        cutoff = opened + STEP + opportunity_definition['decision_delay_ms']
-        if reason is None or reason == 'WARMUP_EXCLUDED':
-            contiguous.append(bar)
-        else:
-            if contiguous:
-                runs.append(contiguous)
-                contiguous = []
-        if opened >= opportunity_definition['start_ms']:
-            points.append(dict(open_ms=opened, event_time=bar['bar_close_ms'],
-                               decision_cutoff=cutoff, available_at=available,
-                               observation_sha256=bar['bar_checksum'],
-                               disposition='UNAVAILABLE' if reason else 'EVALUATED',
-                               reason=('HISTORICAL_KNOWN_AT_MS_UNSET' if available is None else reason)))
-    if contiguous:
-        runs.append(contiguous)
-    plugin_definition = scanner._definition(definition)
-    states = {closed: signal for run in runs for closed, signal in scanner._eval_strategy(plugin_definition, run)}
-    signals = [dict(opportunity_id=row['opportunity_id'], state=states[row['event_time']])
-               for row in census['opportunities']]
-    batch_pin = _digest(signals)
-    decisions = [dict(opportunity_id=row['opportunity_id'],
-                      disposition='DEFERRED' if row['state'] == 'UNKNOWN' else 'ACCEPTED',
-                      reason='STRATEGY_CONTEXT_UNAVAILABLE' if row['state'] == 'UNKNOWN' else 'SIGNAL_EVALUATED',
-                      evidence_sha256=batch_pin) for row in signals]
-    coverage = reconcile(census, census_pin, source=source, source_pin=source_pin,
-                         definition=opportunity_definition, definition_pin=definition_pin, decisions=decisions)
-    plan = dict(plan, census_sha256=census_pin, evaluation_start_ms=opportunity_definition['start_ms'])
-    status = 'UNAVAILABLE' if not signals else 'PARTIAL' if (
-        coverage['status'] != 'PASS' or any(row['state'] == 'UNKNOWN' for row in signals)) else 'PASS'
-    return dict(schema='aql.cycle3.adapter-receipt.v1', **SAFETY, plan=plan,
-                run_identity_sha256=_digest(plan), status=status,
-                source_evidence_class=source['evidence_class'], decision_points=points,
-                plugin_batch_sha256=batch_pin, signal_batch=signals, reconciliation=coverage)
-
-
-def verify_admitted_handoff(receipt, export, pin_file, *, authority_sha256, definition, census):
-    """Read independent evidence again and validate the causal signal handoff."""
-    expected = _rederive(export, pin_file, authority_sha256, definition, census)
-    need(receipt == expected, 'CYCLE3_ADAPTER_RECEIPT_MISMATCH')
-    return dict(schema='aql.cycle3.factory-admission.v1', **SAFETY,
-                adapter_receipt_sha256=_digest(expected), authority_sha256=authority_sha256,
-                status=expected['status'], census_sha256=expected['plan']['census_sha256'],
-                plugin_batch_sha256=expected['plugin_batch_sha256'],
-                disposition='VERIFIED_RESEARCH_SIGNALS' if expected['signal_batch'] else 'REFUSE_EVALUATION')
+    return _rederive(export, pin_file, authority_sha256, definition)
 
 
 def verify_unavailable_handoff(receipt, export, pin_file, *, authority_sha256, definition):
@@ -153,17 +73,19 @@ def research_run_manifest(receipt, refusal, *, run_id, started_utc, ended_utc):
     need(all(time.utcoffset() is not None and not time.utcoffset().total_seconds()
              for time in times) and times[0] <= times[1]
          and type(run_id) is str and bool(run_id.strip()), 'CYCLE3_MANIFEST_IDENTITY')
-    need(refusal.get('adapter_receipt_sha256') == _digest(receipt)
-         and refusal.get('status') == receipt.get('status')
-         and receipt['status'] in ('UNAVAILABLE', 'PARTIAL', 'PASS'),
-         'CYCLE3_MANIFEST_EVIDENCE')
+    need(receipt.get('schema') == 'aql.cycle3.adapter-receipt.v1'
+         and refusal.get('schema') == 'aql.cycle3.factory-refusal.v1'
+         and refusal.get('disposition') == 'REFUSE_EVALUATION'
+         and refusal.get('authority_sha256') == receipt['plan']['authority_sha256']
+         and refusal.get('adapter_receipt_sha256') == _digest(receipt)
+         and refusal.get('status') == receipt.get('status') == 'UNAVAILABLE'
+         and receipt.get('plugin_batch_sha256') is None, 'CYCLE3_MANIFEST_EVIDENCE')
     points = receipt['decision_points']
-    count = sum(row['reason'] == 'HISTORICAL_KNOWN_AT_MS_UNSET' for row in points)
-    reconciliation = receipt.get('reconciliation')
-    dispositions = reconciliation['dispositions'] if reconciliation else None
-    results = dict(opportunities=len(dispositions) if dispositions is not None else None)
-    for label in ('accepted', 'rejected', 'deferred', 'unresolved'):
-        results[label] = sum(row['disposition'] == label.upper() for row in dispositions) if dispositions is not None else None
+    need(all(row['disposition'] == 'UNAVAILABLE' and row['available_at'] is None
+             and row['reason'] == 'HISTORICAL_KNOWN_AT_MS_UNSET' for row in points),
+         'CYCLE3_MANIFEST_DECISION_EVIDENCE')
+    count = len(points)
+    results = dict(opportunities=None, accepted=None, rejected=None, deferred=None, unresolved=None)
     return dict(schema='aql.research-run-manifest.v1', **SAFETY, run_id=run_id,
                 started_utc=started_utc, ended_utc=ended_utc, status=receipt['status'],
                 test_conditions=receipt['plan']['strategy'] | {'interval': '15m'},
@@ -176,7 +98,8 @@ def research_run_manifest(receipt, refusal, *, run_id, started_utc, ended_utc):
                                                 factory_sha256=_digest(refusal)),
                 limitations=dict(historical_known_at_ms_unset_count=count,
                                  decision_point_count=len(points),
-                                 historical_known_at_ms_unset_share=count / len(points) if points else None))
+                                 historical_known_at_ms_unset_share=1.0 if count else None,
+                                 reason_counts={'HISTORICAL_KNOWN_AT_MS_UNSET': count}))
 
 
 def aggregate_manifests(manifests):

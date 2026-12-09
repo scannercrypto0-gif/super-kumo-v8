@@ -36,9 +36,8 @@ def _read_admission(export, pin_file, authority_sha256):
         raw = handle.read(4 * 1024 * 1024 + 1)
     need(len(raw) <= 4 * 1024 * 1024 and seal(raw) == authority_sha256, 'CYCLE3_AUTHORITY_PIN_MISMATCH')
     authority = json.loads(raw)
-    optional = ' decision_evidence' if isinstance(authority, dict) and 'decision_evidence' in authority else ''
     _fields(authority, 'schema source_bytes_sha256 registry_sha256 dataset_id source_version '
-            'query_sha256 symbol interval start_ms end_ms cutoff_ms factory_pins' + optional, 'CYCLE3_AUTHORITY_SHAPE')
+            'query_sha256 symbol interval start_ms end_ms cutoff_ms factory_pins', 'CYCLE3_AUTHORITY_SHAPE')
     need(authority['schema'] == 'aql.cycle3.source-authority.v1'
          and authority['symbol'] == 'BTCUSDT' and authority['interval'] == '15m'
          and all(type(authority[key]) is int for key in ('start_ms', 'end_ms', 'cutoff_ms'))
@@ -55,16 +54,8 @@ def _read_admission(export, pin_file, authority_sha256):
 
 
 def verify_factory_handoff(packet, export, pin_file, *, authority_sha256):
-    """Apply independent custody checks before the existing Factory verifier."""
-    from research_wp_r0.aql_factory_h_generic_signal_adapter_v1 import _verified
-
-    query, authority = _read_admission(export, pin_file, authority_sha256)
-    pins = authority['factory_pins']
-    fields = ('strategy_definition_sha256 strategy_plugin_sha256 config_sha256 '
-              'scanner_policy_sha256 scanner_evaluator_code_sha256 factory_code_sha256')
-    _fields(pins, fields, 'CYCLE3_FACTORY_PINS')
+    """Refuse economic evaluation for a verified detached retrospective export."""
+    query, _ = _read_admission(export, pin_file, authority_sha256)
     need(type(packet) is dict and packet.get('core_query') == query,
          'CYCLE3_FACTORY_SOURCE_MISMATCH')
-    need(all(type(pin) is str and HEX.fullmatch(pin) and packet.get(key) == pin
-             for key, pin in pins.items()), 'CYCLE3_FACTORY_PIN_MISMATCH')
-    return _verified(packet)
+    raise ValueError('CYCLE3_FACTORY_NO_VERIFIED_DECISION_TIME_AVAILABILITY')
