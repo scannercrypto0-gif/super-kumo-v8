@@ -73,12 +73,14 @@ def test_detached_window_adapter_factory_and_manifest(evidence):
     from tools.scanner_strategy_f import research_strategy_plugin as scanner
 
     export, path, _, query = evidence
-    definition = json.loads(Path('tools/strategy_service_offline/fixtures/strategies.json')
-                            .read_bytes())[0]['payload']['definition']
+    fixture_strategy = json.loads(Path('tools/strategy_service_offline/fixtures/strategies.json')
+                                  .read_bytes())[0]['payload']
+    definition = fixture_strategy['definition']
     plugin = scanner.register_strategy_plugin(
         definition, config_digest=scanner.manual_config_digest(definition))
     policy = scanner.research_signal_policy(source_class='OWNER_LOCAL_RECOVERY_DIAGNOSTIC')
     authority = json.loads(path.read_bytes())
+    authority['strategy_dna'] = fixture_strategy['dna']
     authority['factory_pins'] = dict(
         strategy_definition_sha256=plugin['payload']['definition_digest'],
         strategy_plugin_sha256=plugin['sha256'], config_sha256=plugin['payload']['config_digest'],
@@ -112,6 +114,10 @@ def test_detached_window_adapter_factory_and_manifest(evidence):
                                           historical_known_at_ms_unset_share=1.0,
                                           reason_counts={'HISTORICAL_KNOWN_AT_MS_UNSET': 1})
     assert manifest['results']['opportunities'] is None
+    assert manifest['test_conditions']['dna_sha256'] == fixture_strategy['dna']['digest']
+    assert manifest['market_conditions']['classification'] == 'RETROSPECTIVE_NON_PIT'
+    assert manifest['market_conditions']['trend']['value'] == 0
+    assert manifest['market_conditions']['volatility']['value'] > 0
     receipt['decision_points'][0]['available_at'] = query['bars'][0]['bar_close_ms']
     with pytest.raises(ValueError, match='CYCLE3_ADAPTER_RECEIPT_MISMATCH'):
         verify_unavailable_handoff(receipt, export, path, **args)

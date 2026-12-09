@@ -68,6 +68,18 @@ def reconcile_detached_census(export, pin_file, *, authority_sha256, opportunity
                 exclusions=census['exclusions'], definition_sha256=opportunity_pin)
 
 
+def _retrospective_context(bars):
+    """Summarize the detached window after the fact; never admit an input."""
+    unavailable = {'status': 'UNAVAILABLE', 'reason': 'NO_APPROVED_REGIME_CLASSIFIER'}
+    first, last = bars[0]['close'], bars[-1]['close']
+    liquidity = {'status': 'UNAVAILABLE', 'reason': 'NO_ORDER_BOOK_OR_EXECUTION_EVIDENCE'}
+    return dict(classification='RETROSPECTIVE_NON_PIT', regime=unavailable,
+                trend={'measure': 'WINDOW_CLOSE_CHANGE', 'value': last - first},
+                volatility={'measure': 'WINDOW_HIGH_LOW_RANGE', 'value': max(
+                    row['high'] for row in bars) - min(row['low'] for row in bars)},
+                liquidity_context=liquidity)
+
+
 def _rederive(export, pin_file, authority_sha256, definition, census, census_pin, opportunity_file, opportunity_pin):
     query, authority = _read_admission(export, pin_file, authority_sha256)
     opportunity_definition = _opportunity_definition(opportunity_file, opportunity_pin, query)
@@ -92,6 +104,8 @@ def _rederive(export, pin_file, authority_sha256, definition, census, census_pin
         validated = StrategyDNAV2.from_json(canonical(dna).decode('utf-8'),
                                             v1_definition=scanner._definition(definition),
                                             expected_digest=dna['digest'])
+        need(all(validated.spec[key] == config[key] for key in ('strategy_id', 'strategy_version')),
+             'CYCLE3_DNA_IDENTITY')
         strategy['dna_sha256'] = validated.digest
         strategy['dna_unavailability_reason'] = None
     else:
@@ -125,7 +139,8 @@ def _rederive(export, pin_file, authority_sha256, definition, census, census_pin
     return dict(schema='aql.cycle3.adapter-receipt.v1', **SAFETY, plan=plan,
                 run_identity_sha256=_digest(plan), status='UNAVAILABLE',
                 source_evidence_class='RETROSPECTIVE_NON_PIT',
-                decision_points=rows, plugin_batch_sha256=None)
+                decision_points=rows, plugin_batch_sha256=None,
+                retrospective_market_context=_retrospective_context(query['bars']))
 
 
 def run_adapter(export, pin_file, *, authority_sha256, definition, census, census_pin, opportunity_file, opportunity_pin):
@@ -171,8 +186,7 @@ def research_run_manifest(receipt, refusal, *, run_id, started_utc, ended_utc):
     return dict(schema='aql.research-run-manifest.v1', **SAFETY, run_id=run_id,
                 started_utc=started_utc, ended_utc=ended_utc, status=receipt['status'],
                 test_conditions=receipt['plan']['strategy'] | {'interval': '15m'},
-                market_conditions={key: {'status': 'UNAVAILABLE', 'reason': 'NO_APPROVED_MARKET_CONTEXT'}
-                                   for key in ('regime', 'volatility', 'trend', 'liquidity_context')},
+                market_conditions=receipt['retrospective_market_context'],
                 data_conditions=dict(window=[receipt['plan']['start_ms'], receipt['plan']['end_ms']],
                                      source=receipt['source_evidence_class'], availability='UNAVAILABLE',
                                      warmup_window=receipt['plan']['warmup'],
