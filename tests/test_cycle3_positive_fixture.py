@@ -41,6 +41,9 @@ def test_synthetic_native15m_offline_admission_plugin_and_factory(tmp_path):
     database = tmp_path / 'factory.sqlite'
     accepted = factory_fixture(adapter, database, evaluate_args=args)
     reconciliation = reconcile_fixture(**evidence, packet=packet, accepted=accepted, database=database)
+    with pytest.raises(ValueError, match='CYCLE3_FACTORY_PACKET_PIN'):
+        reconcile_fixture(**evidence, packet=packet | {'config_sha256': '0' * 64},
+                          accepted=accepted, database=database)
     retained = reconciliation['retained_engine_evidence']
     assert reconcile_fixture(**evidence, packet=packet, accepted=accepted, database=database,
                              retained_evidence=retained) == reconciliation

@@ -162,6 +162,8 @@ def factory_fixture(adapter, database, *, evaluate_args):
 
 
 def _factory_readback(database, packet, accepted):
+    need(factory_seal({key: value for key, value in packet.items() if key != 'sha256'}) == packet,
+         'CYCLE3_FACTORY_PACKET_PIN')
     database = Path(database).absolute()
     for component in (database, *database.parents):
         info = component.lstat()
