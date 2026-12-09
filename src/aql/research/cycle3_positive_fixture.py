@@ -4,7 +4,10 @@ This route requires exact generator bytes and has no input for a real witness
 or Warehouse root. The Factory query still carries no historical PIT claim.
 """
 
+from contextlib import closing
 import json
+import sqlite3
+import stat
 from pathlib import Path
 
 from aql.research.cycle3_census import SAFETY, STEP, _sealed, produce, reconcile
@@ -12,6 +15,7 @@ from aql.research.cycle3_offline import _opportunity_definition
 from aql.warehouse.storage import canonical, need, seal
 from research_wp_r0 import aql_factory_h_generic_signal_adapter_v1 as factory
 from research_wp_r0.aql_factory_e_research_results_store_v1 import migrate_store_v2
+from research_wp_r0.aql_factory_h_research_package_v1 import TABLE
 from research_wp_r0.aql_warehouse_research_export_v1 import query_export
 from research_wp_r0.strategy_dna_v2 import StrategyDNAV2
 from tools.scanner_strategy_b.native15m import _source_windows, native_15m_policy, scan_native15m
@@ -157,25 +161,71 @@ def factory_fixture(adapter, database, *, evaluate_args):
                 packet_sha256=packet['sha256'], offline_service_sha256=adapter['offline_service']['sha256'], result=result, db_sha256=seal(database.read_bytes()))
 
 
+def _factory_readback(database, packet, accepted):
+    database = Path(database).absolute()
+    for component in (database, *database.parents):
+        info = component.lstat()
+        need(not stat.S_ISLNK(info.st_mode) and not getattr(info, 'st_file_attributes', 0) & 0x400,
+             'CYCLE3_FACTORY_READBACK_PATH')
+    info = database.lstat()
+    need(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_size <= 16 * 1024 * 1024
+         and seal(database.read_bytes()) == accepted['db_sha256'], 'CYCLE3_FACTORY_DATABASE_PIN')
+    result = accepted['result']
+    body = {key: value for key, value in result.items() if key != 'receipt_sha256'}
+    need(factory_seal(body)['sha256'] == result['receipt_sha256'], 'CYCLE3_FACTORY_RESULT_PIN')
+    with closing(sqlite3.connect(database.as_uri() + '?mode=ro&immutable=1', uri=True)) as connection:
+        stored = connection.execute(
+            f'SELECT canonical_sha256, document, immutable FROM {TABLE} WHERE experiment_id = ?',
+            (packet['experiment_id'],)).fetchone()
+    need(stored is not None and stored[2] == 1, 'CYCLE3_FACTORY_PACKAGE_MISSING')
+    package = json.loads(stored[1])
+    ledger, report = package['trade_event_ledger'], package['factory_report']
+    for artifact, pin in ((package, result['package_sha256']), (ledger, result['trade_ledger_sha256']),
+                          (report, result['factory_report_sha256'])):
+        need(factory_seal({key: value for key, value in artifact.items() if key != 'sha256'}) == artifact
+             and artifact['sha256'] == pin, 'CYCLE3_FACTORY_PACKAGE_PIN')
+    batch = plugin.verify_factory_signal_batch(packet['scanner_signal_batch'])
+    need(stored[0] == package['sha256'] and result['input_sha256'] == package['input_sha256'] == packet['sha256']
+         and result['scanner_batch_sha256'] == ledger['scanner_receipt_sha256'] == batch.sha256
+         and report['ledger_sha256'] == ledger['sha256'], 'CYCLE3_FACTORY_READBACK_BINDING')
+    return batch.data['events'], ledger['events']
+
+
 def reconcile_fixture(*, query, source, opportunity_file, opportunity_pin, census, census_pin,
-                      packet, accepted):
+                      packet, accepted, database, retained_evidence=None):
     need(accepted['packet_sha256'] == packet['sha256'] and accepted['status'] == 'PASS',
          'CYCLE3_FIXTURE_FACTORY_BINDING')
     definition = _opportunity_definition(opportunity_file, opportunity_pin, query)
-    events = {event['bar_open_ms']: event for event in packet['scanner_signal_batch']['payload']['events']}
-    decisions, objects = [], {}
+    scanner_rows, factory_rows = _factory_readback(database, packet, accepted)
+    scanner_events = {event['bar_open_ms']: event for event in scanner_rows}
+    factory_events = {event['bar_open_ms']: event for event in factory_rows}
+    decisions, objects, anchors = [], {}, {}
     for row in census['opportunities']:
-        event = events[row['open_ms']]
-        disposition = 'REJECTED' if event['signal_state'] == 'UNKNOWN' else 'ACCEPTED'
+        opened, identity = row['open_ms'], row['opportunity_id']
+        event, factory_event = scanner_events[opened], factory_events[opened]
+        need(factory_event['scanner_event_sha256'] == event['event_sha256']
+             and factory_event['signal_state'] == event['signal_state']
+             and event['source_observed'] is True and factory_event['source_observed'] is True,
+             'CYCLE3_ENGINE_DELIVERY_BINDING')
+        anchor = dict(scanner_event_sha256=event['event_sha256'],
+                      factory_event_sha256=seal(canonical(factory_event)),
+                      factory_result_sha256=accepted['result']['receipt_sha256'])
+        anchors[identity] = anchor
+        disposition = 'REJECTED' if factory_event['signal_state'] == 'UNKNOWN' else 'ACCEPTED'
         reason = 'FIXTURE_INDICATOR_WARMUP' if disposition == 'REJECTED' else 'FIXTURE_SIGNAL_EVALUATED'
-        delivery = canonical(dict(schema='aql.cycle3.delivery-evidence.v1', opportunity_id=row['opportunity_id'],
-                                  observation_sha256=row['observation_sha256'], decision_cutoff=row['decision_cutoff']))
+        delivery = canonical(dict(schema='aql.cycle3.delivery-evidence.v2', opportunity_id=identity,
+                                  observation_sha256=row['observation_sha256'], decision_cutoff=row['decision_cutoff'],
+                                  engine=anchor))
         delivery_pin = seal(delivery)
-        decision = dict(opportunity_id=row['opportunity_id'], disposition=disposition, reason=reason)
+        decision = dict(opportunity_id=identity, disposition=disposition, reason=reason)
         raw = canonical(dict(decision, schema='aql.cycle3.decision-evidence.v1', delivery_sha256=delivery_pin))
         decision_pin = seal(raw)
         decisions.append(dict(decision, evidence_sha256=decision_pin))
         objects.update({delivery_pin: delivery, decision_pin: raw})
-    return reconcile(census, census_pin, source=source, source_pin=seal(canonical(source)),
-                     definition=definition, definition_pin=opportunity_pin, decisions=decisions,
-                     evidence_objects=objects)
+    evidence = dict(decisions=decisions, objects={pin: json.loads(raw) for pin, raw in objects.items()})
+    if retained_evidence is not None:
+        need(retained_evidence == evidence, 'CYCLE3_RETAINED_ENGINE_EVIDENCE')
+    result = reconcile(census, census_pin, source=source, source_pin=seal(canonical(source)),
+                       definition=definition, definition_pin=opportunity_pin, decisions=decisions,
+                       evidence_objects=objects, engine_deliveries=anchors)
+    return dict(result, retained_engine_evidence=evidence)

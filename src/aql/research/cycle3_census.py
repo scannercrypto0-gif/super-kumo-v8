@@ -101,7 +101,7 @@ def produce(source, source_pin, definition, definition_pin):
                 count=len(ids), population_sha256=seal(canonical(ids)), exclusions=exclusions)
 
 
-def reconcile(census, census_pin, *, source, source_pin, definition, definition_pin, decisions, evidence_objects=None):
+def reconcile(census, census_pin, *, source, source_pin, definition, definition_pin, decisions, evidence_objects=None, engine_deliveries=None):
     """Reproduce the independently pinned population and account for every ID."""
     _sealed(census, census_pin)
     need(census == produce(source, source_pin, definition, definition_pin), 'CYCLE3_CENSUS_DRIFT')
@@ -133,10 +133,13 @@ def reconcile(census, census_pin, *, source, source_pin, definition, definition_
         need(type(delivery_raw) is bytes and seal(delivery_raw) == delivery_pin, 'CYCLE3_DELIVERY_BYTES')
         delivery = json.loads(delivery_raw)
         opportunity = by_id[identity]
-        need(delivery == dict(schema='aql.cycle3.delivery-evidence.v1', opportunity_id=identity,
-                              observation_sha256=opportunity['observation_sha256'],
-                              decision_cutoff=opportunity['decision_cutoff']),
-             'CYCLE3_DELIVERY_EVIDENCE')
+        expected = dict(schema='aql.cycle3.delivery-evidence.v1', opportunity_id=identity,
+                        observation_sha256=opportunity['observation_sha256'],
+                        decision_cutoff=opportunity['decision_cutoff'])
+        if engine_deliveries is not None:
+            need(identity in engine_deliveries, 'CYCLE3_ENGINE_DELIVERY_MISSING')
+            expected.update(schema='aql.cycle3.delivery-evidence.v2', engine=engine_deliveries[identity])
+        need(delivery == expected, 'CYCLE3_DELIVERY_EVIDENCE')
         seen[identity] = row
     rows = [
         seen.get(identity) or dict(opportunity_id=identity, disposition='UNRESOLVED',

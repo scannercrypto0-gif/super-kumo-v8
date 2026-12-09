@@ -38,8 +38,18 @@ def test_synthetic_native15m_offline_admission_plugin_and_factory(tmp_path):
     assert sum(counts.values()) == 40 and counts['UNKNOWN'] < 40
     with pytest.raises(ValueError, match='FACTORY_SUBSTITUTION'):
         factory_fixture(adapter | {'factory_packet': packet | {'sha256': '0' * 64}}, tmp_path / 'refused.sqlite', evaluate_args=args)
-    accepted = factory_fixture(adapter, tmp_path / 'factory.sqlite', evaluate_args=args)
-    reconciliation = reconcile_fixture(**evidence, packet=packet, accepted=accepted)
+    database = tmp_path / 'factory.sqlite'
+    accepted = factory_fixture(adapter, database, evaluate_args=args)
+    reconciliation = reconcile_fixture(**evidence, packet=packet, accepted=accepted, database=database)
+    retained = reconciliation['retained_engine_evidence']
+    assert reconcile_fixture(**evidence, packet=packet, accepted=accepted, database=database,
+                             retained_evidence=retained) == reconciliation
+    altered = json.loads(canonical(retained))
+    delivery = next(value for value in altered['objects'].values() if 'engine' in value)
+    delivery['engine']['factory_event_sha256'] = '0' * 64
+    with pytest.raises(ValueError, match='CYCLE3_RETAINED_ENGINE_EVIDENCE'):
+        reconcile_fixture(**evidence, packet=packet, accepted=accepted, database=database,
+                          retained_evidence=altered)
     assert accepted['result']['factory_report_sha256']
     assert accepted['offline_service_sha256'] == adapter['offline_service']['sha256']
     assert reconciliation['status'] == 'PASS'
