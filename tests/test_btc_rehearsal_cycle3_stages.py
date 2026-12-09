@@ -14,13 +14,21 @@ from aql.warehouse.storage import canonical, seal
 
 
 @pytest.mark.parametrize('drill', ('linked', 'wrong-command', 'wrong-strategy', 'tampered-output', 'missing-snapshot', 'wrong-cutoff', 'tampered-ledger', 'duplicate-census', 'extra-census',
-                                    'interrupted-after-factory'))
-def test_detached_stage_chain(tmp_path, monkeypatch, drill):
+                                    'interrupted-after-factory', 'warmup', 'warmup-projection-substitution', 'wrong-source-scope', 'corrupt-snapshot'))
+def test_detached_stage_chain(tmp_path, monkeypatch, request, drill):
     import aql.research
 
-    checkout = os.getenv('AQL_CYCLE3_FIXTURE_CHECKOUT')
+    checkout = request.config.getoption('--cycle3-checkout') or os.getenv('AQL_CYCLE3_FIXTURE_CHECKOUT')
     if not checkout:
         pytest.skip('Cross-track fixture requires a separate Track A checkout')
+    checkout = Path(checkout).resolve(strict=True)
+    expected = '87c935f370cd91d5b3234bfbf8b0916bc7710e22'
+    actual = subprocess.run(['git', '-C', str(checkout), 'rev-parse', 'HEAD'], check=True,
+                            capture_output=True, text=True).stdout.strip()
+    assert actual == expected, 'Track A fixture checkout differs from the reviewed dependency'
+    dirty = subprocess.run(['git', '-C', str(checkout), 'status', '--porcelain', '--untracked-files=all'],
+                           check=True, capture_output=True).stdout
+    assert not dirty, 'Track A fixture checkout must be clean'
     monkeypatch.setattr(aql.research, '__path__', [*aql.research.__path__,
                         str(Path(checkout) / 'src/aql/research')])
     from aql.research import btc_rehearsal_cycle3_stages, cycle3_offline
@@ -36,25 +44,33 @@ def test_detached_stage_chain(tmp_path, monkeypatch, drill):
     def sealed(body, field):
         return dict(body, **{field: digest(body)})
 
-    start, end = 0, 30 * 86_400_000
+    warmup = 0
+    start = 86_400_000 if drill.startswith('warmup') else 0
+    end = start + 30 * 86_400_000
     cutoff = end + 1
     registry = sealed(dict(schema='aql.warehouse.registry-snapshot.v1',
                            source_class='RETROSPECTIVE_NON_PIT', trading_authority='NONE',
-                           covered_intervals=[[start, end]]), 'snapshot_sha256')
+                           covered_intervals=[[warmup, end]]), 'snapshot_sha256')
     bars = [sealed(dict(schema='aql.research.finalized-timeframe.v1',
                         source_class='RETROSPECTIVE_NON_PIT', symbol='BTCUSDT', interval='15m',
                         open_ms=opened, close_exclusive_ms=opened + 900_000, available_at_ms=cutoff,
                         constituent_count=15, constituent_sha256=['a' * 64] * 15,
                         trading_authority='NONE', pit_oos='NOT_ATTESTED',
                         o='1', h='1', l='1', c='1', v='1'), 'sha256')
-            for opened in range(start, end, 900_000)]
+            for opened in range(warmup, end, 900_000)]
     export = snapshot / 'snapshot.json'
-    export.write_bytes(canonical(dict(bars=bars, registry=registry,
-                                     requested_window=[start, end], cutoff_ms=cutoff)))
+    full = dict(bars=bars, registry=registry, requested_window=[warmup, end], cutoff_ms=cutoff)
+    export.write_bytes(canonical(full))
     export_pin = seal(export.read_bytes())
-    query = query_export(export, expected_sha256=export_pin, max_end_ms=1795392000000)
+    evaluation = export
+    if start > warmup:
+        evaluation = snapshot / 'evaluation.json'
+        evaluation.write_bytes(canonical(dict(full, requested_window=[start, end],
+                                              bars=[bar for bar in bars if bar['open_ms'] >= start])))
+    evaluation_pin = seal(evaluation.read_bytes())
+    query = query_export(evaluation, expected_sha256=evaluation_pin, max_end_ms=1795392000000)
     ledger = canonical(dict(schema='aql.warehouse.gap-registry.v1', interval='1m',
-                            symbol='BTCUSDT', start_ms=start, end_ms=end, gaps=[],
+                            symbol='BTCUSDT', start_ms=warmup, end_ms=end, gaps=[],
                             orders=0, trading_authority='NONE'))
     (snapshot / 'gap-ledger.json').write_bytes(ledger)
     export_manifest = dict(schema='aql.rehearsal.snapshot-export.v1', symbol='BTCUSDT',
@@ -79,11 +95,13 @@ def test_detached_stage_chain(tmp_path, monkeypatch, drill):
                         strategy_plugin_sha256=plugin['sha256'], config_sha256=plugin['payload']['config_digest'],
                         scanner_evaluator_code_sha256=scanner._code_sha(), scanner_policy_sha256=policy['sha256'],
                         factory_code_sha256=seal(Path(factory.__file__).read_bytes()))
-    authority = dict(schema='aql.cycle3.source-authority.v1', source_bytes_sha256=export_pin,
+    authority = dict(schema='aql.cycle3.source-authority.v1', source_bytes_sha256=evaluation_pin,
                      registry_sha256=query['manifest_integrity_sha256'], dataset_id=query['dataset_id'],
                      source_version=1, query_sha256=query['query_sha256'], symbol='BTCUSDT',
                      interval='15m', start_ms=start, end_ms=end, cutoff_ms=cutoff,
                      factory_pins=factory_pins)
+    if drill == 'wrong-source-scope':
+        authority['symbol'] = 'ETHUSDT'
     if drill == 'wrong-strategy':
         factory_pins['strategy_plugin_sha256'] = 'f' * 64
     (snapshot / 'authority.json').write_bytes(canonical(authority))
@@ -104,10 +122,13 @@ def test_detached_stage_chain(tmp_path, monkeypatch, drill):
                                   export_manifest=export_manifest,
                                   export_manifest_sha256=seal(canonical(export_manifest)),
                                   registry_sha256=registry['snapshot_sha256'],
-                                  start_ms=start, end_ms=end, warmup_start_ms=start, cutoff_ms=cutoff)
+                                  start_ms=start, end_ms=end, warmup_start_ms=warmup, cutoff_ms=cutoff)
             failure = None
             if index == 0 and drill == 'missing-snapshot':
                 export.unlink()
+                failure = 'SNAPSHOT_MISSING_OR_CHANGED'
+            if index == 0 and drill == 'corrupt-snapshot':
+                export.write_bytes(export.read_bytes() + b'x')
                 failure = 'SNAPSHOT_MISSING_OR_CHANGED'
             if index == 1 and drill == 'wrong-cutoff':
                 preflight_plan['cutoff_ms'] = cutoff + 1
@@ -115,6 +136,9 @@ def test_detached_stage_chain(tmp_path, monkeypatch, drill):
             if index == 1 and drill == 'tampered-ledger':
                 (snapshot / 'gap-ledger.json').write_bytes(b'{}')
                 failure = 'GAP_LEDGER_PIN'
+            if index == 1 and drill == 'warmup-projection-substitution':
+                evaluation.write_bytes(evaluation.read_bytes() + b' ')
+                failure = 'EVALUATION_PROJECTION'
             plan_path.write_bytes(canonical(preflight_plan))
             if failure:
                 with pytest.raises(ValueError, match=failure):
@@ -157,6 +181,7 @@ def test_detached_stage_chain(tmp_path, monkeypatch, drill):
         plan_path.write_bytes(canonical(plan))
         failure = {('wrong-command', 2): 'STAGE_COMMAND_PIN',
                    ('wrong-strategy', 3): 'FACTORY_PIN_MISMATCH',
+                   ('wrong-source-scope', 2): 'AUTHORITY_SCOPE',
                    ('tampered-output', 4): 'INPUT_PIN',
                    ('duplicate-census', 3): 'CYCLE3_CENSUS_DRIFT',
                    ('extra-census', 3): 'CYCLE3_CENSUS_DRIFT'}.get((drill, index))
@@ -174,6 +199,10 @@ def test_detached_stage_chain(tmp_path, monkeypatch, drill):
     assert manifest['status'] == 'UNAVAILABLE'
     assert manifest['limitations']['historical_known_at_ms_unset_share'] == 1
     assert manifest['evidence']['census_sha256'] == outputs['2']
+    assert manifest['limitations']['decision_point_count'] == 2880
+    assert manifest['data_conditions']['warmup'] == dict(
+        window=[warmup, start], interval_count=(start - warmup) // 900_000,
+        included_in_decision_population=False)
     assert not (staging / 'completion.json').exists()
     assert not (tmp_path / 'unused-owner-path').exists()
 

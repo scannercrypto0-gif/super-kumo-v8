@@ -51,19 +51,19 @@ def execute(stage, plan_path, plan_pin):
     def staged(position):
         return _document(root / f'{position}.output.json', plan['stage_output_pins'][str(position)])
 
-    snapshot = read_only / 'snapshot.json'
     authority_file = read_only / 'authority.json'
     kwargs = dict(authority_sha256=plan['authority_sha256'])
     gate = staged(1)
     authority = _document(authority_file, plan['authority_sha256'])
     need(gate.get('schema') == 'aql.rehearsal.data-gate.v1'
-         and gate['snapshot_sha256'] == authority['source_bytes_sha256']
-         and gate['query_sha256'] == authority['query_sha256']
+         and gate['evaluation_snapshot_sha256'] == authority['source_bytes_sha256']
+         and gate['evaluation_query_sha256'] == authority['query_sha256']
          and gate['cutoff_ms'] == authority['cutoff_ms']
-         and gate['warmup'][0] == authority['start_ms']
+         and gate['window'][0] == authority['start_ms']
          and gate['window'][1] == authority['end_ms'], 'REHEARSAL_DATA_GATE_BINDING')
-    # Track A's detached diagnostic currently counts the entire export.
-    need(gate['warmup'][0] == gate['window'][0], 'REHEARSAL_UNSUPPORTED_DIAGNOSTIC_WARMUP')
+    name = gate['evaluation_snapshot_name']
+    need(name in ('snapshot.json', 'evaluation.json'), 'REHEARSAL_SNAPSHOT_SCOPE')
+    snapshot = read_only / name
     status = 'UNAVAILABLE'
     try:
         if index == 2:
@@ -86,6 +86,9 @@ def execute(stage, plan_path, plan_pin):
                                     plan['stage_output_pins']['4'], manifest, seal(canonical(manifest)),
                                     expected_authority_pin=kwargs['authority_sha256'],
                                     expected_census_pin=kwargs['census_pin'], expected_run_id=plan['run_id'])
+                manifest['data_conditions']['warmup'] = dict(
+                    window=gate['warmup'], interval_count=gate['warmup_interval_count'],
+                    included_in_decision_population=False)
                 output = (manifest if index == 6 else dict(
                     status='UNAVAILABLE', disposition_count=None, census_sha256=kwargs['census_pin'],
                     reason='NO_VERIFIED_DECISION_TIME_AVAILABILITY'))

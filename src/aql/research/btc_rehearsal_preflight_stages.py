@@ -52,7 +52,7 @@ def _environment(plan, staging):
 
 
 def _data_gate(plan):
-    _snapshot(plan)
+    snapshot_raw = _snapshot(plan)
     scope = plan['export_manifest']
     source = Path(plan['snapshot_root'])
     gap_raw = _read(source / 'gap-ledger.json')
@@ -78,8 +78,22 @@ def _data_gate(plan):
     bars = query['bars']
     decisions = [bar for bar in bars if bar['bar_open_ms'] >= start]
     need(len(decisions) == 2880, 'REHEARSAL_WINDOW_COVERAGE')
+    evaluation = query
+    evaluation_pin = plan['snapshot_sha256']
+    evaluation_name = 'snapshot.json'
+    if warmup < start:
+        full = json.loads(snapshot_raw)
+        projected = dict(full, requested_window=[start, end],
+                         bars=[bar for bar in full['bars'] if bar['open_ms'] >= start])
+        evaluation_name = 'evaluation.json'
+        evaluation_raw = _read(source / evaluation_name)
+        need(evaluation_raw == canonical(projected), 'REHEARSAL_EVALUATION_PROJECTION')
+        evaluation_pin = seal(evaluation_raw)
+        evaluation = query_export(source / evaluation_name, expected_sha256=evaluation_pin, max_end_ms=end)
     return dict(schema='aql.rehearsal.data-gate.v1', **SAFETY, query_sha256=query['query_sha256'],
-                snapshot_sha256=plan['snapshot_sha256'], gap_ledger_sha256=scope['gap_ledger_sha256'],
+                snapshot_sha256=plan['snapshot_sha256'], evaluation_snapshot_name=evaluation_name,
+                evaluation_snapshot_sha256=evaluation_pin, evaluation_query_sha256=evaluation['query_sha256'],
+                warmup_interval_count=len(bars) - len(decisions), gap_ledger_sha256=scope['gap_ledger_sha256'],
                 window=[start, end], cutoff_ms=cutoff, warmup=[warmup, start],
                 observed_interval_opens_sha256=seal(canonical([bar['bar_open_ms'] for bar in decisions])),
                 expected_interval_count=2880, observed_interval_count=len(decisions),
