@@ -4,7 +4,7 @@ from datetime import datetime
 from pathlib import Path
 
 from aql.research.cycle3_admission import _read_admission
-from aql.research.cycle3_census import SAFETY, STEP, _sealed
+from aql.research.cycle3_census import SAFETY, STEP, _sealed, produce, reconcile
 from aql.warehouse.storage import canonical, need, seal
 from tools.scanner_strategy_f import research_strategy_plugin as scanner
 
@@ -13,7 +13,29 @@ def _digest(document):
     return seal(canonical(document))
 
 
-def _rederive(export, pin_file, authority_sha256, definition):
+def _census_inputs(query):
+    source = dict(schema='aql.cycle3.market-evidence.v1', symbol='BTCUSDT', interval='15m',
+                  source_identity=query['dataset_id'], source_version=str(query['version']),
+                  evidence_class='RETROSPECTIVE_NON_PIT', candles=[])
+    for bar in query['bars']:
+        need(bar['historical_known_at_ms'] is None, 'CYCLE3_UNSUPPORTED_HISTORICAL_WITNESS')
+        source['candles'].append(dict(open_ms=bar['bar_open_ms'], event_time=bar['bar_close_ms'],
+                                      observation_sha256=bar['bar_checksum'], available_at=None,
+                                      source_confirmed_close=True, completeness='COMPLETE'))
+    start, end = query['start_ms'], query['end_exclusive_ms']
+    definition = dict(schema='aql.cycle3.opportunity-definition.v1', warmup_start_ms=start,
+                      start_ms=start, end_ms=end, decision_delay_ms=0, directions=['LONG'])
+    return source, definition
+
+
+def commit_detached_census(export, pin_file, *, authority_sha256):
+    """Produce the census before strategy evaluation using market evidence only."""
+    query, _ = _read_admission(export, pin_file, authority_sha256)
+    source, definition = _census_inputs(query)
+    return produce(source, _digest(source), definition, _digest(definition))
+
+
+def _rederive(export, pin_file, authority_sha256, definition, census, census_pin):
     query, authority = _read_admission(export, pin_file, authority_sha256)
     plugin = scanner.register_strategy_plugin(
         definition, config_digest=scanner.manual_config_digest(definition))
@@ -37,6 +59,15 @@ def _rederive(export, pin_file, authority_sha256, definition):
                 start_ms=query['start_ms'], end_ms=query['end_exclusive_ms'],
                 cutoff_ms=query['decision_cutoff_ms'], strategy=strategy,
                 adapter_sha256=seal(Path(__file__).read_bytes()))
+    if census is not None or census_pin is not None:
+        source, opportunity_definition = _census_inputs(query)
+        coverage = reconcile(census, census_pin, source=source, source_pin=_digest(source),
+                             definition=opportunity_definition, definition_pin=_digest(opportunity_definition),
+                             decisions=[])
+        need(coverage['status'] == 'PARTIAL' and not coverage['dispositions'],
+             'CYCLE3_UNAVAILABLE_CENSUS_SCOPE')
+        plan['census_sha256'] = census_pin
+        plan['reconciliation_sha256'] = _digest(coverage)
     # The detached export contract sets historical_known_at_ms to None.
     # No candidate with this shape is submitted for evaluation or scoring.
     rows = []
@@ -52,16 +83,17 @@ def _rederive(export, pin_file, authority_sha256, definition):
                 decision_points=rows, plugin_batch_sha256=None)
 
 
-def run_adapter(export, pin_file, *, authority_sha256, definition):
+def run_adapter(export, pin_file, *, authority_sha256, definition, census=None, census_pin=None):
     """Produce a deterministic withheld-evaluation receipt for detached evidence."""
-    return _rederive(export, pin_file, authority_sha256, definition)
+    return _rederive(export, pin_file, authority_sha256, definition, census, census_pin)
 
 
-def verify_unavailable_handoff(receipt, export, pin_file, *, authority_sha256, definition):
+def verify_unavailable_handoff(receipt, export, pin_file, *, authority_sha256, definition, census=None, census_pin=None):
     """Factory independently reopens pinned evidence before recording refusal."""
-    expected = _rederive(export, pin_file, authority_sha256, definition)
+    expected = _rederive(export, pin_file, authority_sha256, definition, census, census_pin)
     need(receipt == expected, 'CYCLE3_ADAPTER_RECEIPT_MISMATCH')
-    return dict(schema='aql.cycle3.factory-refusal.v1', **SAFETY,
+    binding = {'census_sha256': census_pin} if census_pin is not None else {}
+    return dict(schema='aql.cycle3.factory-refusal.v1', **binding, **SAFETY,
                 adapter_receipt_sha256=_digest(expected), authority_sha256=authority_sha256,
                 status='UNAVAILABLE', disposition='REFUSE_EVALUATION',
                 reason='NO_VERIFIED_DECISION_TIME_AVAILABILITY')
@@ -79,6 +111,7 @@ def research_run_manifest(receipt, refusal, *, run_id, started_utc, ended_utc):
          and refusal.get('authority_sha256') == receipt['plan']['authority_sha256']
          and refusal.get('adapter_receipt_sha256') == _digest(receipt)
          and refusal.get('status') == receipt.get('status') == 'UNAVAILABLE'
+         and refusal.get('census_sha256') == receipt['plan'].get('census_sha256')
          and receipt.get('plugin_batch_sha256') is None, 'CYCLE3_MANIFEST_EVIDENCE')
     points = receipt['decision_points']
     need(all(row['disposition'] == 'UNAVAILABLE' and row['available_at'] is None
@@ -86,6 +119,9 @@ def research_run_manifest(receipt, refusal, *, run_id, started_utc, ended_utc):
          'CYCLE3_MANIFEST_DECISION_EVIDENCE')
     count = len(points)
     results = dict(opportunities=None, accepted=None, rejected=None, deferred=None, unresolved=None)
+    evidence = dict(adapter_sha256=_digest(receipt), factory_sha256=_digest(refusal))
+    if 'census_sha256' in receipt['plan']:
+        evidence['census_sha256'] = receipt['plan']['census_sha256']
     return dict(schema='aql.research-run-manifest.v1', **SAFETY, run_id=run_id,
                 started_utc=started_utc, ended_utc=ended_utc, status=receipt['status'],
                 test_conditions=receipt['plan']['strategy'] | {'interval': '15m'},
@@ -94,8 +130,7 @@ def research_run_manifest(receipt, refusal, *, run_id, started_utc, ended_utc):
                                      source=receipt['source_evidence_class']),
                 execution_conditions=dict(adapter_sha256=receipt['plan']['adapter_sha256']),
                 results=results,
-                performance=None, evidence=dict(adapter_sha256=_digest(receipt),
-                                                factory_sha256=_digest(refusal)),
+                performance=None, evidence=evidence,
                 limitations=dict(historical_known_at_ms_unset_count=count,
                                  decision_point_count=len(points),
                                  historical_known_at_ms_unset_share=1.0 if count else None,

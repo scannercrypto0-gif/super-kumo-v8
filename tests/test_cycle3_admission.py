@@ -116,3 +116,25 @@ def test_detached_window_adapter_factory_and_manifest(evidence):
     assert groups[0]['runs'][0]['limitations']['historical_known_at_ms_unset_count'] == 1
     with pytest.raises(ValueError, match='CYCLE3_AGGREGATION_MANIFEST'):
         aggregate_manifests([(manifest, seal(canonical(manifest)))] * 2)
+    from aql.research.cycle3_offline import commit_detached_census
+
+    del authority['decision_evidence']
+    path.write_bytes(canonical(authority))
+    args = dict(authority_sha256=seal(path.read_bytes()), definition=definition)
+    census = commit_detached_census(export, path, authority_sha256=args['authority_sha256'])
+    assert census['count'] == 0
+    assert census['exclusions'][0]['reason'] == 'UNAVAILABLE_AT_DECISION_CUTOFF'
+    census_pin = seal(canonical(census))
+    args.update(census=census, census_pin=census_pin)
+    committed = run_adapter(export, path, **args)
+    assert committed['plan']['census_sha256'] == census_pin
+    verdict = verify_unavailable_handoff(committed, export, path, **args)
+    assert verdict['status'] == 'UNAVAILABLE'
+    assert verdict['census_sha256'] == census_pin
+    manifest = research_run_manifest(committed, verdict, run_id='census-fixture',
+                                     started_utc='2026-12-09T00:00:00Z',
+                                     ended_utc='2026-12-09T00:00:01Z')
+    assert manifest['evidence']['census_sha256'] == census_pin
+    assert manifest['results']['opportunities'] is None
+    with pytest.raises(ValueError, match='CYCLE3_PIN_MISMATCH'):
+        run_adapter(export, path, **(args | {'census': {**census, 'count': 1}}))
