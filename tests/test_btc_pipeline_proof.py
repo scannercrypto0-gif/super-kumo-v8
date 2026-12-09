@@ -96,3 +96,31 @@ def test_ema_decisions_ignore_future_truncation_and_perturbation():
     original = decisions(bars, full_end)
     assert {'ENTER_LONG', 'EXIT_LONG'} <= {event['signal'] for event in original}
     assert original == decisions(bars[:pivot], cutoff) == decisions(altered, full_end)
+
+
+def test_btc_reader_isolated_from_nine_coin_writer(tmp_path):
+    root = tmp_path / 'DataWarehouse'
+    btc = warehouse(root)
+    key = 'data/spot/daily/klines/BTCUSDT/1m/BTCUSDT-1m-2023-04-01.zip'
+    raw, checksum = fixture(proof.START, key, count=2)
+    with btc.writer():
+        btc.import_archive(raw, checksum, key, observed_ms=proof.START + proof.DAY)
+
+    end = proof.START + 2 * proof.MINUTE
+    expected_slice = proof.read_slice(btc, proof.START, end)
+    expected_inventory = proof.inventory(btc)
+    reports = tmp_path / 'reports' / 'warehouse-nine-obstacles'
+    reports.mkdir(parents=True)
+    for symbol in ('ETHUSDT', 'BNBUSDT'):
+        alt = warehouse(root, symbol=symbol)
+        alt_key = key.replace('BTCUSDT', symbol)
+        alt_raw, alt_checksum = fixture(proof.START, alt_key, count=2)
+        with alt.writer():
+            alt.import_archive(alt_raw, alt_checksum, alt_key, observed_ms=proof.START + proof.DAY)
+            (reports / f'{symbol}.json').write_text('{"status":"PARTIAL"}', encoding='utf-8')
+            with pytest.raises(ValueError, match='WAREHOUSE_WRITER_BUSY'):
+                with btc.writer():
+                    pytest.fail('BTC writer acquired the shared lock')
+            assert proof.inventory(btc) == expected_inventory
+            assert proof.read_slice(btc, proof.START, end) == expected_slice
+        assert proof.inventory(btc) == expected_inventory
