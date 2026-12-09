@@ -67,7 +67,7 @@ def test_detached_window_adapter_factory_and_manifest(evidence):
     from pathlib import Path
 
     from aql.research.cycle3_offline import (
-        research_run_manifest, run_adapter, verify_unavailable_handoff,
+        commit_detached_census, research_run_manifest, run_adapter, verify_unavailable_handoff,
     )
     from research_wp_r0 import aql_factory_h_generic_signal_adapter_v1 as factory
     from tools.scanner_strategy_f import research_strategy_plugin as scanner
@@ -85,7 +85,18 @@ def test_detached_window_adapter_factory_and_manifest(evidence):
         scanner_evaluator_code_sha256=scanner._code_sha(), scanner_policy_sha256=policy['sha256'],
         factory_code_sha256=seal(Path(factory.__file__).read_bytes()))
     path.write_bytes(canonical(authority))
-    args = dict(authority_sha256=seal(path.read_bytes()), definition=definition)
+    opportunity = dict(schema='aql.cycle3.opportunity-definition.v1', warmup_start_ms=START,
+                       start_ms=START, end_ms=START + 900_000, decision_delay_ms=7, directions=['SHORT'])
+    opportunity_file = path.parent / 'opportunity.json'
+    opportunity_file.write_bytes(canonical(opportunity))
+    pins = dict(authority_sha256=seal(path.read_bytes()), opportunity_file=opportunity_file,
+                opportunity_pin=seal(canonical(opportunity)))
+    census = commit_detached_census(export, path, **pins)
+    args = dict(**pins, definition=definition, census=census, census_pin=seal(canonical(census)))
+    with pytest.raises(ValueError, match='CYCLE3_PIN_MISMATCH'):
+        run_adapter(export, path, **(args | {'census': None, 'census_pin': None}))
+    with pytest.raises(ValueError, match='CYCLE3_DEFINITION_PIN'):
+        run_adapter(export, path, **(args | {'opportunity_pin': '0' * 64}))
     receipt = run_adapter(export, path, **args)
     assert receipt == run_adapter(export, path, **args)
     assert receipt['decision_points'][0]['available_at'] is None
@@ -108,7 +119,7 @@ def test_detached_window_adapter_factory_and_manifest(evidence):
     authority['decision_evidence'] = {'historical_known_at_ms': query['bars'][0]['bar_close_ms']}
     path.write_bytes(canonical(authority))
     with pytest.raises(ValueError, match='CYCLE3_AUTHORITY_SHAPE'):
-        run_adapter(export, path, authority_sha256=seal(path.read_bytes()), definition=definition)
+        run_adapter(export, path, **(args | {'authority_sha256': seal(path.read_bytes())}))
     from aql.research.cycle3_offline import aggregate_manifests
 
     groups = aggregate_manifests([(manifest, seal(canonical(manifest)))])
@@ -116,25 +127,7 @@ def test_detached_window_adapter_factory_and_manifest(evidence):
     assert groups[0]['runs'][0]['limitations']['historical_known_at_ms_unset_count'] == 1
     with pytest.raises(ValueError, match='CYCLE3_AGGREGATION_MANIFEST'):
         aggregate_manifests([(manifest, seal(canonical(manifest)))] * 2)
-    from aql.research.cycle3_offline import commit_detached_census
-
-    del authority['decision_evidence']
-    path.write_bytes(canonical(authority))
-    args = dict(authority_sha256=seal(path.read_bytes()), definition=definition)
-    census = commit_detached_census(export, path, authority_sha256=args['authority_sha256'])
     assert census['count'] == 0
     assert census['exclusions'][0]['reason'] == 'UNAVAILABLE_AT_DECISION_CUTOFF'
-    census_pin = seal(canonical(census))
-    args.update(census=census, census_pin=census_pin)
-    committed = run_adapter(export, path, **args)
-    assert committed['plan']['census_sha256'] == census_pin
-    verdict = verify_unavailable_handoff(committed, export, path, **args)
-    assert verdict['status'] == 'UNAVAILABLE'
-    assert verdict['census_sha256'] == census_pin
-    manifest = research_run_manifest(committed, verdict, run_id='census-fixture',
-                                     started_utc='2026-12-09T00:00:00Z',
-                                     ended_utc='2026-12-09T00:00:01Z')
-    assert manifest['evidence']['census_sha256'] == census_pin
-    assert manifest['results']['opportunities'] is None
-    with pytest.raises(ValueError, match='CYCLE3_PIN_MISMATCH'):
-        run_adapter(export, path, **(args | {'census': {**census, 'count': 1}}))
+    assert manifest['evidence']['census_sha256'] == args['census_pin']
+    assert census['exclusions'][0]['decision_cutoff'] == START + 900_000 + 7

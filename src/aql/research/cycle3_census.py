@@ -5,6 +5,7 @@ establishes byte identity; this module does not authenticate the exporter.
 The producer accepts only market evidence and an opportunity definition.
 """
 
+import json
 import re
 
 from aql.holdout import HOLDOUT_START_MS
@@ -100,13 +101,15 @@ def produce(source, source_pin, definition, definition_pin):
                 count=len(ids), population_sha256=seal(canonical(ids)), exclusions=exclusions)
 
 
-def reconcile(census, census_pin, *, source, source_pin, definition, definition_pin, decisions):
+def reconcile(census, census_pin, *, source, source_pin, definition, definition_pin, decisions, evidence_objects=None):
     """Reproduce the independently pinned population and account for every ID."""
     _sealed(census, census_pin)
     need(census == produce(source, source_pin, definition, definition_pin), 'CYCLE3_CENSUS_DRIFT')
     need(type(decisions) is list, 'CYCLE3_DECISIONS_REQUIRED')
     population = {row['opportunity_id'] for row in census['opportunities']}
     seen = {}
+    by_id = {row['opportunity_id']: row for row in census['opportunities']}
+    evidence_objects = {} if evidence_objects is None else evidence_objects
     for row in decisions:
         _fields(row, 'opportunity_id disposition reason evidence_sha256', 'CYCLE3_DISPOSITION_SHAPE')
         identity = row['opportunity_id']
@@ -117,6 +120,23 @@ def reconcile(census, census_pin, *, source, source_pin, definition, definition_
              and type(row['reason']) is str and bool(row['reason'].strip())
              and type(evidence) is str and HEX.fullmatch(evidence) is not None,
              'CYCLE3_DISPOSITION_EVIDENCE')
+        decision_raw = evidence_objects.get(evidence)
+        need(type(decision_raw) is bytes and seal(decision_raw) == evidence, 'CYCLE3_DECISION_BYTES')
+        decision = json.loads(decision_raw)
+        _fields(decision, 'schema opportunity_id disposition reason delivery_sha256', 'CYCLE3_DECISION_EVIDENCE')
+        need(decision['schema'] == 'aql.cycle3.decision-evidence.v1'
+             and all(decision[key] == row[key] for key in ('opportunity_id', 'disposition', 'reason')),
+             'CYCLE3_DECISION_EVIDENCE')
+        delivery_pin = decision['delivery_sha256']
+        need(type(delivery_pin) is str and HEX.fullmatch(delivery_pin), 'CYCLE3_DELIVERY_PIN')
+        delivery_raw = evidence_objects.get(delivery_pin)
+        need(type(delivery_raw) is bytes and seal(delivery_raw) == delivery_pin, 'CYCLE3_DELIVERY_BYTES')
+        delivery = json.loads(delivery_raw)
+        opportunity = by_id[identity]
+        need(delivery == dict(schema='aql.cycle3.delivery-evidence.v1', opportunity_id=identity,
+                              observation_sha256=opportunity['observation_sha256'],
+                              decision_cutoff=opportunity['decision_cutoff']),
+             'CYCLE3_DELIVERY_EVIDENCE')
         seen[identity] = row
     rows = [
         seen.get(identity) or dict(opportunity_id=identity, disposition='UNRESOLVED',
@@ -124,7 +144,7 @@ def reconcile(census, census_pin, *, source, source_pin, definition, definition_
                                    evidence_sha256=seal(canonical(decisions)))
         for identity in (row['opportunity_id'] for row in census['opportunities'])
     ]
-    partial = (any(row['disposition'] == 'UNRESOLVED' for row in rows)
+    partial = (any(row['disposition'] in ('UNRESOLVED', 'DEFERRED') for row in rows)
                or any(row['reason'].startswith('UNAVAILABLE') for row in census['exclusions']))
     return dict(schema='aql.cycle3.reconciliation.v1', **SAFETY, census_sha256=census_pin,
                 decisions_sha256=seal(canonical(decisions)), dispositions=rows,

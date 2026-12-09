@@ -60,7 +60,34 @@ def test_extra_and_duplicate_fail(duplicate):
     args = dict(source=source, source_pin=pin(source), definition=definition, definition_pin=pin(definition))
     census = produce(**args)
     identity = census['opportunities'][0]['opportunity_id'] if duplicate else pin('extra')
-    row = dict(opportunity_id=identity, disposition='ACCEPTED', reason='fixture',
-               evidence_sha256=pin('evidence'))
+    row, objects = decision_evidence(census['opportunities'][0])
+    row['opportunity_id'] = identity
     with pytest.raises(ValueError, match='DUPLICATE' if duplicate else 'EXTRA'):
-        reconcile(census, pin(census), decisions=[row, row], **args)
+        reconcile(census, pin(census), decisions=[row, row], evidence_objects=objects, **args)
+
+
+def decision_evidence(opportunity):
+    identity = opportunity['opportunity_id']
+    delivery = dict(schema='aql.cycle3.delivery-evidence.v1', opportunity_id=identity,
+                    observation_sha256=opportunity['observation_sha256'],
+                    decision_cutoff=opportunity['decision_cutoff'])
+    decision = dict(schema='aql.cycle3.decision-evidence.v1', opportunity_id=identity,
+                    disposition='ACCEPTED', reason='fixture', delivery_sha256=pin(delivery))
+    row = dict(opportunity_id=identity, disposition='ACCEPTED', reason='fixture', evidence_sha256=pin(decision))
+    return row, {pin(decision): canonical(decision), pin(delivery): canonical(delivery)}
+
+
+def test_decision_and_delivery_bytes_checked():
+    source, definition = market()
+    args = dict(source=source, source_pin=pin(source), definition=definition, definition_pin=pin(definition))
+    census = produce(**args)
+    row, objects = decision_evidence(census['opportunities'][0])
+    with pytest.raises(ValueError, match='DECISION_BYTES'):
+        reconcile(census, pin(census), decisions=[row], **args)
+    wrong = dict(objects)
+    delivery_pin = next(key for key in objects if key != row['evidence_sha256'])
+    wrong[delivery_pin] = b'changed'
+    with pytest.raises(ValueError, match='DELIVERY_BYTES'):
+        reconcile(census, pin(census), decisions=[row], evidence_objects=wrong, **args)
+    result = reconcile(census, pin(census), decisions=[row], evidence_objects=objects, **args)
+    assert result['dispositions'][0] == row
