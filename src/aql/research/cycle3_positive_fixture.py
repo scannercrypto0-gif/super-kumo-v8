@@ -4,6 +4,7 @@ This route requires exact generator bytes and has no input for a real witness
 or Warehouse root. The Factory query still carries no historical PIT claim.
 """
 
+import json
 from pathlib import Path
 
 from aql.research.cycle3_census import SAFETY, STEP, _sealed, produce, reconcile
@@ -12,7 +13,9 @@ from aql.warehouse.storage import canonical, need, seal
 from research_wp_r0 import aql_factory_h_generic_signal_adapter_v1 as factory
 from research_wp_r0.aql_factory_e_research_results_store_v1 import migrate_store_v2
 from research_wp_r0.aql_warehouse_research_export_v1 import query_export
-from tools.scanner_strategy_b.native15m import _source_windows
+from research_wp_r0.strategy_dna_v2 import StrategyDNAV2
+from tools.scanner_strategy_b.native15m import _source_windows, native_15m_policy, scan_native15m
+from tools.strategy_service_offline.screening import StrategyScreeningSpec
 from tools.scanner_strategy_f import research_strategy_plugin as plugin
 from tools.atlas_017_research import seal as factory_seal
 
@@ -49,18 +52,23 @@ def fixture_material(start, end, cutoff):
                            generation_id=SOURCE_ID, rows=rows)))
 
 
+def _screen_inputs(witness_pin, start, end, cutoff):
+    manifest = dict(schema='aql.strategy-service.source.v1', timeframe='15m', cutoff_ms=cutoff,
+                    evidence_class='TEST_ONLY', market='fixture', raw_sha256=witness_pin, source_id=SOURCE_ID,
+                    generation_id=SOURCE_ID, start_ms=start, end_exclusive_ms=end)
+    universe = dict(schema='aql.strategy-service.universe.v1', cutoff_ms=cutoff,
+                    source_raw_sha256=witness_pin, count_unit='SYMBOL', evidence_class='TEST_ONLY',
+                    members=[{'symbol': 'BTCUSDT', 'eligible': True, 'membership_available_ms': start}])
+    return manifest, universe
+
+
 def admit_fixture(export, export_pin, witness, witness_pin, *, start, end, cutoff):
     expected_export, expected_witness = fixture_material(start, end, cutoff)
     need(type(witness) is bytes and seal(witness) == witness_pin
          and witness == expected_witness and export_pin == seal(expected_export),
          'CYCLE3_FIXTURE_PROVENANCE')
     query = query_export(export, expected_sha256=export_pin, max_end_ms=end)
-    manifest = dict(schema='aql.strategy-service.source.v1', timeframe='15m', cutoff_ms=cutoff,
-                    evidence_class='TEST_ONLY', raw_sha256=witness_pin, source_id=SOURCE_ID,
-                    generation_id=SOURCE_ID, start_ms=start, end_exclusive_ms=end)
-    universe = dict(schema='aql.strategy-service.universe.v1', cutoff_ms=cutoff,
-                    source_raw_sha256=witness_pin, count_unit='SYMBOL', evidence_class='TEST_ONLY',
-                    members=[{'symbol': 'BTCUSDT'}])
+    manifest, universe = _screen_inputs(witness_pin, start, end, cutoff)
     admitted, errors, status = _source_windows(witness, manifest, universe, cutoff)
     need(not errors and status == 'SYNTHETIC_TEST_ONLY_NATIVE_15M', 'CYCLE3_FIXTURE_ADMISSION')
     observations = []
@@ -73,6 +81,29 @@ def admit_fixture(export, export_pin, witness, witness_pin, *, start, end, cutof
     return query, dict(schema='aql.cycle3.market-evidence.v1', evidence_class='SYNTHETIC_TEST',
                        symbol='BTCUSDT', interval='15m', source_identity=SOURCE_ID,
                        source_version='1', candles=observations)
+
+
+def _run_offline_service(definition, witness, start, end, cutoff):
+    root = Path(__file__).resolve().parents[3]
+    retained = json.loads((root / 'tools/strategy_service_offline/fixtures/strategies.json').read_bytes())
+    matches = [row['payload'] for row in retained if row['payload']['definition'] == definition]
+    need(len(matches) == 1, 'CYCLE3_FIXTURE_STRATEGY_SCOPE')
+    template = matches[0]
+    dna = template['dna']['dna']
+    dna['scanner_profile'].update(allowed_symbols=['BTCUSDT'], allowed_venues=['fixture'])
+    dna['provenance'].update(allowed_sources=[SOURCE_ID], source_generation_id=SOURCE_ID)
+    parsed = StrategyDNAV2(dna, v1_definition=plugin._definition(definition))
+    spec = StrategyScreeningSpec.from_existing(
+        definition, json.loads(parsed.to_json()), timeframe=template['timeframe'],
+        market='fixture', max_source_age_ms=template['max_source_age_ms']).receipt()
+    policy = native_15m_policy(spec).receipt()
+    manifest, universe = _screen_inputs(seal(witness), start, end, cutoff)
+    screened = scan_native15m([policy], [spec], witness, manifest, universe, cutoff_ms=cutoff, symbol_budget=1)
+    nomination = screened.data['nominations'][0]['payload']
+    need(screened.data['source_status'] == 'SYNTHETIC_TEST_ONLY_NATIVE_15M'
+         and nomination['status'] in ('SELECTED', 'REJECTED')
+         and screened.data['unique_feature_computations'] > 0, 'CYCLE3_OFFLINE_SERVICE_REFUSED')
+    return screened.receipt()
 
 
 def evaluate_fixture(export, export_pin, *, query, source, opportunity_file, opportunity_pin,
@@ -97,8 +128,10 @@ def evaluate_fixture(export, export_pin, *, query, source, opportunity_file, opp
                              scenario_class='SYNTHETIC_TEST_EXPLICIT', owner_operator_authorized=False,
                              fill_semantics='NEXT_ELIGIBLE_OPEN_UNKNOWN_ON_INTRABAR_TOUCH',
                              holdout='SEALED_UNOPENED', trading_authority='NONE'))
-    return factory_seal(dict(
-        schema=factory.SCHEMA, experiment_id='RESEARCH-H-GENERIC-FIXTURE-' + census_pin[:24],
+    offline_service = _run_offline_service(definition, witness, start, end, cutoff)
+    experiment_id = 'RESEARCH-H-GENERIC-FIXTURE-' + seal(canonical([census_pin, offline_service['sha256']]))[:24]
+    packet = factory_seal(dict(
+        schema=factory.SCHEMA, experiment_id=experiment_id,
         strategy_plugin=registered, scanner_signal_policy=policy, scanner_signal_batch=evaluated,
         core_query=query, operator_cost_policy=fees, factory_code_sha256=seal(Path(factory.__file__).read_bytes()),
         source_query_sha256=query['query_sha256'], source_bytes_sha256=export_pin,
@@ -109,17 +142,19 @@ def evaluate_fixture(export, export_pin, *, query, source, opportunity_file, opp
         decision_cutoff_ms=query['decision_cutoff_ms'], holdout='SEALED_UNOPENED',
         historical_pit='NOT_ATTESTED', trading_authority='NONE', source_ack_sha256=None,
         strategy_approval_sha256=None, factory_consumer_ack_sha256=None))
+    return dict(factory_packet=packet, offline_service=offline_service)
 
 
-def factory_fixture(packet, database, *, evaluate_args):
+def factory_fixture(adapter, database, *, evaluate_args):
     expected = evaluate_fixture(**evaluate_args)
-    need(packet == expected and packet['scanner_signal_policy']['payload']['source_class'] == 'TEST_ONLY',
+    need(adapter == expected and adapter['factory_packet']['scanner_signal_policy']['payload']['source_class'] == 'TEST_ONLY',
          'CYCLE3_FIXTURE_FACTORY_SUBSTITUTION')
     need(not database.exists() and not database.is_symlink(), 'CYCLE3_FIXTURE_FACTORY_DATABASE')
+    packet = adapter['factory_packet']
     migrate_store_v2(database)
     result = factory.run_factory_h_generic_research(packet, database)
     return dict(schema='aql.cycle3.fixture-factory.v1', **SAFETY, status='PASS',
-                packet_sha256=packet['sha256'], result=result, db_sha256=seal(database.read_bytes()))
+                packet_sha256=packet['sha256'], offline_service_sha256=adapter['offline_service']['sha256'], result=result, db_sha256=seal(database.read_bytes()))
 
 
 def reconcile_fixture(*, query, source, opportunity_file, opportunity_pin, census, census_pin,

@@ -31,14 +31,17 @@ def test_synthetic_native15m_offline_admission_plugin_and_factory(tmp_path):
     evidence = dict(query=query, source=source, opportunity_file=path, opportunity_pin=opportunity_pin,
                     census=census, census_pin=seal(canonical(census)))
     args = dict(evidence, export=export, export_pin=seal(raw), definition=strategy)
-    packet = evaluate_fixture(**args)
+    adapter = evaluate_fixture(**args)
+    packet = adapter['factory_packet']
+    assert adapter['offline_service']['payload']['unique_feature_computations'] > 0
     counts = packet['scanner_signal_batch']['payload']['signal_counts']
     assert sum(counts.values()) == 40 and counts['UNKNOWN'] < 40
     with pytest.raises(ValueError, match='FACTORY_SUBSTITUTION'):
-        factory_fixture(packet | {'sha256': '0' * 64}, tmp_path / 'refused.sqlite', evaluate_args=args)
-    accepted = factory_fixture(packet, tmp_path / 'factory.sqlite', evaluate_args=args)
+        factory_fixture(adapter | {'factory_packet': packet | {'sha256': '0' * 64}}, tmp_path / 'refused.sqlite', evaluate_args=args)
+    accepted = factory_fixture(adapter, tmp_path / 'factory.sqlite', evaluate_args=args)
     reconciliation = reconcile_fixture(**evidence, packet=packet, accepted=accepted)
     assert accepted['result']['factory_report_sha256']
+    assert accepted['offline_service_sha256'] == adapter['offline_service']['sha256']
     assert reconciliation['status'] == 'PASS'
     assert len(reconciliation['dispositions']) == 40
     assert all(row['historical_known_at_ms'] is None for row in query['bars'])
