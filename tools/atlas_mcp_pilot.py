@@ -15,6 +15,11 @@ from pathlib import Path
 
 import atlas_ops_watchdog as watchdog
 
+if __package__:
+    from tools.atlas_mcp_refresh import NINE_COINS, NINE_OBSTACLE_LIMIT
+else:
+    from atlas_mcp_refresh import NINE_COINS, NINE_OBSTACLE_LIMIT
+
 SERVER_NAME = "atlas-readonly-pilot"
 SERVER_VERSION = "1.0.0"
 MODERN = "2026-07-28"
@@ -100,6 +105,34 @@ def safe_reason(value):
 
 def is_sha256(value):
     return type(value) is str and re.fullmatch(r"[0-9a-f]{64}", value) is not None
+
+
+def project_nine_evidence(raw):
+    """Project sanitized report evidence without inheriting snapshot freshness."""
+    view = dict(status='NINE_UNVERIFIED', freshness='UNKNOWN',
+                scope='LAST_REPORTED_ONLY', report_sha256=None, symbols=[],
+                evidence_linked_obstacles=[], obstacle_activity='UNKNOWN')
+    if type(raw) is not dict:
+        return view
+    if raw.get('status') == 'NINE_UNKNOWN':
+        return dict(view, status='NINE_UNKNOWN')
+    pin, symbols = raw.get('report_sha256'), raw.get('symbols')
+    if (raw.get('status') != 'NINE_PARTIAL' or not is_sha256(pin)
+            or type(symbols) is not list or not 0 < len(symbols) <= len(NINE_COINS)
+            or any(type(symbol) is not str or symbol not in NINE_COINS
+                   for symbol in symbols)
+            or len(set(symbols)) != len(symbols)):
+        return view
+    obstacles = raw.get('evidence_linked_obstacles')
+    if (type(obstacles) is not list or len(obstacles) > NINE_OBSTACLE_LIMIT
+            or any(type(item) is not dict or item.get('symbol') not in symbols
+                   or not is_sha256(item.get('report_sha256')) for item in obstacles)):
+        return view
+    return dict(view, status='NINE_PARTIAL', report_sha256=pin, symbols=list(symbols),
+                evidence_linked_obstacles=[{'symbol': item['symbol'],
+                                            'report_sha256': item['report_sha256']}
+                                           for item in obstacles])
+
 
 
 def bounded_int(value):
@@ -521,6 +554,9 @@ class SnapshotReader:
                     "daily": "OWNER_SUPPLIED_DAILY_WORKER_REPORT_IMPORT_UNVERIFIED",
                     "live": "OWNER_SUPPLIED_LIVE_REPORT_NOT_HOST_ATTESTED"}[name]},
                 "scientific_authority": "NONE", "trading_authority": "NONE"}
+        if "nine_evidence" in raw_lanes["history"]:
+            lanes["history"]["nine_evidence"] = project_nine_evidence(
+                raw_lanes["history"]["nine_evidence"])
         statuses = {item["status"] for item in lanes.values()}
         expected = ("FAILED" if "FAILED" in statuses else "HELD" if "HELD" in statuses else
                     "STALE" if "STALE" in statuses else "UNKNOWN" if "UNKNOWN" in statuses else
