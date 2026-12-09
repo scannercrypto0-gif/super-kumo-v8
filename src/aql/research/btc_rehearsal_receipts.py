@@ -111,8 +111,9 @@ def _verify_terminal(staging, *, run_id, command_pins, terminal_pin, allow_unava
     return root, unavailable
 
 
-def publish_unavailable(staging, *, run_id, command_pins, terminal_pin, run_mode=None):
+def publish_unavailable(staging, *, run_id, command_pins, terminal_pin, run_mode):
     """Record a verified diagnostic outcome separately from successful completion."""
+    need(run_mode == 'DIAGNOSTIC', 'REHEARSAL_RUN_MODE')
     root, unavailable = _verify_terminal(staging, run_id=run_id, command_pins=command_pins,
                                          terminal_pin=terminal_pin, allow_unavailable=True, run_mode=run_mode)
     need(unavailable and not (root / 'completion.json').exists(), 'REHEARSAL_DIAGNOSTIC_REFUSED')
@@ -121,8 +122,9 @@ def publish_unavailable(staging, *, run_id, command_pins, terminal_pin, run_mode
         integration_run_id=run_id, terminal_receipt_sha256=terminal_pin, run_mode=run_mode, status='UNAVAILABLE')))
 
 
-def publish_completion(staging, *, run_id, command_pins, terminal_pin, run_mode=None):
+def publish_completion(staging, *, run_id, command_pins, terminal_pin, run_mode):
     """Read back the full chain before creating an accepted completion receipt."""
+    need(run_mode == 'POSITIVE_FIXTURE', 'REHEARSAL_RUN_MODE')
     root, _ = _verify_terminal(staging, run_id=run_id, command_pins=command_pins,
                                terminal_pin=terminal_pin, allow_unavailable=False, run_mode=run_mode)
     if run_mode == 'POSITIVE_FIXTURE':

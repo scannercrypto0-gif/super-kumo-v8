@@ -16,7 +16,7 @@ from aql.warehouse.storage import canonical, seal
 
 @pytest.mark.parametrize('drill', ('linked', 'wrong-command', 'wrong-strategy', 'tampered-output', 'missing-snapshot', 'wrong-cutoff', 'tampered-ledger', 'duplicate-census', 'extra-census',
                                     'interrupted-after-factory', 'warmup', 'warmup-projection-substitution', 'wrong-source-scope', 'corrupt-snapshot',
-                                    'component-pin', 'dirty-postcheck', 'positive', 'positive-mode-substitution', 'transitive-origin-substitution', 'positive-tampered-after-final'))
+                                    'component-pin', 'dirty-postcheck', 'positive', 'positive-mode-substitution', 'transitive-origin-substitution', 'positive-tampered-after-final', 'positive-engine-evidence-substitution'))
 def test_detached_stage_chain(tmp_path, monkeypatch, request, drill):
     import aql.research
 
@@ -24,7 +24,7 @@ def test_detached_stage_chain(tmp_path, monkeypatch, request, drill):
     if not checkout:
         pytest.skip('Cross-track fixture requires a separate Track A checkout')
     checkout = Path(checkout).resolve(strict=True)
-    expected = 'c18ba9741a5a96e9c774d2711bb09d7dc3640b37'
+    expected = '0478268d70db2d9a59f5770cd91efa30c1a6654d'
     actual = subprocess.run(['git', '-C', str(checkout), 'rev-parse', 'HEAD'], check=True,
                             capture_output=True, text=True).stdout.strip()
     assert actual == expected, 'Track A fixture checkout differs from the reviewed dependency'
@@ -187,6 +187,18 @@ def test_detached_stage_chain(tmp_path, monkeypatch, request, drill):
             substituted = tmp_path / 'substitute.py'
             substituted.write_bytes(Path(offline_input_audit.__file__).read_bytes())
             monkeypatch.setattr(offline_input_audit, '__file__', str(substituted))
+        if drill == 'positive-engine-evidence-substitution' and index == 6:
+            output_path = staging / '5.output.json'
+            substituted = json.loads(output_path.read_bytes())
+            records = substituted['retained_engine_evidence']['objects']
+            next(record for record in records.values() if 'engine' in record)['engine']['factory_event_sha256'] = '0' * 64
+            output_path.write_bytes(canonical(substituted))
+            outputs['5'] = seal(output_path.read_bytes())
+            prior_path = staging / '5.receipt.json'
+            prior = json.loads(prior_path.read_bytes())
+            prior['output_sha256'] = outputs['5']
+            prior_path.write_bytes(canonical(prior))
+            plan['previous_receipt_sha256'] = seal(prior_path.read_bytes())
         if drill == 'component-pin' and index == 2:
             plan['component_pins'] = dict(component_pins, **{
                 'aql.research.cycle3_census': component_pins['aql.research.cycle3_census'] | {'sha256': '0' * 64}})
@@ -215,7 +227,8 @@ def test_detached_stage_chain(tmp_path, monkeypatch, request, drill):
             assert not (staging / 'completion.json').exists()
             return
         plan_path.write_bytes(canonical(plan))
-        failure = {('transitive-origin-substitution', 2): 'TRANSITIVE_DEPENDENCY_ORIGIN',
+        failure = {('positive-engine-evidence-substitution', 6): 'RETAINED_ENGINE_EVIDENCE',
+                   ('transitive-origin-substitution', 2): 'TRANSITIVE_DEPENDENCY_ORIGIN',
                    ('positive-mode-substitution', 3): 'RUN_MODE', ('wrong-command', 2): 'STAGE_COMMAND_PIN', ('component-pin', 2): 'COMPONENT_PIN',
                    ('wrong-strategy', 3): 'FACTORY_PIN_MISMATCH',
                    ('wrong-source-scope', 2): 'AUTHORITY_SCOPE',

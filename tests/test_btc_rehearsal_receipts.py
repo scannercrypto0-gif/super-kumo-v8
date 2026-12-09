@@ -11,15 +11,22 @@ from aql.warehouse.storage import canonical, seal
 @pytest.mark.parametrize('unavailable', [False, True])
 def test_terminal_chain_and_unavailable_never_publish_as_pass(tmp_path, unavailable):
     previous = None
+    mode = 'DIAGNOSTIC' if unavailable else 'POSITIVE_FIXTURE'
+    database = tmp_path / 'fixture-factory.sqlite'
+    if not unavailable:
+        database.write_bytes(b'mock retained database for publication unit test')
     commands = {stage: seal(stage.encode()) for stage in STAGES}
     for index, stage in enumerate(STAGES):
         status = 'UNAVAILABLE' if unavailable and index >= 3 else 'PASS'
+        output = {'status': status}
+        if not unavailable and index == 4:
+            output['db_sha256'] = seal(database.read_bytes())
         previous = retain_stage(tmp_path, run_id='fixture', stage=stage, command=stage.encode(),
                                 command_pin=commands[stage], previous_pin=previous,
-                                output={'status': status}, log=status.encode(), status=status)
-    args = dict(run_id='fixture', command_pins=commands, terminal_pin=previous)
+                                output=output, log=status.encode(), status=status, run_mode=mode)
+    args = dict(run_id='fixture', command_pins=commands, terminal_pin=previous, run_mode=mode)
     if unavailable:
-        with pytest.raises(ValueError, match='REHEARSAL_COMPLETION_REFUSED'):
+        with pytest.raises(ValueError, match='REHEARSAL_RUN_MODE'):
             publish_completion(tmp_path, **args)
         assert (tmp_path / '7.log').read_bytes() == b'UNAVAILABLE'
         assert not (tmp_path / 'completion.json').exists()
@@ -30,12 +37,23 @@ def test_terminal_chain_and_unavailable_never_publish_as_pass(tmp_path, unavaila
         path.write_bytes(raw)
         with pytest.raises(ValueError, match='REHEARSAL_TERMINAL_PLAN_PIN'):
             publish(path, '0' * 64)
+        for changes, error in (({'run_mode': 'POSITIVE_FIXTURE'}, 'RUN_MODE'),
+                               ({'outcome': 'PASS'}, 'RUN_MODE'), ({'run_mode': None}, 'RUN_MODE')):
+            altered = canonical(plan | changes)
+            path.write_bytes(altered)
+            with pytest.raises(ValueError, match=error):
+                publish(path, seal(altered))
+        missing = canonical({key: value for key, value in plan.items() if key != 'run_mode'})
+        path.write_bytes(missing)
+        with pytest.raises(ValueError, match='TERMINAL_PLAN'):
+            publish(path, seal(missing))
+        path.write_bytes(raw)
         publish(path, seal(raw))
         recorded = json.loads((tmp_path / 'unavailable.json').read_bytes())
         assert recorded['status'] == 'UNAVAILABLE'
         assert recorded['terminal_receipt_sha256'] == previous
     else:
-        with pytest.raises(ValueError, match='REHEARSAL_DIAGNOSTIC_REFUSED'):
+        with pytest.raises(ValueError, match='REHEARSAL_RUN_MODE'):
             publish_unavailable(tmp_path, **args)
         assert len(publish_completion(tmp_path, **args)) == 64
         with pytest.raises(FileExistsError):

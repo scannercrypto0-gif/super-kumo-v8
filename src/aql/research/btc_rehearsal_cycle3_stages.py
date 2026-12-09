@@ -173,12 +173,15 @@ def _positive(index, plan, root, read_only, snapshot, gate, staged, kwargs, auth
          and accepted['offline_service_sha256'] == adapter['offline_service']['sha256'],
          'REHEARSAL_FIXTURE_FACTORY_DB')
     if index == 5:
-        coverage = fixture.reconcile_fixture(**evidence, packet=packet, accepted=accepted)
+        coverage = fixture.reconcile_fixture(**evidence, packet=packet, accepted=accepted, database=database)
         need(coverage['status'] == 'PASS' and len(coverage['dispositions']) == census['count'],
              'REHEARSAL_POSITIVE_RECONCILIATION')
         return coverage
     coverage = staged(5)
-    need(coverage['status'] == 'PASS' and coverage['census_sha256'] == evidence['census_pin']
+    verified_coverage = fixture.reconcile_fixture(
+        **evidence, packet=packet, accepted=accepted, database=database,
+        retained_evidence=coverage['retained_engine_evidence'])
+    need(coverage == verified_coverage and coverage['status'] == 'PASS' and coverage['census_sha256'] == evidence['census_pin']
          and len(coverage['dispositions']) == census['count'], 'REHEARSAL_POSITIVE_RECONCILIATION')
     return dict(schema='aql.research-run-manifest.v1', **SAFETY, status='PASS',
                 run_id=plan['run_id'], run_mode='POSITIVE_FIXTURE',
