@@ -9,6 +9,8 @@ import shutil
 import subprocess
 import sys
 
+from aql.research.btc_rehearsal_components import verify_components
+from aql.research.btc_rehearsal_failures import now, retain_failure
 from aql.research.btc_rehearsal_evidence import SAFETY, STAGES, read_isolated_snapshot, verify_predecessor
 from aql.research.btc_rehearsal_receipts import _read, _root, retain_stage
 from aql.warehouse.storage import canonical, need, seal
@@ -105,7 +107,18 @@ def execute(stage, plan_file, plan_pin):
     raw = _read(Path(plan_file))
     need(seal(raw) == plan_pin, 'REHEARSAL_PREFLIGHT_PLAN_PIN')
     plan = json.loads(raw)
+    need(plan['run_mode'] == 'DIAGNOSTIC', 'REHEARSAL_RUN_MODE')
     need(stage in STAGES[:2] and plan['stage'] == stage, 'REHEARSAL_STAGE_SCOPE')
+    started = now()
+    try:
+        return _execute(stage, plan)
+    except (Exception, KeyboardInterrupt) as error:
+        retain_failure(plan['staging'], stage=stage, run_id=plan['run_id'],
+                       run_mode=plan['run_mode'], started_utc=started, error=error)
+        raise
+
+
+def _execute(stage, plan):
     command = _read(Path(__file__))
     need(seal(command) == plan['command_sha256'], 'REHEARSAL_STAGE_COMMAND_PIN')
     staging = _root(plan['staging'])
@@ -131,9 +144,11 @@ def execute(stage, plan_file, plan_pin):
     def retain(output, state):
         return retain_stage(staging, run_id=plan['run_id'], stage=stage, command=command,
                             command_pin=plan['command_sha256'], previous_pin=previous_pin,
-                            output=output, log=canonical(dict(stage=stage, status=state)), status=state)
+                            output=output, log=canonical(dict(stage=stage, status=state)), status=state, run_mode=plan['run_mode'])
 
     try:
+        verify_components(plan['component_pins'], track_a_root=plan['track_a_root'],
+                          track_a_head=plan['track_a_head'])
         output = _environment(plan, staging) if stage == STAGES[0] else _data_gate(plan)
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
         retain({'reason': 'REHEARSAL_PREFLIGHT_REFUSED'}, 'REFUSED')

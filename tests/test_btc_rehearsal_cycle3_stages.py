@@ -1,5 +1,6 @@
 """Cross-track fixture tests with the Track A checkout supplied explicitly."""
 
+import importlib
 import json
 import os
 import platform
@@ -14,7 +15,8 @@ from aql.warehouse.storage import canonical, seal
 
 
 @pytest.mark.parametrize('drill', ('linked', 'wrong-command', 'wrong-strategy', 'tampered-output', 'missing-snapshot', 'wrong-cutoff', 'tampered-ledger', 'duplicate-census', 'extra-census',
-                                    'interrupted-after-factory', 'warmup', 'warmup-projection-substitution', 'wrong-source-scope', 'corrupt-snapshot'))
+                                    'interrupted-after-factory', 'warmup', 'warmup-projection-substitution', 'wrong-source-scope', 'corrupt-snapshot',
+                                    'component-pin', 'dirty-postcheck'))
 def test_detached_stage_chain(tmp_path, monkeypatch, request, drill):
     import aql.research
 
@@ -22,7 +24,7 @@ def test_detached_stage_chain(tmp_path, monkeypatch, request, drill):
     if not checkout:
         pytest.skip('Cross-track fixture requires a separate Track A checkout')
     checkout = Path(checkout).resolve(strict=True)
-    expected = '87c935f370cd91d5b3234bfbf8b0916bc7710e22'
+    expected = '99bf40c49efe5e2b5bb8912f876dec3aa300c207'
     actual = subprocess.run(['git', '-C', str(checkout), 'rev-parse', 'HEAD'], check=True,
                             capture_output=True, text=True).stdout.strip()
     assert actual == expected, 'Track A fixture checkout differs from the reviewed dependency'
@@ -106,6 +108,15 @@ def test_detached_stage_chain(tmp_path, monkeypatch, request, drill):
         factory_pins['strategy_plugin_sha256'] = 'f' * 64
     (snapshot / 'authority.json').write_bytes(canonical(authority))
     (snapshot / 'strategy.json').write_bytes(canonical(definition))
+    opportunity = dict(schema='aql.cycle3.opportunity-definition.v1', start_ms=start, end_ms=end,
+                       warmup_start_ms=start, decision_delay_ms=0, directions=['LONG'])
+    (snapshot / 'opportunity.json').write_bytes(canonical(opportunity))
+    from aql.research.btc_rehearsal_components import COMPONENTS
+
+    component_pins = {}
+    for module_name in COMPONENTS:
+        module_path = Path(importlib.util.find_spec(module_name).origin)
+        component_pins[module_name] = dict(path=str(module_path), sha256=seal(module_path.read_bytes()))
     command = Path(btc_rehearsal_cycle3_stages.__file__).read_bytes()
     command_pin = seal(command)
     preflight_pin = seal(Path(preflight.__file__).read_bytes())
@@ -113,10 +124,11 @@ def test_detached_stage_chain(tmp_path, monkeypatch, request, drill):
     plan_path = tmp_path / 'plan.json'
     for index, stage in enumerate(STAGES[:7]):
         if index < 2:
-            preflight_plan = dict(stage=stage, staging=str(staging), snapshot_root=str(snapshot),
+            preflight_plan = dict(stage=stage, run_mode='DIAGNOSTIC', staging=str(staging), snapshot_root=str(snapshot),
                                   original_root=str(tmp_path / 'unused-owner-path'), run_id='fixture',
                                   command_sha256=preflight_pin, previous_receipt_sha256=previous,
                                   previous_command_sha256=preflight_pin, repository=str(repo),
+                                  component_pins=component_pins, track_a_root=str(checkout), track_a_head=expected,
                                   device=platform.node(), repo_head=repo_head, disk_reserve_bytes=1,
                                   source_identity=query['dataset_id'], snapshot_sha256=export_pin,
                                   export_manifest=export_manifest,
@@ -146,16 +158,21 @@ def test_detached_stage_chain(tmp_path, monkeypatch, request, drill):
                 assert json.loads((staging / f'{index}.receipt.json').read_bytes())['status'] == 'REFUSED'
                 assert not (staging / 'completion.json').exists()
                 return
+            if index == 0:
+                environment_plan = dict(preflight_plan)
             previous = preflight.execute(stage, plan_path, seal(canonical(preflight_plan)))
             outputs[str(index)] = seal((staging / f'{index}.output.json').read_bytes())
             continue
-        plan = dict(stage=stage, staging=str(staging), snapshot_root=str(snapshot),
+        plan = dict(stage=stage, run_mode='DIAGNOSTIC', staging=str(staging), snapshot_root=str(snapshot),
                     original_root=str(tmp_path / 'unused-owner-path'), run_id='fixture',
                     authority_sha256=seal(canonical(authority)), definition_sha256=seal(canonical(definition)),
                     command_sha256=command_pin, previous_receipt_sha256=previous,
                     previous_command_sha256=preflight_pin if index == 2 else command_pin, stage_output_pins=outputs,
-                    cycle3_code_sha256=seal(Path(cycle3_offline.__file__).read_bytes()),
+                    component_pins=component_pins, track_a_root=str(checkout), track_a_head=expected, opportunity_sha256=seal(canonical(opportunity)),
                     started_utc='2026-12-09T00:00:00Z', ended_utc='2026-12-09T00:00:01Z')
+        if drill == 'component-pin' and index == 2:
+            plan['component_pins'] = dict(component_pins, **{
+                'aql.research.cycle3_census': component_pins['aql.research.cycle3_census'] | {'sha256': '0' * 64}})
         if drill == 'wrong-command' and index == 2:
             plan['command_sha256'] = '0' * 64
         if drill == 'tampered-output' and index == 4:
@@ -179,7 +196,7 @@ def test_detached_stage_chain(tmp_path, monkeypatch, request, drill):
             assert not (staging / 'completion.json').exists()
             return
         plan_path.write_bytes(canonical(plan))
-        failure = {('wrong-command', 2): 'STAGE_COMMAND_PIN',
+        failure = {('wrong-command', 2): 'STAGE_COMMAND_PIN', ('component-pin', 2): 'COMPONENT_PIN',
                    ('wrong-strategy', 3): 'FACTORY_PIN_MISMATCH',
                    ('wrong-source-scope', 2): 'AUTHORITY_SCOPE',
                    ('tampered-output', 4): 'INPUT_PIN',
@@ -189,6 +206,9 @@ def test_detached_stage_chain(tmp_path, monkeypatch, request, drill):
             with pytest.raises(ValueError, match=failure):
                 execute(stage, plan_path, seal(canonical(plan)))
             assert not (staging / 'completion.json').exists()
+            failure_record = json.loads((staging / f'{index}.failure.json').read_bytes())
+            assert failure_record['exception_type'] == 'ValueError'
+            assert failure in failure_record['reason']
             if drill == 'wrong-strategy':
                 assert json.loads((staging / '3.receipt.json').read_bytes())['status'] == 'REFUSED'
             return
@@ -196,6 +216,10 @@ def test_detached_stage_chain(tmp_path, monkeypatch, request, drill):
         outputs[str(index)] = seal((staging / f'{index}.output.json').read_bytes())
 
     manifest = json.loads((staging / '6.output.json').read_bytes())
+    reconciliation = json.loads((staging / '5.output.json').read_bytes())
+    assert reconciliation['population_count'] == 0
+    assert len(reconciliation['exclusions']) == 2880
+    assert reconciliation['coverage_status'] == 'PARTIAL'
     assert manifest['status'] == 'UNAVAILABLE'
     assert manifest['limitations']['historical_known_at_ms_unset_share'] == 1
     assert manifest['evidence']['census_sha256'] == outputs['2']
@@ -215,13 +239,22 @@ def test_detached_stage_chain(tmp_path, monkeypatch, request, drill):
     after = dict(before, phase='AFTER')
     final_command = seal(Path(btc_rehearsal_final_stage.__file__).read_bytes())
     command_pins = dict.fromkeys(STAGES[:-1], command_pin) | dict.fromkeys(STAGES[:2], preflight_pin)
-    final_plan = dict(staging=str(staging), run_id='fixture', command_sha256=final_command,
+    final_plan = dict(run_mode='DIAGNOSTIC', staging=str(staging), run_id='fixture', command_sha256=final_command,
                       command_pins=command_pins, previous_receipt_sha256=previous, source_identity='fixture',
+                      environment_plan=environment_plan, component_pins=component_pins,
+                      track_a_root=str(checkout), track_a_head=expected,
                       before=before, after=after, before_sha256=seal(canonical(before)),
                       after_sha256=seal(canonical(after)))
     plan_path.write_bytes(canonical(final_plan))
+    if drill == 'dirty-postcheck':
+        (repo / 'unexpected.txt').write_text('fixture')
+        with pytest.raises(ValueError, match='ENVIRONMENT_IDENTITY'):
+            btc_rehearsal_final_stage.execute(plan_path, seal(canonical(final_plan)))
+        assert (staging / '7.failure.json').exists()
+        assert not (staging / 'completion.json').exists()
+        return
     terminal = btc_rehearsal_final_stage.execute(plan_path, seal(canonical(final_plan)))
     publish_unavailable(staging, run_id='fixture', terminal_pin=terminal,
-                        command_pins=command_pins | {STAGES[-1]: final_command})
+                        command_pins=command_pins | {STAGES[-1]: final_command}, run_mode='DIAGNOSTIC')
     assert json.loads((staging / 'unavailable.json').read_bytes())['status'] == 'UNAVAILABLE'
     assert not (staging / 'completion.json').exists()

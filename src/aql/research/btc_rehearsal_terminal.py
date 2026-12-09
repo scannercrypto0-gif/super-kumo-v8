@@ -12,13 +12,14 @@ def publish(plan_path, plan_pin):
     raw = _read(Path(plan_path))
     need(seal(raw) == plan_pin, 'REHEARSAL_TERMINAL_PLAN_PIN')
     plan = json.loads(raw)
-    need(type(plan) is dict and set(plan) == {
+    need(type(plan) is dict and (set(plan) - {'run_mode'}) == {
         'schema', 'staging', 'run_id', 'command_pins', 'terminal_pin', 'outcome',
     } and plan['schema'] == 'aql.rehearsal.terminal-plan.v1', 'REHEARSAL_TERMINAL_PLAN')
     publishers = {'PASS': publish_completion, 'UNAVAILABLE': publish_unavailable}
     need(type(plan['outcome']) is str and plan['outcome'] in publishers, 'REHEARSAL_TERMINAL_OUTCOME')
     return publishers[plan['outcome']](plan['staging'], run_id=plan['run_id'],
-                                       command_pins=plan['command_pins'], terminal_pin=plan['terminal_pin'])
+                                       command_pins=plan['command_pins'], terminal_pin=plan['terminal_pin'],
+                                       run_mode=plan.get('run_mode'))
 
 
 def main():
