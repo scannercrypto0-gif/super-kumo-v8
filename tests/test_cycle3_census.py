@@ -91,3 +91,19 @@ def test_decision_and_delivery_bytes_checked():
         reconcile(census, pin(census), decisions=[row], evidence_objects=wrong, **args)
     result = reconcile(census, pin(census), decisions=[row], evidence_objects=objects, **args)
     assert result['dispositions'][0] == row
+
+
+def test_evidence_loader_reads_independent_pins(tmp_path):
+    from aql.research.cycle3_census import read_evidence_objects
+
+    source, definition = market()
+    args = dict(source=source, source_pin=pin(source), definition=definition, definition_pin=pin(definition))
+    census = produce(**args)
+    row, objects = decision_evidence(census['opportunities'][0])
+    for digest, raw in objects.items():
+        (tmp_path / (digest + '.json')).write_bytes(raw)
+    verified = read_evidence_objects(tmp_path, list(objects))
+    assert reconcile(census, pin(census), decisions=[row], evidence_objects=verified, **args)['dispositions'][0] == row
+    (tmp_path / (row['evidence_sha256'] + '.json')).write_bytes(b'{}')
+    with pytest.raises(ValueError, match='CYCLE3_EVIDENCE_PIN'):
+        read_evidence_objects(tmp_path, list(objects))

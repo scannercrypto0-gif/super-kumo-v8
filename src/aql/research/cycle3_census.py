@@ -149,3 +149,30 @@ def reconcile(census, census_pin, *, source, source_pin, definition, definition_
     return dict(schema='aql.cycle3.reconciliation.v1', **SAFETY, census_sha256=census_pin,
                 decisions_sha256=seal(canonical(decisions)), dispositions=rows,
                 status='PARTIAL' if partial else 'PASS')
+
+
+def read_evidence_objects(root, pins):
+    """Load explicitly pinned decision and delivery objects from a confined directory."""
+    from pathlib import Path
+    import stat
+
+    root = Path(root)
+    need(root.is_absolute() and '..' not in root.parts, 'CYCLE3_EVIDENCE_ROOT')
+    for component in (root, *root.parents):
+        info = component.lstat()
+        need(stat.S_ISDIR(info.st_mode) and not getattr(info, 'st_file_attributes', 0) & 0x400,
+             'CYCLE3_EVIDENCE_ROOT')
+    need(type(pins) is list and len(pins) <= 40_320, 'CYCLE3_EVIDENCE_LIMIT')
+    objects = {}
+    for pin in pins:
+        need(type(pin) is str and HEX.fullmatch(pin) and pin not in objects, 'CYCLE3_EVIDENCE_PIN')
+        path = root / (pin + '.json')
+        info = path.lstat()
+        need(stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+             and not getattr(info, 'st_file_attributes', 0) & 0x400,
+             'CYCLE3_EVIDENCE_PATH')
+        with path.open('rb') as handle:
+            raw = handle.read(8193)
+        need(0 < len(raw) <= 8192 and seal(raw) == pin, 'CYCLE3_EVIDENCE_PIN')
+        objects[pin] = raw
+    return objects
