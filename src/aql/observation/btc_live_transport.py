@@ -28,7 +28,7 @@ def capture_frames(connect, *, monotonic, sleep, stop, record, observe):
         observe(payload)
 
 
-def iter_capture_frames(connect, *, monotonic, sleep, stop, record, attempt_history=None):
+def iter_capture_frames(connect, *, monotonic, sleep, stop, record, attempt_history=None, tick=lambda: None):
     """Yield public messages with transport ownership scoped to iteration."""
     attempts = deque() if attempt_history is None else attempt_history
     failures = 0
@@ -48,6 +48,7 @@ def iter_capture_frames(connect, *, monotonic, sleep, stop, record, attempt_hist
                 record('RECONNECTED_GAP_UNRESOLVED', {'start': gap_start, 'end': started})
                 gap_start = None
             while not stop():
+                tick()
                 now = monotonic()
                 ping_remaining = PING_DEADLINE_SECONDS - (now - last_ping)
                 remaining = ROTATE_SECONDS - (now - started)

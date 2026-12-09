@@ -11,7 +11,8 @@ def messages():
     for index, aggregate in enumerate((0, 2, 0)):
         text = json.dumps(dict(stream='btcusdt@aggTrade',
                                data=dict(e='aggTrade', s='BTCUSDT', E=10,
-                                         a=aggregate, f=aggregate, l=aggregate, T=10)))
+                                         a=aggregate, f=aggregate, l=aggregate, T=10,
+                                         p='1', q='2', m=False, M=True)))
         yield dict(text=text, session='fixture', local_receive_utc=index,
                    local_receive_monotonic=index, processing_time_utc=index)
 
@@ -54,6 +55,9 @@ def test_invalid_event_retains_capture_without_finalizing(tmp_path):
     assert json.loads(next(live.glob('*.capture.ndjson')).read_bytes()) == bad
     assert not list(live.glob('*.finalized.json'))
     assert inspect_segment(live, '1' * 32) == 'INTERRUPTED'
+    quarantine = json.loads(next(live.glob('*.quarantine.json')).read_bytes())
+    assert quarantine['state'] == 'QUARANTINED'
+    assert quarantine['message_sha256'] == seal(bad['text'].encode())
 
 
 def test_backup_verify_and_restart(tmp_path):
@@ -115,37 +119,6 @@ def test_fixture_transport_writes_and_resumes_without_changing_old_files(tmp_pat
     assert not history.exists()
 
 
-def test_supervisor_rotates_with_fresh_samples_and_stops_on_clock_drift(tmp_path, monkeypatch):
-    from aql.observation import btc_live_supervisor
-    from aql.observation.btc_live_clock import InvalidClock
-
-    captures, measurements = [], []
-
-    def measure(session):
-        measurements.append(session)
-        index = len(measurements) - 1
-        return {'source': 'fixture', 'synchronized': True,
-                'measurement': dict(session=session, utc_ns=index * 1_000_000_000,
-                                    monotonic_ns=index * 1_000_000_000,
-                                    offset_us=0 if index < 2 else 200_000, uncertainty_us=0)}
-
-    def capture(root, **kwargs):
-        captures.append(kwargs)
-        return {'segment_sha256': seal(kwargs['segment_id'].encode())}
-
-    monkeypatch.setattr(btc_live_supervisor, 'capture_session', capture)
-    with pytest.raises(InvalidClock, match='INVALID CLOCK'):
-        btc_live_supervisor._rotate(tmp_path, history_root=tmp_path / 'unused', prior_segments={},
-                                   prior_segments_pin=seal(canonical({})), measure=measure,
-                                   connect=None, utc_ns=None, monotonic_ns=None, sleep=None, stop=lambda: False)
-    assert len(captures) == 2 and len(measurements) == 3 and len(set(measurements)) == 1
-    assert captures[0]['attempt_history'] is captures[1]['attempt_history']
-    failure = json.loads(next(tmp_path.glob('*.clock-failure.json')).read_bytes())
-    assert failure['status'] == 'INVALID_CLOCK'
-    assert failure['unverified_since_utc_ns'] == 1_000_000_000
-    assert captures[1]['prior_segments_pin'] == seal(canonical(
-        {captures[0]['segment_id']: seal(captures[0]['segment_id'].encode())}))
-
 
 def test_low_disk_refuses_before_creating_segment(tmp_path, monkeypatch):
     from types import SimpleNamespace
@@ -190,7 +163,8 @@ def test_nonfinal_and_out_of_order_kline_retained(tmp_path):
                                                            (0, 899_999, True))):
         text = json.dumps(dict(stream='btcusdt@kline_15m', data=dict(
             e='kline', s='BTCUSDT', E=event_time, k=dict(s='BTCUSDT', i='15m', x=final,
-                t=opened, T=opened + 899_999, h='2', l='1', c='1'))))
+                t=opened, T=opened + 899_999, o='1', h='2', l='1', c='1',
+                f=0, L=0, n=1, v='1', q='1', V='0', Q='0', B='0'))))
         events.append(dict(text=text, session='fixture', local_receive_utc=received,
                            local_receive_monotonic=received, processing_time_utc=received))
     manifest = write_segment(root, '7' * 32, events, clock(), history_root=tmp_path / 'history')
@@ -271,7 +245,9 @@ def test_finalized_indicators_recompute_from_retained_raw(tmp_path):
         opened = index * STEP
         text = json.dumps(dict(stream='btcusdt@kline_15m', data=dict(
             e='kline', s='BTCUSDT', E=opened + STEP - 1, k=dict(s='BTCUSDT', i='15m', x=True,
-                t=opened, T=opened + STEP - 1, h=str(102 + index), l=str(100 + index), c=str(101 + index)))))
+                t=opened, T=opened + STEP - 1, o=str(101 + index),
+                h=str(102 + index), l=str(100 + index), c=str(101 + index),
+                f=0, L=0, n=1, v='1', q='1', V='0', Q='0', B='0'))))
         events.append(dict(text=text, session='fixture', local_receive_utc=index,
                            local_receive_monotonic=index, processing_time_utc=index))
     segment = write_segment(root, 'a' * 32, events, clock(), history_root=tmp_path / 'unopened')

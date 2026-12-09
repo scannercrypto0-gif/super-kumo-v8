@@ -1,5 +1,6 @@
 """Bounded evidence segments for the public BTCUSDT Spot observation stream."""
 
+from decimal import Decimal
 import json
 import os
 from pathlib import Path
@@ -19,6 +20,14 @@ DISK_RESERVE = 2 * 1024**3
 SEGMENT_ID = re.compile(r'[0-9a-f]{32}')
 
 
+def _decimal(value, *, positive=False):
+    need(type(value) is str and re.fullmatch(r'[0-9]{1,24}(?:\.[0-9]{1,24})?', value),
+         'LIVE_MARKET_DECIMAL')
+    parsed = Decimal(value)
+    need(parsed > 0 if positive else parsed >= 0, 'LIVE_MARKET_DECIMAL')
+    return parsed
+
+
 def _decode(text):
     event = json.loads(text)
     need(type(event) is dict and set(event) == {'stream', 'data'}
@@ -30,9 +39,14 @@ def _decode(text):
     if stream == 'btcusdt@aggTrade':
         need(data.get('e') == 'aggTrade' and all(type(data.get(key)) is int and data[key] >= 0
                                                for key in ('a', 'f', 'l', 'T'))
-             and data['f'] <= data['l'], 'LIVE_TRADE_SHAPE')
+             and data['f'] <= data['l'] and type(data.get('m')) is bool
+             and type(data.get('M')) is bool, 'LIVE_TRADE_SHAPE')
+        _decimal(data.get('p'), positive=True)
+        _decimal(data.get('q'), positive=True)
         return dict(stream=stream, exchange_event_time=checked_time,
                     exchange_transaction_time=data['T'], aggregate_id=data['a'],
+                    price=data['p'], quantity=data['q'], buyer_is_maker=data['m'],
+                    first_trade_id=data['f'], last_trade_id=data['l'],
                     source_confirmed_close=False), None
     candle = data.get('k')
     need(stream == 'btcusdt@kline_15m' and data.get('e') == 'kline'
@@ -40,12 +54,26 @@ def _decode(text):
          and candle.get('i') == '15m' and type(candle.get('x')) is bool
          and type(candle.get('t')) is int and candle['t'] >= 0 and candle['t'] % STEP == 0
          and candle.get('T') == candle['t'] + STEP - 1, 'LIVE_KLINE_SHAPE')
+    need(all(type(candle.get(key)) is int for key in ('f', 'L', 'n'))
+         and candle['n'] >= 0 and (
+             candle['n'] == 0 and -1 <= candle['f'] <= candle['L']
+             or candle['n'] > 0 and 0 <= candle['f'] <= candle['L']
+             and candle['n'] <= candle['L'] - candle['f'] + 1), 'LIVE_KLINE_TRADE_BOUNDS')
+    opened, high, low, closed = (_decimal(candle.get(key), positive=True) for key in ('o', 'h', 'l', 'c'))
+    volume, quote, taker, taker_quote = (_decimal(candle.get(key)) for key in ('v', 'q', 'V', 'Q'))
+    need(low <= min(opened, closed) <= max(opened, closed) <= high
+         and taker <= volume and taker_quote <= quote and type(candle.get('B')) is str,
+         'LIVE_KLINE_MARKET_FIELDS')
     final = candle['x']
     need(not final or checked_time >= candle['T'], 'LIVE_PREMATURE_CLOSE')
     state = dict(stream=stream, exchange_event_time=checked_time,
-                 exchange_transaction_time=None, open_ms=candle['t'], source_confirmed_close=final)
+                 exchange_transaction_time=None, open_ms=candle['t'], source_confirmed_close=final,
+                 open=candle['o'], high=candle['h'], low=candle['l'], close=candle['c'],
+                 volume=candle['v'], quote_volume=candle['q'], taker_volume=candle['V'],
+                 taker_quote_volume=candle['Q'], trades=candle['n'],
+                 first_trade_id=candle['f'], last_trade_id=candle['L'])
     return state, (dict(open_ms=candle['t'], high=candle['h'], low=candle['l'],
-                        close=candle['c'], source_confirmed_close=True) if final else None)
+                        close=candle['c'], source_confirmed_close=True, source_payload_sha256=seal(canonical(candle))) if final else None)
 
 
 def _create(path, raw):
@@ -65,7 +93,7 @@ def _safe_root(root):
     return root
 
 
-def write_segment(root, segment_id, messages, clock, *, history_root):
+def write_segment(root, segment_id, messages, clock, *, history_root, continuity=None):
     """Write an offline-verifiable segment from an already approved capture source.
 
     Both roots must be independently approved by the caller. The historical
@@ -89,7 +117,10 @@ def write_segment(root, segment_id, messages, clock, *, history_root):
     prefix = root / segment_id
     _create(prefix.with_suffix('.open.json'), canonical(dict(state='OPEN', segment_id=segment_id)))
     lines, normalized, candles = [], [], {}
-    seen_trades = {}
+    continuity = {'trades': {}, 'candles': {}} if continuity is None else continuity
+    seen_trades = continuity['trades']
+    known_candles = continuity['candles']
+    previous_open = max(known_candles, default=None)
     size = 0
     with prefix.with_suffix('.capture.ndjson').open('xb') as spool:
         for message in messages:
@@ -105,7 +136,12 @@ def write_segment(root, segment_id, messages, clock, *, history_root):
             spool.flush()
             os.fsync(spool.fileno())
             lines.append(line)
-            event, candle = _decode(text)
+            try:
+                event, candle = _decode(text)
+            except (ValueError, KeyError, TypeError):
+                _create(prefix.with_suffix('.quarantine.json'), canonical(dict(
+                    state='QUARANTINED', raw_record=len(lines) - 1, message_sha256=seal(text.encode('utf-8')))))
+                raise
             if 'aggregate_id' in event:
                 identity = event['aggregate_id']
                 data_pin = seal(canonical(json.loads(text)['data']))
@@ -115,10 +151,12 @@ def write_segment(root, segment_id, messages, clock, *, history_root):
                 seen_trades[identity] = data_pin
             if candle:
                 opened = candle['open_ms']
-                if opened in candles:
-                    need(candles[opened] == candle, 'LIVE_CONFLICTING_FINAL_CANDLE')
+                if opened in known_candles:
+                    need(known_candles[opened] == candle, 'LIVE_CONFLICTING_FINAL_CANDLE')
                     continue
+                need(previous_open is None or opened > previous_open, 'LIVE_LATE_FINAL_CANDLE')
                 candles[opened] = candle
+                known_candles[opened] = candle
             normalized.append(dict(event, raw_record=len(lines) - 1,
                                    local_receive_utc=message['local_receive_utc'],
                                    local_receive_monotonic=message['local_receive_monotonic'],
@@ -144,6 +182,8 @@ def write_segment(root, segment_id, messages, clock, *, history_root):
     _create(normalized_path, derived)
     need(normalized_path.read_bytes() == derived, 'LIVE_NORMALIZED_READBACK')
     opens = sorted(candles)
+    gap_opens = ([previous_open] + opens) if previous_open is not None else opens
+    all_outputs = indicators(known_candles[key] for key in sorted(known_candles))
     trade_ids = sorted(seen_trades)
     manifest = dict(state='FINALIZED', segment_id=segment_id, source_identity=ENDPOINT,
                     symbol='BTCUSDT', interval='15m', schema='aql.btc-live-segment.v1',
@@ -152,8 +192,8 @@ def write_segment(root, segment_id, messages, clock, *, history_root):
                     indicator_policy_sha256=POLICY_SHA256,
                     aggregate_id_discontinuities=[[left, right] for left, right in zip(trade_ids, trade_ids[1:])
                                                   if right > left + 1],
-                    indicators=indicators(candles[key] for key in opens),
-                    gaps=[[left + STEP, right] for left, right in zip(opens, opens[1:])
+                    indicators=[item for item in all_outputs if item['open_ms'] in candles],
+                    gaps=[[left + STEP, right] for left, right in zip(gap_opens, gap_opens[1:])
                           if right != left + STEP], completion_status='NOT_ATTESTED')
     _create(prefix.with_suffix('.finalized.json'), canonical(manifest))
     return manifest
