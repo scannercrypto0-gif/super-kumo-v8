@@ -24,6 +24,12 @@ def capture_frames(connect, *, monotonic, sleep, stop, record, observe):
     Rate-limit and other terminal refusals propagate. Only explicit transport
     interruptions are retried. The recorder must persist lifecycle evidence.
     """
+    for payload in iter_capture_frames(connect, monotonic=monotonic, sleep=sleep, stop=stop, record=record):
+        observe(payload)
+
+
+def iter_capture_frames(connect, *, monotonic, sleep, stop, record):
+    """Yield public messages with transport ownership scoped to iteration."""
     attempts = deque()
     failures = 0
     while not stop():
@@ -51,7 +57,7 @@ def capture_frames(connect, *, monotonic, sleep, stop, record, observe):
                     connection.pong(payload)
                     last_ping = monotonic()
                 elif frame == 'TEXT':
-                    observe(payload)
+                    yield payload
                 elif frame == 'SHUTDOWN':
                     record('SERVER_SHUTDOWN', payload)
                     record('ROTATION_COVERAGE_UNVERIFIED', monotonic())

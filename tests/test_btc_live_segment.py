@@ -76,3 +76,39 @@ def test_backup_verify_and_restart(tmp_path):
     with pytest.raises(ValueError, match='LIVE_RESTART_SEGMENT_INTEGRITY'):
         restart_manifest(backup, **args)
     assert not history.exists()
+
+
+def test_fixture_transport_writes_and_resumes_without_changing_old_files(tmp_path):
+    pytest.importorskip('pyarrow')
+    from aql.observation.btc_live_capture_session import capture_session
+
+    root = tmp_path / 'capture'
+    root.mkdir()
+    history = tmp_path / 'unopened'
+    clock_record = {'source': 'fixture-clock', 'synchronized': True,
+                    'measurement': dict(session='fixture', utc_ns=0, monotonic_ns=0,
+                                        offset_us=0, uncertainty_us=0)}
+    class Connection:
+        def __init__(self):
+            self.frames = iter([('TEXT', next(messages())['text']), ('NORMAL_CLOSE', None)])
+        def receive(self, *, timeout):
+            return next(self.frames)
+        def close(self):
+            pass
+
+    args = dict(history_root=history, run_id='initial', clock_record=clock_record,
+                clock_record_pin=seal(canonical(clock_record)), approved_clock_source='fixture-clock',
+                started_utc='2026-12-09T00:00:00Z', connect=lambda *a, **k: Connection(),
+                utc_ns=lambda: 0, monotonic_ns=lambda: 0, sleep=lambda _: None, stop=lambda: False)
+    old_id = '3' * 32
+    retained = capture_session(root, segment_id=old_id, prior_segments={},
+                               prior_segments_pin=seal(canonical({})), **args)
+    snapshot = {path: path.read_bytes() for path in root.iterdir()}
+    previous = {old_id: retained['segment_sha256']}
+    next_clock = {**clock_record, 'measurement': {**clock_record['measurement'], 'session': 'resume'}}
+    args.update(run_id='resume', clock_record=next_clock, clock_record_pin=seal(canonical(next_clock)))
+    restarted = capture_session(root, segment_id='4' * 32, prior_segments=previous,
+                                 prior_segments_pin=seal(canonical(previous)), **args)
+    assert restarted['evidence']['prior_segments'][0]['state'] == 'FINALIZED'
+    assert all(path.read_bytes() == expected for path, expected in snapshot.items())
+    assert not history.exists()
