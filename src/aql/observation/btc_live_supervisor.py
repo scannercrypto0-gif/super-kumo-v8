@@ -39,7 +39,7 @@ def collect_windows(root, *, history_root, prior_segments, prior_segments_pin,
                     clock_executable, clock_executable_sha256, approved_clock_source, plan, plan_pin, stop):
     """Rotate a bounded number of segments under native time and one writer lease."""
     need(sys.platform == 'win32', 'LIVE_WINDOWS_REQUIRED')
-    need(type(plan) is dict and 'backup_root' in plan, 'LIVE_BACKUP_REQUIRED')
+    need(type(plan) is dict and 'backup_root' in plan and plan.get('dated_layout') is True, 'LIVE_BACKUP_AND_LAYOUT_REQUIRED')
     candidate, history = Path(root), Path(history_root)
     need(candidate.is_absolute() and history.is_absolute()
          and '..' not in candidate.parts and '..' not in history.parts

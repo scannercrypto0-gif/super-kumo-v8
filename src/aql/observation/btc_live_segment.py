@@ -93,7 +93,7 @@ def _safe_root(root):
     return root
 
 
-def write_segment(root, segment_id, messages, clock, *, history_root, continuity=None):
+def write_segment(root, segment_id, messages, clock, *, history_root, continuity=None, artifact_paths=None):
     """Write an offline-verifiable segment from an already approved capture source.
 
     Both roots must be independently approved by the caller. The historical
@@ -115,14 +115,21 @@ def write_segment(root, segment_id, messages, clock, *, history_root, continuity
     import pyarrow.parquet as pq
 
     prefix = root / segment_id
-    _create(prefix.with_suffix('.open.json'), canonical(dict(state='OPEN', segment_id=segment_id)))
+
+    def artifact(suffix):
+        path = artifact_paths[suffix] if artifact_paths is not None else prefix.with_suffix(suffix)
+        need(path.is_relative_to(root) and path.name == segment_id + suffix, 'LIVE_ARTIFACT_SCOPE')
+        _safe_root(path.parent)
+        return path
+
+    _create(artifact('.open.json'), canonical(dict(state='OPEN', segment_id=segment_id)))
     lines, normalized, candles = [], [], {}
     continuity = {'trades': {}, 'candles': {}} if continuity is None else continuity
     seen_trades = continuity['trades']
     known_candles = continuity['candles']
     previous_open = max(known_candles, default=None)
     size = 0
-    with prefix.with_suffix('.capture.ndjson').open('xb') as spool:
+    with artifact('.capture.ndjson').open('xb') as spool:
         for message in messages:
             need(len(lines) < MAX_MESSAGES, 'LIVE_MESSAGE_LIMIT')
             text = message['text']
@@ -139,7 +146,7 @@ def write_segment(root, segment_id, messages, clock, *, history_root, continuity
             try:
                 event, candle = _decode(text)
             except (ValueError, KeyError, TypeError):
-                _create(prefix.with_suffix('.quarantine.json'), canonical(dict(
+                _create(artifact('.quarantine.json'), canonical(dict(
                     state='QUARANTINED', raw_record=len(lines) - 1, message_sha256=seal(text.encode('utf-8')))))
                 raise
             if 'aggregate_id' in event:
@@ -163,10 +170,10 @@ def write_segment(root, segment_id, messages, clock, *, history_root, continuity
                                    processing_time_utc=message['processing_time_utc']))
     need(bool(lines), 'LIVE_EMPTY_SEGMENT')
     raw = b'\n'.join(lines) + b'\n'
-    need(prefix.with_suffix('.capture.ndjson').read_bytes() == raw, 'LIVE_CAPTURE_READBACK')
+    need(artifact('.capture.ndjson').read_bytes() == raw, 'LIVE_CAPTURE_READBACK')
     compressed = pa.Codec('zstd').compress(raw).to_pybytes()
     need(len(compressed) <= MAX_SEGMENT_BYTES, 'LIVE_COMPRESSED_SEGMENT_LIMIT')
-    raw_path = prefix.with_suffix('.ndjson.zst')
+    raw_path = artifact('.ndjson.zst')
     _create(raw_path, compressed)
     retained = raw_path.read_bytes()
     restored = pa.Codec('zstd').decompress(retained, len(raw)).to_pybytes()
@@ -178,7 +185,7 @@ def write_segment(root, segment_id, messages, clock, *, history_root, continuity
     pq.write_table(table, sink, compression='zstd')
     derived = sink.getvalue().to_pybytes()
     need(len(derived) <= MAX_SEGMENT_BYTES, 'LIVE_NORMALIZED_SEGMENT_LIMIT')
-    normalized_path = prefix.with_suffix('.parquet')
+    normalized_path = artifact('.parquet')
     _create(normalized_path, derived)
     need(normalized_path.read_bytes() == derived, 'LIVE_NORMALIZED_READBACK')
     opens = sorted(candles)
@@ -195,17 +202,20 @@ def write_segment(root, segment_id, messages, clock, *, history_root, continuity
                     indicators=[item for item in all_outputs if item['open_ms'] in candles],
                     gaps=[[left + STEP, right] for left, right in zip(gap_opens, gap_opens[1:])
                           if right != left + STEP], completion_status='NOT_ATTESTED')
-    _create(prefix.with_suffix('.finalized.json'), canonical(manifest))
+    _create(artifact('.finalized.json'), canonical(manifest))
     return manifest
 
 
-def inspect_segment(root, segment_id, *, manifest_sha256=None):
+def inspect_segment(root, segment_id, *, manifest_sha256=None, artifact_paths=None):
     """Read back a closed segment or identify an interrupted spool; never repair."""
     need(type(segment_id) is str and SEGMENT_ID.fullmatch(segment_id), 'LIVE_SEGMENT_ID')
     prefix = _safe_root(root) / segment_id
-    final = prefix.with_suffix('.finalized.json')
+    def artifact(suffix):
+        return artifact_paths[suffix] if artifact_paths is not None else prefix.with_suffix(suffix)
+
+    final = artifact('.finalized.json')
     if not final.exists():
-        return 'INTERRUPTED' if prefix.with_suffix('.open.json').exists() else 'MISSING'
+        return 'INTERRUPTED' if artifact('.open.json').exists() else 'MISSING'
     try:
         raw_manifest = final.read_bytes()
         if manifest_sha256 is None or seal(raw_manifest) != manifest_sha256:
@@ -215,14 +225,14 @@ def inspect_segment(root, segment_id, *, manifest_sha256=None):
                 or manifest['source_identity'] != ENDPOINT
                 or not 0 < manifest['raw_bytes'] <= MAX_SEGMENT_BYTES):
             return 'CORRUPTED'
-        raw = prefix.with_suffix('.ndjson.zst').read_bytes()
+        raw = artifact('.ndjson.zst').read_bytes()
         if (seal(raw) != manifest['raw_sha256']
-                or seal(prefix.with_suffix('.parquet').read_bytes()) != manifest['normalized_sha256']):
+                or seal(artifact('.parquet').read_bytes()) != manifest['normalized_sha256']):
             return 'CORRUPTED'
         import pyarrow as pa
 
         decoded = pa.Codec('zstd').decompress(raw, manifest['raw_bytes']).to_pybytes()
-        spool = prefix.with_suffix('.capture.ndjson')
+        spool = artifact('.capture.ndjson')
         return ('FINALIZED' if len(decoded.splitlines()) == manifest['raw_records']
                 and spool.stat().st_size == len(decoded) and spool.read_bytes() == decoded else 'CORRUPTED')
     except (OSError, ValueError, KeyError, TypeError):
