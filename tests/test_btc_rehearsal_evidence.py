@@ -65,3 +65,35 @@ def test_snapshot_byte_binding(snapshot):
     else:
         with pytest.raises(ValueError, match='SNAPSHOT_MISSING_OR_CHANGED'):
             verify_snapshot(*args, **scope)
+
+
+@pytest.mark.parametrize(('case', 'reason'), [
+    ('valid', None), ('absent', 'SNAPSHOT_MISSING_OR_CHANGED'),
+    ('tampered', 'SNAPSHOT_MISSING_OR_CHANGED'), ('overlap', 'ISOLATION_OVERLAP'),
+    ('hardlink', 'SNAPSHOT_FILE'),
+])
+def test_isolated_snapshot_path(tmp_path, case, reason):
+    from aql.research.btc_rehearsal_evidence import read_isolated_snapshot
+
+    expected = b'approved detached fixture'
+    original = tmp_path / 'original'
+    approved = original if case == 'overlap' else tmp_path / 'snapshot'
+    approved.mkdir()
+    snapshot = approved / 'snapshot.json'
+    if case != 'absent':
+        snapshot.write_bytes(b'modified' if case == 'tampered' else expected)
+    if case == 'hardlink':
+        (tmp_path / 'alias.json').hardlink_to(snapshot)
+    start, end = 0, 30 * 86_400_000
+    manifest = dict(schema='aql.rehearsal.snapshot-export.v1', symbol='BTCUSDT', interval='15m',
+                    source_identity='fixture', snapshot_sha256=seal(expected),
+                    start_ms=start, end_ms=end, gap_ledger_sha256=pin('ledger'))
+    args = dict(original_root=original, staging_root=tmp_path / 'staging',
+                snapshot_pin=seal(expected), manifest=manifest, manifest_pin=pin(manifest),
+                source_identity='fixture', start_ms=start, end_ms=end)
+    if reason:
+        with pytest.raises(ValueError, match=reason):
+            read_isolated_snapshot(approved, **args)
+    else:
+        assert read_isolated_snapshot(approved, **args) == expected
+        assert not original.exists()

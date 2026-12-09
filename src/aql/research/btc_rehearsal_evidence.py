@@ -3,7 +3,10 @@
 Pins must come from the independent run-plan store, outside stage outputs.
 This module does not open the original Warehouse or issue stage receipts.
 """
+import os
+from pathlib import Path
 import re
+import stat
 
 from aql.holdout import HOLDOUT_START_MS
 from aql.warehouse.storage import canonical, need, seal
@@ -79,16 +82,61 @@ def verify_snapshot(snapshot, snapshot_pin, manifest, manifest_pin, *,
     the approved isolated root. This function accepts bytes only and has no
     Warehouse path or fallback.
     """
-    _verify_pin(manifest, manifest_pin)
-    need(type(snapshot) is bytes and _is_pin(snapshot_pin) and seal(snapshot) == snapshot_pin,
+    _verify_snapshot_manifest(manifest, manifest_pin, snapshot_pin, source_identity, start_ms, end_ms)
+    need(type(snapshot) is bytes and seal(snapshot) == snapshot_pin,
          'REHEARSAL_SNAPSHOT_MISSING_OR_CHANGED')
+
+
+def _verify_snapshot_manifest(manifest, manifest_pin, snapshot_pin, source_identity, start_ms, end_ms):
+    _verify_pin(manifest, manifest_pin)
     need(type(start_ms) is int and type(end_ms) is int
          and 0 <= start_ms < end_ms < HOLDOUT_START_MS
          and end_ms - start_ms == 30 * 86_400_000 and start_ms % 86_400_000 == 0
          and type(source_identity) is str and bool(source_identity.strip())
+         and _is_pin(snapshot_pin)
          and type(manifest) is dict and manifest.get('schema') == 'aql.rehearsal.snapshot-export.v1'
          and manifest.get('symbol') == 'BTCUSDT' and manifest.get('interval') == '15m'
          and manifest.get('source_identity') == source_identity
          and manifest.get('snapshot_sha256') == snapshot_pin
          and manifest.get('start_ms') == start_ms and manifest.get('end_ms') == end_ms
          and _is_pin(manifest.get('gap_ledger_sha256')), 'REHEARSAL_SNAPSHOT_SCOPE')
+
+
+def read_isolated_snapshot(snapshot_root, *, original_root, staging_root, snapshot_pin,
+                           manifest, manifest_pin, source_identity, start_ms, end_ms):
+    """Read the fixed snapshot filename inside an independently approved root.
+
+    The original root is used only as a lexical exclusion boundary. No
+    original Warehouse directory, database or fallback is opened.
+    """
+    paths = [Path(path) for path in (snapshot_root, original_root, staging_root)]
+    need(all(path.is_absolute() and '..' not in path.parts for path in paths),
+         'REHEARSAL_ISOLATION_PATH')
+    approved, original, staging = paths
+    need(all(not a.is_relative_to(b) and not b.is_relative_to(a)
+             for a, b in ((approved, original), (approved, staging), (staging, original))),
+         'REHEARSAL_ISOLATION_OVERLAP')
+
+    # Validate the independently pinned scope before reading the export.
+    _verify_snapshot_manifest(manifest, manifest_pin, snapshot_pin, source_identity, start_ms, end_ms)
+    path = approved / 'snapshot.json'
+    try:
+        for component in (*reversed(approved.parents), approved, path):
+            info = component.lstat()
+            need(not stat.S_ISLNK(info.st_mode)
+                 and not getattr(info, 'st_file_attributes', 0) & 0x400,
+                 'REHEARSAL_SNAPSHOT_LINK')
+        limit = 8 * 1024 * 1024  # Bound used by the existing detached export reader.
+        need(stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+             and 0 < info.st_size <= limit, 'REHEARSAL_SNAPSHOT_FILE')
+        with path.open('rb') as file:
+            opened = os.fstat(file.fileno())
+            need(os.path.samestat(info, opened) and opened.st_nlink == 1,
+                 'REHEARSAL_SNAPSHOT_CHANGED')
+            data = file.read(limit + 1)
+        need(len(data) <= limit, 'REHEARSAL_SNAPSHOT_FILE')
+    except FileNotFoundError as error:
+        raise ValueError('REHEARSAL_SNAPSHOT_MISSING_OR_CHANGED') from error
+    verify_snapshot(data, snapshot_pin, manifest, manifest_pin, source_identity=source_identity,
+                    start_ms=start_ms, end_ms=end_ms)
+    return data
