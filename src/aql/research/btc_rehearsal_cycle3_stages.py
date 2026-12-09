@@ -54,6 +54,16 @@ def execute(stage, plan_path, plan_pin):
     snapshot = read_only / 'snapshot.json'
     authority_file = read_only / 'authority.json'
     kwargs = dict(authority_sha256=plan['authority_sha256'])
+    gate = staged(1)
+    authority = _document(authority_file, plan['authority_sha256'])
+    need(gate.get('schema') == 'aql.rehearsal.data-gate.v1'
+         and gate['snapshot_sha256'] == authority['source_bytes_sha256']
+         and gate['query_sha256'] == authority['query_sha256']
+         and gate['cutoff_ms'] == authority['cutoff_ms']
+         and gate['warmup'][0] == authority['start_ms']
+         and gate['window'][1] == authority['end_ms'], 'REHEARSAL_DATA_GATE_BINDING')
+    # Track A's detached diagnostic currently counts the entire export.
+    need(gate['warmup'][0] == gate['window'][0], 'REHEARSAL_UNSUPPORTED_DIAGNOSTIC_WARMUP')
     status = 'UNAVAILABLE'
     try:
         if index == 2:
