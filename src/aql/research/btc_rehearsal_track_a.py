@@ -24,15 +24,18 @@ def verify_cycle3_chain(adapter, adapter_pin, factory, factory_pin, manifest, ma
     need(adapter['plan'].get('census_sha256') == expected_census_pin
          and factory.get('census_sha256') == expected_census_pin,
          'REHEARSAL_CYCLE3_CENSUS_BINDING')
+    expected_evidence = dict(adapter_sha256=adapter_pin, factory_sha256=factory_pin)
+    if expected_census_pin is not None:
+        expected_evidence['census_sha256'] = expected_census_pin
     status = adapter['status']
     need(status in ('PASS', 'PARTIAL', 'UNAVAILABLE')
          and status == factory['status'] == manifest['status']
          and manifest['schema'] == 'aql.research-run-manifest.v1'
          and manifest['run_id'] == expected_run_id
-         and manifest['evidence'] == dict(adapter_sha256=adapter_pin, factory_sha256=factory_pin),
+         and manifest['evidence'] == expected_evidence,
          'REHEARSAL_CYCLE3_MANIFEST_BINDING')
-    if expected_census_pin is None:
-        need(status == 'UNAVAILABLE' and factory['schema'] == 'aql.cycle3.factory-refusal.v1'
+    if factory['schema'] == 'aql.cycle3.factory-refusal.v1':
+        need(status == 'UNAVAILABLE'
              and factory['disposition'] == 'REFUSE_EVALUATION'
              and adapter['plugin_batch_sha256'] is None, 'REHEARSAL_CYCLE3_REFUSAL')
     else:

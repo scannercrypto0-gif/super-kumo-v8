@@ -1,0 +1,100 @@
+"""Cross-track fixture tests with the Track A checkout supplied explicitly."""
+
+import json
+import os
+from pathlib import Path
+
+import pytest
+
+from aql.research.btc_rehearsal_cycle3_stages import execute
+from aql.research.btc_rehearsal_evidence import STAGES
+from aql.research.btc_rehearsal_receipts import retain_stage
+from aql.warehouse.storage import canonical, seal
+
+
+@pytest.mark.parametrize('drill', ('linked', 'wrong-command', 'wrong-strategy', 'tampered-output'))
+def test_detached_stage_chain(tmp_path, monkeypatch, drill):
+    import aql.research
+
+    checkout = os.getenv('AQL_CYCLE3_FIXTURE_CHECKOUT')
+    if not checkout:
+        pytest.skip('Cross-track fixture requires a separate Track A checkout')
+    monkeypatch.setattr(aql.research, '__path__', [*aql.research.__path__,
+                        str(Path(checkout) / 'src/aql/research')])
+    from aql.research import btc_rehearsal_cycle3_stages, cycle3_offline
+    from research_wp_r0 import aql_factory_h_generic_signal_adapter_v1 as factory
+    from research_wp_r0.aql_warehouse_research_export_v1 import query_export
+    from tests.test_warehouse import DAY, KEY, START, fixture, warehouse
+    from tools.scanner_strategy_f import research_strategy_plugin as scanner
+
+    staging, snapshot = tmp_path / 'stage', tmp_path / 'snapshot'
+    staging.mkdir()
+    snapshot.mkdir()
+    store = warehouse(tmp_path / 'synthetic-producer')
+    raw, checksum = fixture(count=15)
+    with store.writer():
+        store.import_archive(raw, checksum, KEY, observed_ms=START + DAY)
+    export = snapshot / 'snapshot.json'
+    export.write_bytes(canonical(store.query('15m', START, START + 900_000,
+                                             cutoff_ms=START + DAY, include_registry=True)))
+    export_pin = seal(export.read_bytes())
+    query = query_export(export, expected_sha256=export_pin, max_end_ms=1795392000000)
+    definition = json.loads(Path('tools/strategy_service_offline/fixtures/strategies.json')
+                            .read_bytes())[0]['payload']['definition']
+    plugin = scanner.register_strategy_plugin(
+        definition, config_digest=scanner.manual_config_digest(definition))
+    policy = scanner.research_signal_policy(source_class='OWNER_LOCAL_RECOVERY_DIAGNOSTIC')
+    factory_pins = dict(strategy_definition_sha256=plugin['payload']['definition_digest'],
+                        strategy_plugin_sha256=plugin['sha256'], config_sha256=plugin['payload']['config_digest'],
+                        scanner_evaluator_code_sha256=scanner._code_sha(), scanner_policy_sha256=policy['sha256'],
+                        factory_code_sha256=seal(Path(factory.__file__).read_bytes()))
+    authority = dict(schema='aql.cycle3.source-authority.v1', source_bytes_sha256=export_pin,
+                     registry_sha256=query['manifest_integrity_sha256'], dataset_id=query['dataset_id'],
+                     source_version=1, query_sha256=query['query_sha256'], symbol='BTCUSDT',
+                     interval='15m', start_ms=START, end_ms=START + 900_000, cutoff_ms=START + DAY,
+                     factory_pins=factory_pins)
+    if drill == 'wrong-strategy':
+        factory_pins['strategy_plugin_sha256'] = 'f' * 64
+    (snapshot / 'authority.json').write_bytes(canonical(authority))
+    (snapshot / 'strategy.json').write_bytes(canonical(definition))
+    command = Path(btc_rehearsal_cycle3_stages.__file__).read_bytes()
+    command_pin = seal(command)
+    previous, outputs = None, {}
+    plan_path = tmp_path / 'plan.json'
+    for index, stage in enumerate(STAGES[:7]):
+        if index < 2:
+            previous = retain_stage(staging, run_id='fixture', stage=stage, command=command,
+                                    command_pin=command_pin, previous_pin=previous,
+                                    output={'fixture_precondition': True}, log=b'fixture', status='PASS')
+            continue
+        plan = dict(stage=stage, staging=str(staging), snapshot_root=str(snapshot),
+                    original_root=str(tmp_path / 'unused-owner-path'), run_id='fixture',
+                    authority_sha256=seal(canonical(authority)), definition_sha256=seal(canonical(definition)),
+                    command_sha256=command_pin, previous_receipt_sha256=previous,
+                    previous_command_sha256=command_pin, stage_output_pins=outputs,
+                    cycle3_code_sha256=seal(Path(cycle3_offline.__file__).read_bytes()),
+                    started_utc='2026-12-09T00:00:00Z', ended_utc='2026-12-09T00:00:01Z')
+        if drill == 'wrong-command' and index == 2:
+            plan['command_sha256'] = '0' * 64
+        if drill == 'tampered-output' and index == 4:
+            (staging / '3.output.json').write_bytes(b'{}')
+        plan_path.write_bytes(canonical(plan))
+        failure = {('wrong-command', 2): 'STAGE_COMMAND_PIN',
+                   ('wrong-strategy', 3): 'FACTORY_PIN_MISMATCH',
+                   ('tampered-output', 4): 'INPUT_PIN'}.get((drill, index))
+        if failure:
+            with pytest.raises(ValueError, match=failure):
+                execute(stage, plan_path, seal(canonical(plan)))
+            assert not (staging / 'completion.json').exists()
+            if drill == 'wrong-strategy':
+                assert json.loads((staging / '3.receipt.json').read_bytes())['status'] == 'REFUSED'
+            return
+        previous = execute(stage, plan_path, seal(canonical(plan)))
+        outputs[str(index)] = seal((staging / f'{index}.output.json').read_bytes())
+
+    manifest = json.loads((staging / '6.output.json').read_bytes())
+    assert manifest['status'] == 'UNAVAILABLE'
+    assert manifest['limitations']['historical_known_at_ms_unset_share'] == 1
+    assert manifest['evidence']['census_sha256'] == outputs['2']
+    assert not (staging / 'completion.json').exists()
+    assert not (tmp_path / 'unused-owner-path').exists()

@@ -63,7 +63,7 @@ def retain_stage(staging, *, run_id, stage, command, command_pin, previous_pin, 
              and parent.get('log_sha256') == seal(_read(root / f'{index - 1}.log'))
              and parent.get('output_sha256') == seal(_read(root / f'{index - 1}.output.json'))
              and (parent.get('status') == 'PASS'
-                  or parent.get('status') == status == 'UNAVAILABLE'),
+                  or parent.get('status') == 'UNAVAILABLE' and status in ('UNAVAILABLE', 'REFUSED')),
              'REHEARSAL_PREDECESSOR_REFUSED')
     else:
         need(previous_pin is None, 'REHEARSAL_UNEXPECTED_PREDECESSOR')

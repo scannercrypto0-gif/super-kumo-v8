@@ -1,0 +1,103 @@
+"""Separately invoke the Cycle 3 diagnostic stages of a rehearsal."""
+
+import argparse
+import json
+from pathlib import Path
+
+from aql.research.btc_rehearsal_evidence import STAGES, verify_predecessor
+from aql.research.btc_rehearsal_receipts import _read, _root, retain_stage
+from aql.research.btc_rehearsal_track_a import verify_cycle3_chain
+from aql.warehouse.storage import canonical, need, seal
+
+DIAGNOSTIC_STAGES = STAGES[2:7]
+
+
+def _document(path, pin):
+    raw = _read(path)
+    need(seal(raw) == pin, 'REHEARSAL_INPUT_PIN')
+    return json.loads(raw)
+
+
+def execute(stage, plan_path, plan_pin):
+    """Process one stage using the same reviewed Track A package for replay."""
+    from aql.research import cycle3_offline
+
+    need(stage in DIAGNOSTIC_STAGES, 'REHEARSAL_STAGE_SCOPE')
+    plan = _document(Path(plan_path), plan_pin)
+    need(plan['stage'] == stage and plan['cycle3_code_sha256'] == seal(
+        _read(Path(cycle3_offline.__file__))), 'REHEARSAL_STAGE_CODE_PIN')
+    root = _root(plan['staging'])
+    read_only = _root(plan['snapshot_root'])
+    original = Path(plan['original_root'])
+    need(original.is_absolute() and '..' not in original.parts
+         and all(not a.is_relative_to(b) and not b.is_relative_to(a)
+                 for a, b in ((root, read_only), (root, original), (read_only, original))),
+         'REHEARSAL_ISOLATION_OVERLAP')
+    command = _read(Path(__file__))
+    need(seal(command) == plan['command_sha256'], 'REHEARSAL_STAGE_COMMAND_PIN')
+    index = STAGES.index(stage)
+    prior_pin = plan['previous_receipt_sha256']
+    prior = _document(root / f'{index - 1}.receipt.json', prior_pin)
+    if index <= 3:
+        verify_predecessor(stage, integration_run_id=plan['run_id'], receipt=prior,
+                           receipt_pin=prior_pin, command_pin=plan['previous_command_sha256'])
+    else:
+        need(prior['stage_id'] == STAGES[index - 1] and prior['integration_run_id'] == plan['run_id']
+             and prior['command_sha256'] == plan['previous_command_sha256']
+             and prior['status'] == 'UNAVAILABLE', 'REHEARSAL_DIAGNOSTIC_PREDECESSOR')
+    _document(root / f'{index - 1}.output.json', prior['output_sha256'])
+    need(seal(_read(root / f'{index - 1}.log')) == prior['log_sha256'], 'REHEARSAL_INPUT_PIN')
+
+    def staged(position):
+        return _document(root / f'{position}.output.json', plan['stage_output_pins'][str(position)])
+
+    snapshot = read_only / 'snapshot.json'
+    authority_file = read_only / 'authority.json'
+    kwargs = dict(authority_sha256=plan['authority_sha256'])
+    status = 'UNAVAILABLE'
+    try:
+        if index == 2:
+            output = cycle3_offline.commit_detached_census(snapshot, authority_file, **kwargs)
+            status = 'PASS'  # Census commitment succeeded; decision availability is still unproven.
+        else:
+            census = staged(2)
+            kwargs.update(definition=_document(read_only / 'strategy.json', plan['definition_sha256']),
+                          census=census, census_pin=plan['stage_output_pins']['2'])
+            if index == 3:
+                output = cycle3_offline.run_adapter(snapshot, authority_file, **kwargs)
+            elif index == 4:
+                output = cycle3_offline.verify_unavailable_handoff(staged(3), snapshot, authority_file, **kwargs)
+            else:
+                adapter, factory = staged(3), staged(4)
+                manifest = cycle3_offline.research_run_manifest(
+                    adapter, factory, run_id=plan['run_id'], started_utc=plan['started_utc'],
+                    ended_utc=plan['ended_utc'])
+                verify_cycle3_chain(adapter, plan['stage_output_pins']['3'], factory,
+                                    plan['stage_output_pins']['4'], manifest, seal(canonical(manifest)),
+                                    expected_authority_pin=kwargs['authority_sha256'],
+                                    expected_census_pin=kwargs['census_pin'], expected_run_id=plan['run_id'])
+                output = (manifest if index == 6 else dict(
+                    status='UNAVAILABLE', disposition_count=None, census_sha256=kwargs['census_pin'],
+                    reason='NO_VERIFIED_DECISION_TIME_AVAILABILITY'))
+    except (ValueError, OSError):
+        status, output = 'REFUSED', {'reason': 'REHEARSAL_CYCLE3_STAGE_REFUSED'}
+        retain_stage(root, run_id=plan['run_id'], stage=stage, command=command,
+                     command_pin=plan['command_sha256'], previous_pin=prior_pin,
+                     output=output, log=canonical(output), status=status)
+        raise
+    return retain_stage(root, run_id=plan['run_id'], stage=stage, command=command,
+                        command_pin=plan['command_sha256'], previous_pin=prior_pin,
+                        output=output, log=canonical(dict(stage=stage, status=status)), status=status)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('stage', choices=DIAGNOSTIC_STAGES)
+    parser.add_argument('--plan', type=Path, required=True)
+    parser.add_argument('--plan-sha256', required=True)
+    args = parser.parse_args()
+    print(execute(args.stage, args.plan, args.plan_sha256))
+
+
+if __name__ == '__main__':
+    main()
