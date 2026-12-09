@@ -12,6 +12,13 @@ COMPONENTS = (
     'aql.research.cycle3_offline',
     'aql.research.cycle3_admission',
     'aql.research.cycle3_census',
+    'aql.research.cycle3_positive_fixture',
+    'research_wp_r0.aql_factory_e_research_results_store_v1',
+    'research_wp_r0.aql_factory_h_research_package_v1',
+    'research_wp_r0.aql_archive_custody_bridge_v1',
+    'tools.scanner_strategy_b.native15m',
+    'tools.scanner_strategy_f.research_e2e_diagnostic',
+    'tools.atlas_017_research',
     'research_wp_r0.aql_warehouse_research_export_v1',
     'research_wp_r0.aql_factory_h_generic_signal_adapter_v1',
     'research_wp_r0.strategy_definition',
@@ -48,3 +55,44 @@ def verify_components(pins, *, track_a_root, track_a_head):
         module = importlib.import_module(name)
         need(Path(module.__file__) == actual and seal(_read(actual)) == expected['sha256'],
              'REHEARSAL_COMPONENT_LOAD')
+    verify_loaded_dependencies(track_a_root, track_a_head)
+
+
+def verify_loaded_dependencies(track_a_root, track_a_head):
+    """Check loaded first-party transitive source bytes against the pinned Git tree.
+
+    Common code may be loaded from either reviewed checkout. The Track A
+    implementation modules themselves are separately confined to Track A.
+    """
+    from hashlib import sha1
+    import sys
+
+    root = Path(track_a_root)
+    local = Path(__file__).resolve().parents[3]
+    tree = subprocess.run(['git', '-C', str(root), 'ls-tree', '-rz', track_a_head],
+                          capture_output=True, check=True, timeout=10).stdout
+    files = {}
+    for line in tree.split(b'\0'):
+        if not line:
+            continue
+        meta, relative = line.split(b'\t', 1)
+        mode, kind, digest = meta.decode('ascii').split()
+        if kind == 'blob' and mode in ('100644', '100755'):
+            files[relative.decode()] = digest
+    for name, module in tuple(sys.modules.items()):
+        if not name.startswith(('aql.', 'tools.', 'research_wp_r0.')) or name.startswith(
+            'aql.research.btc_rehearsal_'
+        ):
+            continue
+        loaded = getattr(module, '__file__', None)
+        if loaded is None:
+            continue
+        location = Path(loaded)
+        need(location.is_absolute() and location.resolve(strict=True) == location
+             and getattr(getattr(module, '__spec__', None), 'origin', None) == loaded
+             and (location.is_relative_to(root) or location.is_relative_to(local)),
+             'REHEARSAL_TRANSITIVE_DEPENDENCY_ORIGIN')
+        relative = location.relative_to(root if location.is_relative_to(root) else local).as_posix()
+        raw = _read(location)
+        committed = sha1(b'blob ' + str(len(raw)).encode('ascii') + b'\0' + raw).hexdigest()
+        need(files.get(relative) == committed, 'REHEARSAL_TRANSITIVE_DEPENDENCY_PIN')

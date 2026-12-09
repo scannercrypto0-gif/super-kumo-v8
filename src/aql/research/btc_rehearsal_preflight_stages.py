@@ -10,7 +10,7 @@ import subprocess
 import sys
 
 from aql.research.btc_rehearsal_components import verify_components
-from aql.research.btc_rehearsal_failures import now, retain_failure
+from aql.research.btc_rehearsal_failures import begin_stage, retain_failure
 from aql.research.btc_rehearsal_evidence import SAFETY, STAGES, read_isolated_snapshot, verify_predecessor
 from aql.research.btc_rehearsal_receipts import _read, _root, retain_stage
 from aql.warehouse.storage import canonical, need, seal
@@ -107,9 +107,10 @@ def execute(stage, plan_file, plan_pin):
     raw = _read(Path(plan_file))
     need(seal(raw) == plan_pin, 'REHEARSAL_PREFLIGHT_PLAN_PIN')
     plan = json.loads(raw)
-    need(plan['run_mode'] == 'DIAGNOSTIC', 'REHEARSAL_RUN_MODE')
+    need(plan['run_mode'] in ('DIAGNOSTIC', 'POSITIVE_FIXTURE'), 'REHEARSAL_RUN_MODE')
     need(stage in STAGES[:2] and plan['stage'] == stage, 'REHEARSAL_STAGE_SCOPE')
-    started = now()
+    started = begin_stage(plan['staging'], stage=stage, run_id=plan['run_id'],
+                          run_mode=plan['run_mode'], plan_pin=plan_pin)
     try:
         return _execute(stage, plan)
     except (Exception, KeyboardInterrupt) as error:
@@ -130,6 +131,7 @@ def _execute(stage, plan):
         raw_parent = _read(staging / '0.receipt.json')
         need(seal(raw_parent) == previous_pin, 'REHEARSAL_PREDECESSOR_PIN')
         parent = json.loads(raw_parent)
+        need(parent.get('run_mode') == plan['run_mode'], 'REHEARSAL_RUN_MODE')
         verify_predecessor(stage, integration_run_id=plan['run_id'], receipt_pin=previous_pin,
                            receipt=parent, command_pin=plan['previous_command_sha256'])
         raw_output = _read(staging / '0.output.json')

@@ -16,7 +16,7 @@ from aql.warehouse.storage import canonical, seal
 
 @pytest.mark.parametrize('drill', ('linked', 'wrong-command', 'wrong-strategy', 'tampered-output', 'missing-snapshot', 'wrong-cutoff', 'tampered-ledger', 'duplicate-census', 'extra-census',
                                     'interrupted-after-factory', 'warmup', 'warmup-projection-substitution', 'wrong-source-scope', 'corrupt-snapshot',
-                                    'component-pin', 'dirty-postcheck'))
+                                    'component-pin', 'dirty-postcheck', 'positive', 'positive-mode-substitution', 'transitive-origin-substitution', 'positive-tampered-after-final'))
 def test_detached_stage_chain(tmp_path, monkeypatch, request, drill):
     import aql.research
 
@@ -24,7 +24,7 @@ def test_detached_stage_chain(tmp_path, monkeypatch, request, drill):
     if not checkout:
         pytest.skip('Cross-track fixture requires a separate Track A checkout')
     checkout = Path(checkout).resolve(strict=True)
-    expected = '99bf40c49efe5e2b5bb8912f876dec3aa300c207'
+    expected = '58a5067b6dc0f77647c3f60d63f1e7dff80b1412'
     actual = subprocess.run(['git', '-C', str(checkout), 'rev-parse', 'HEAD'], check=True,
                             capture_output=True, text=True).stdout.strip()
     assert actual == expected, 'Track A fixture checkout differs from the reviewed dependency'
@@ -62,6 +62,16 @@ def test_detached_stage_chain(tmp_path, monkeypatch, request, drill):
             for opened in range(warmup, end, 900_000)]
     export = snapshot / 'snapshot.json'
     full = dict(bars=bars, registry=registry, requested_window=[warmup, end], cutoff_ms=cutoff)
+    mode = 'POSITIVE_FIXTURE' if drill.startswith('positive') else 'DIAGNOSTIC'
+    if mode == 'POSITIVE_FIXTURE':
+        from aql.research.cycle3_positive_fixture import fixture_material
+
+        raw, witness = fixture_material(start, end, cutoff)
+        (snapshot / 'fixture-clock.json').write_bytes(witness)
+        full = json.loads(raw)
+        registry = full['registry']
+    else:
+        witness = b''
     export.write_bytes(canonical(full))
     export_pin = seal(export.read_bytes())
     evaluation = export
@@ -92,7 +102,7 @@ def test_detached_stage_chain(tmp_path, monkeypatch, request, drill):
                             .read_bytes())[0]['payload']['definition']
     plugin = scanner.register_strategy_plugin(
         definition, config_digest=scanner.manual_config_digest(definition))
-    policy = scanner.research_signal_policy(source_class='OWNER_LOCAL_RECOVERY_DIAGNOSTIC')
+    policy = scanner.research_signal_policy(source_class='TEST_ONLY' if mode == 'POSITIVE_FIXTURE' else 'OWNER_LOCAL_RECOVERY_DIAGNOSTIC')
     factory_pins = dict(strategy_definition_sha256=plugin['payload']['definition_digest'],
                         strategy_plugin_sha256=plugin['sha256'], config_sha256=plugin['payload']['config_digest'],
                         scanner_evaluator_code_sha256=scanner._code_sha(), scanner_policy_sha256=policy['sha256'],
@@ -124,7 +134,7 @@ def test_detached_stage_chain(tmp_path, monkeypatch, request, drill):
     plan_path = tmp_path / 'plan.json'
     for index, stage in enumerate(STAGES[:7]):
         if index < 2:
-            preflight_plan = dict(stage=stage, run_mode='DIAGNOSTIC', staging=str(staging), snapshot_root=str(snapshot),
+            preflight_plan = dict(stage=stage, run_mode=mode, staging=str(staging), snapshot_root=str(snapshot),
                                   original_root=str(tmp_path / 'unused-owner-path'), run_id='fixture',
                                   command_sha256=preflight_pin, previous_receipt_sha256=previous,
                                   previous_command_sha256=preflight_pin, repository=str(repo),
@@ -163,16 +173,25 @@ def test_detached_stage_chain(tmp_path, monkeypatch, request, drill):
             previous = preflight.execute(stage, plan_path, seal(canonical(preflight_plan)))
             outputs[str(index)] = seal((staging / f'{index}.output.json').read_bytes())
             continue
-        plan = dict(stage=stage, run_mode='DIAGNOSTIC', staging=str(staging), snapshot_root=str(snapshot),
+        plan = dict(stage=stage, run_mode=mode, staging=str(staging), snapshot_root=str(snapshot),
                     original_root=str(tmp_path / 'unused-owner-path'), run_id='fixture',
                     authority_sha256=seal(canonical(authority)), definition_sha256=seal(canonical(definition)),
                     command_sha256=command_pin, previous_receipt_sha256=previous,
                     previous_command_sha256=preflight_pin if index == 2 else command_pin, stage_output_pins=outputs,
                     component_pins=component_pins, track_a_root=str(checkout), track_a_head=expected, opportunity_sha256=seal(canonical(opportunity)),
+                    fixture_witness_sha256=seal(witness),
                     started_utc='2026-12-09T00:00:00Z', ended_utc='2026-12-09T00:00:01Z')
+        if drill == 'transitive-origin-substitution' and index == 2:
+            from research_wp_r0 import offline_input_audit
+
+            substituted = tmp_path / 'substitute.py'
+            substituted.write_bytes(Path(offline_input_audit.__file__).read_bytes())
+            monkeypatch.setattr(offline_input_audit, '__file__', str(substituted))
         if drill == 'component-pin' and index == 2:
             plan['component_pins'] = dict(component_pins, **{
                 'aql.research.cycle3_census': component_pins['aql.research.cycle3_census'] | {'sha256': '0' * 64}})
+        if drill == 'positive-mode-substitution' and index == 3:
+            plan['run_mode'] = 'DIAGNOSTIC'
         if drill == 'wrong-command' and index == 2:
             plan['command_sha256'] = '0' * 64
         if drill == 'tampered-output' and index == 4:
@@ -196,7 +215,8 @@ def test_detached_stage_chain(tmp_path, monkeypatch, request, drill):
             assert not (staging / 'completion.json').exists()
             return
         plan_path.write_bytes(canonical(plan))
-        failure = {('wrong-command', 2): 'STAGE_COMMAND_PIN', ('component-pin', 2): 'COMPONENT_PIN',
+        failure = {('transitive-origin-substitution', 2): 'TRANSITIVE_DEPENDENCY_ORIGIN',
+                   ('positive-mode-substitution', 3): 'RUN_MODE', ('wrong-command', 2): 'STAGE_COMMAND_PIN', ('component-pin', 2): 'COMPONENT_PIN',
                    ('wrong-strategy', 3): 'FACTORY_PIN_MISMATCH',
                    ('wrong-source-scope', 2): 'AUTHORITY_SCOPE',
                    ('tampered-output', 4): 'INPUT_PIN',
@@ -217,21 +237,31 @@ def test_detached_stage_chain(tmp_path, monkeypatch, request, drill):
 
     manifest = json.loads((staging / '6.output.json').read_bytes())
     reconciliation = json.loads((staging / '5.output.json').read_bytes())
-    assert reconciliation['population_count'] == 0
-    assert len(reconciliation['exclusions']) == 2880
-    assert reconciliation['coverage_status'] == 'PARTIAL'
-    assert manifest['status'] == 'UNAVAILABLE'
-    assert manifest['limitations']['historical_known_at_ms_unset_share'] == 1
-    assert manifest['evidence']['census_sha256'] == outputs['2']
-    assert manifest['limitations']['decision_point_count'] == 2880
-    assert manifest['data_conditions']['warmup'] == dict(
-        window=[warmup, start], interval_count=(start - warmup) // 900_000,
-        included_in_decision_population=False)
+    if mode == 'POSITIVE_FIXTURE':
+        packet = json.loads((staging / '3.output.json').read_bytes())
+        signals = packet['scanner_signal_batch']['payload']['signal_counts']
+        assert signals['UNKNOWN'] < 2880
+        accepted = json.loads((staging / '4.output.json').read_bytes())
+        assert accepted['result']['factory_report_sha256']
+        assert reconciliation['status'] == 'PASS' and len(reconciliation['dispositions']) == 2880
+        assert manifest['status'] == 'PASS' and manifest['results']['opportunities'] == 2880
+        assert manifest['evidence']['factory_sha256'] == outputs['4']
+    else:
+        assert reconciliation['population_count'] == 0
+        assert len(reconciliation['exclusions']) == 2880
+        assert reconciliation['coverage_status'] == 'PARTIAL'
+        assert manifest['status'] == 'UNAVAILABLE'
+        assert manifest['limitations']['historical_known_at_ms_unset_share'] == 1
+        assert manifest['evidence']['census_sha256'] == outputs['2']
+        assert manifest['limitations']['decision_point_count'] == 2880
+        assert manifest['data_conditions']['warmup'] == dict(
+            window=[warmup, start], interval_count=(start - warmup) // 900_000,
+            included_in_decision_population=False)
     assert not (staging / 'completion.json').exists()
     assert not (tmp_path / 'unused-owner-path').exists()
 
     from aql.research import btc_rehearsal_final_stage
-    from aql.research.btc_rehearsal_receipts import publish_unavailable
+    from aql.research.btc_rehearsal_receipts import publish_completion, publish_unavailable
 
     before = dict(schema='aql.rehearsal.warehouse-attestation.v1', integration_run_id='fixture',
                   source_identity='fixture', phase='BEFORE', inventory_sha256=seal(b'fixture'),
@@ -239,7 +269,7 @@ def test_detached_stage_chain(tmp_path, monkeypatch, request, drill):
     after = dict(before, phase='AFTER')
     final_command = seal(Path(btc_rehearsal_final_stage.__file__).read_bytes())
     command_pins = dict.fromkeys(STAGES[:-1], command_pin) | dict.fromkeys(STAGES[:2], preflight_pin)
-    final_plan = dict(run_mode='DIAGNOSTIC', staging=str(staging), run_id='fixture', command_sha256=final_command,
+    final_plan = dict(run_mode=mode, staging=str(staging), run_id='fixture', command_sha256=final_command,
                       command_pins=command_pins, previous_receipt_sha256=previous, source_identity='fixture',
                       environment_plan=environment_plan, component_pins=component_pins,
                       track_a_root=str(checkout), track_a_head=expected,
@@ -254,7 +284,22 @@ def test_detached_stage_chain(tmp_path, monkeypatch, request, drill):
         assert not (staging / 'completion.json').exists()
         return
     terminal = btc_rehearsal_final_stage.execute(plan_path, seal(canonical(final_plan)))
-    publish_unavailable(staging, run_id='fixture', terminal_pin=terminal,
-                        command_pins=command_pins | {STAGES[-1]: final_command}, run_mode='DIAGNOSTIC')
-    assert json.loads((staging / 'unavailable.json').read_bytes())['status'] == 'UNAVAILABLE'
-    assert not (staging / 'completion.json').exists()
+    if drill == 'positive-tampered-after-final':
+        database = staging / 'fixture-factory.sqlite'
+        database.write_bytes(database.read_bytes() + b'substitution')
+        with pytest.raises(ValueError, match='REHEARSAL_FIXTURE_FACTORY_DB'):
+            publish_completion(staging, run_id='fixture', terminal_pin=terminal,
+                               command_pins=command_pins | {STAGES[-1]: final_command}, run_mode=mode)
+        assert not (staging / 'completion.json').exists()
+        return
+    publisher = publish_completion if mode == 'POSITIVE_FIXTURE' else publish_unavailable
+    publisher(staging, run_id='fixture', terminal_pin=terminal,
+              command_pins=command_pins | {STAGES[-1]: final_command}, run_mode=mode)
+    if mode == 'POSITIVE_FIXTURE':
+        assert json.loads((staging / '7.output.json').read_bytes())['status'] == 'PASS'
+        completion = json.loads((staging / 'completion.json').read_bytes())
+        assert completion['status'] == 'PASS' and completion['run_mode'] == mode
+        assert not (staging / 'unavailable.json').exists()
+    else:
+        assert json.loads((staging / 'unavailable.json').read_bytes())['status'] == 'UNAVAILABLE'
+        assert not (staging / 'completion.json').exists()

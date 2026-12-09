@@ -125,6 +125,11 @@ def publish_completion(staging, *, run_id, command_pins, terminal_pin, run_mode=
     """Read back the full chain before creating an accepted completion receipt."""
     root, _ = _verify_terminal(staging, run_id=run_id, command_pins=command_pins,
                                terminal_pin=terminal_pin, allow_unavailable=False, run_mode=run_mode)
+    if run_mode == 'POSITIVE_FIXTURE':
+        factory = json.loads(_read(root / '4.output.json'))
+        need(factory['status'] == 'PASS'
+             and seal(_read(root / 'fixture-factory.sqlite')) == factory['db_sha256'],
+             'REHEARSAL_FIXTURE_FACTORY_DB')
     if (root / 'completion.json').exists():
         raise FileExistsError('REHEARSAL_COMPLETION_EXISTS')
     candidate = root / 'completion.candidate.json'
