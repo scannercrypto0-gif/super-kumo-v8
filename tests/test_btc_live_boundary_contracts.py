@@ -272,7 +272,10 @@ def test_empty_segment_still_emits_terminal_record(tmp_path):
     manifest = json.loads(next(root.glob('*.terminal.json')).read_bytes())
     assert manifest['status'] == 'ENDED' and manifest['stop_reason'] == 'TRANSPORT_NORMAL_CLOSE'
     assert manifest['final_indicator_state'] is None
-    assert set(manifest['segments']) == set(inventory)
+    assert set(manifest['segments']) == {key for key, entry in inventory.items()
+                                         if 'terminal_sha256' not in entry}
+    assert inventory[manifest['clock_session']]['terminal_sha256'] == seal(
+        next(root.glob('*.terminal.json')).read_bytes())
     assert not next(iter(manifest['segments'].values()))['finalized']
 
 
@@ -304,3 +307,35 @@ def test_recomputation_cap_stops_before_publication(tmp_path, monkeypatch):
         run(root, [json.dumps(kline(i)) for i in range(2)], {})
     assert len(next(root.glob('*.capture.ndjson')).read_bytes().splitlines()) == 2
     assert not list(root.glob('*.finalized.json'))
+
+
+@pytest.mark.parametrize('scenario', ['intact', 'deleted', 'modified', 'extra', 'moved'])
+def test_restart_verifies_pinned_terminal_manifest(tmp_path, scenario):
+    pytest.importorskip('pyarrow')
+    root = tmp_path / 'live'
+    root.mkdir()
+    inventory = run(root, [json.dumps(kline(0))], {}, overrides=dict(dated_layout=True))
+    session, entry = next((key, value) for key, value in inventory.items() if 'terminal_sha256' in value)
+    terminal = root / entry['location']
+    pinned_bytes = terminal.read_bytes()
+    assert entry['terminal_sha256'] == seal(pinned_bytes)
+    if scenario == 'deleted':
+        terminal.unlink()
+    elif scenario == 'modified':
+        terminal.write_bytes(pinned_bytes + b' ')
+    elif scenario == 'extra':
+        terminal.with_name(f"{'0' * 32}.terminal.json").write_bytes(pinned_bytes)
+    elif scenario == 'moved':
+        other_day = terminal.parent.with_name('02')
+        other_day.mkdir()
+        terminal.rename(other_day / terminal.name)
+
+    if scenario == 'intact':
+        resumed = run(root, [json.dumps(kline(1))], inventory, overrides=dict(dated_layout=True))
+        assert resumed[session] == entry and terminal.read_bytes() == pinned_bytes
+        assert sum('terminal_sha256' in value for value in resumed.values()) == 2
+    else:
+        expected = ('LIVE_RESTART_INVENTORY_SCOPE' if scenario in ('deleted', 'extra')
+                    else 'LIVE_RESTART_TERMINAL_PIN')
+        with pytest.raises(ValueError, match=expected):
+            run(root, [json.dumps(kline(1))], inventory, overrides=dict(dated_layout=True))

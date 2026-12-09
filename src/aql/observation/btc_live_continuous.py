@@ -201,7 +201,9 @@ def collect_stream(root, *, history_root, prior_segments, prior_segments_pin, pl
         target = (paths_for(root, session, utc_ns=run_started_utc_ns)['.terminal.json']
                   if plan.get('dated_layout') else root / f'{session}.terminal.json')
         raw = canonical(evidence)
+        need(session not in current, 'LIVE_RUN_TERMINAL_SCOPE')
         _create(target, raw)
+        current[session] = dict(terminal_sha256=seal(raw), location=target.relative_to(root).as_posix())
         if backup is not None:
             target_backup = (paths_for(backup, session, utc_ns=run_started_utc_ns)['.terminal.json']
                              if plan.get('dated_layout') else backup / target.name)

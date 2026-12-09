@@ -88,9 +88,6 @@ def _segment_inventory(root):
                 continue
             need(stat.S_ISREG(info.st_mode) and info.st_nlink == 1, 'LIVE_DESTINATION_LINK')
             segment, suffix = parse_artifact(root, path)
-            if suffix == '.terminal.json':
-                need(SEGMENT_ID.fullmatch(segment), 'LIVE_RUN_TERMINAL_SCOPE')
-                continue
             need(SEGMENT_ID.fullmatch(segment) and suffix not in files.get(segment, {}),
                  'LIVE_RESTART_UNRECOGNIZED_FILE')
             files.setdefault(segment, {})[suffix] = path
@@ -140,7 +137,7 @@ def _publication_pins(paths):
 
 
 def restart_manifest(root, *, run_id, prior_segments, prior_segments_pin, started_utc):
-    """Re-verify a separately pinned segment inventory before resuming capture."""
+    """Re-verify pinned segment and terminal manifest evidence before resuming capture."""
     need(type(run_id) is str and bool(run_id.strip()) and type(started_utc) is str,
          'LIVE_RUN_IDENTITY')
     need(type(prior_segments) is dict and seal(canonical(prior_segments)) == prior_segments_pin,
@@ -149,11 +146,20 @@ def restart_manifest(root, *, run_id, prior_segments, prior_segments_pin, starte
     verify_destination(root)
     files = _segment_inventory(root)
     need(set(files) == set(prior_segments), 'LIVE_RESTART_INVENTORY_SCOPE')
-    segments = []
+    segments, terminals = [], []
     for key, pin in sorted(prior_segments.items()):
         need(type(key) is str and SEGMENT_ID.fullmatch(key), 'LIVE_SEGMENT_ID')
         paths = files[key]
-        if type(pin) is dict and 'manifest_sha256' in pin:
+        if '.terminal.json' in paths or (type(pin) is dict and 'terminal_sha256' in pin):
+            need(type(pin) is dict and set(pin) == {'terminal_sha256', 'location'}
+                 and set(paths) == {'.terminal.json'}, 'LIVE_RESTART_TERMINAL_SCOPE')
+            path = paths['.terminal.json']
+            need(path.relative_to(root).as_posix() == pin['location'], 'LIVE_RESTART_TERMINAL_PIN')
+            with path.open('rb') as handle:
+                need(file_digest(handle, 'sha256').hexdigest() == pin['terminal_sha256'],
+                     'LIVE_RESTART_TERMINAL_PIN')
+            terminals.append(dict(session_id=key, **pin))
+        elif type(pin) is dict and 'manifest_sha256' in pin:
             need(set(pin) - {'locations'} == {'manifest_sha256', 'files'}
                  and _publication_pins(paths) == pin['manifest_sha256']
                  and _file_inventory_matches(root, paths, pin, 'files')
@@ -174,7 +180,8 @@ def restart_manifest(root, *, run_id, prior_segments, prior_segments_pin, starte
             segments.append(dict(segment_id=key, state='FINALIZED', manifest_sha256=pin))
     return dict(schema='aql.research-run-manifest.v1', run_id=run_id, started_utc=started_utc,
                 run_type='LIVE_OBSERVATION', status='RESTART_CHECKED', source=ENDPOINT,
-                evidence=dict(prior_segments=segments, inventory_sha256=prior_segments_pin),
+                evidence=dict(prior_segments=segments, prior_terminal_manifests=terminals,
+                              inventory_sha256=prior_segments_pin),
                 limitations=['NEW_TRUSTED_CLOCK_SAMPLE_REQUIRED', 'PRIOR_GAPS_NOT_RESOLVED'],
                 strategy='NOT_APPLICABLE', trades='NOT_APPLICABLE', performance='NOT_APPLICABLE',
                 holdout_start_ms=HOLDOUT_START_MS, orders=0, trading_authority='NONE')
