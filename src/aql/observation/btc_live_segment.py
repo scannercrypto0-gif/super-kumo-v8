@@ -15,6 +15,9 @@ ENDPOINT = (
 )
 MAX_SEGMENT_BYTES = 16 * 1024 * 1024
 MAX_MESSAGES = 25_000
+MAX_CONTINUITY_TRADES = 250_000
+MAX_CONTINUITY_CANDLES = 4096
+MAX_CONTINUITY_WORK = 4_000_000
 MAX_MESSAGE_BYTES = 64 * 1024
 DISK_RESERVE = 2 * 1024**3
 SEGMENT_ID = re.compile(r'[0-9a-f]{32}')
@@ -93,7 +96,17 @@ def _safe_root(root):
     return root
 
 
-def write_segment(root, segment_id, messages, clock, *, history_root, continuity=None, artifact_paths=None):
+def retain_identity(index, key, value, *, limit, conflict):
+    """Keep every admitted identity until the run stops."""
+    if key in index:
+        need(index[key] == value, conflict)
+        return False
+    need(len(index) < limit, 'LIVE_CONTINUITY_STATE_LIMIT')
+    index[key] = value
+    return True
+
+
+def write_segment(root, segment_id, messages, clock, *, history_root, continuity=None, artifact_paths=None, transport_scope=None):
     """Write an offline-verifiable segment from an already approved capture source.
 
     Both roots must be independently approved by the caller. The historical
@@ -127,7 +140,16 @@ def write_segment(root, segment_id, messages, clock, *, history_root, continuity
     continuity = {'trades': {}, 'candles': {}} if continuity is None else continuity
     seen_trades = continuity['trades']
     known_candles = continuity['candles']
+    def charge_work():
+        work = continuity.get('work', 0) + len(seen_trades) + len(known_candles)
+        need(work <= MAX_CONTINUITY_WORK, 'LIVE_CONTINUITY_WORK_LIMIT')
+        continuity['work'] = work
+
+    charge_work()
     previous_open = max(known_candles, default=None)
+    duplicates = late = 0
+    watermark = continuity.get('event_watermark', {})
+    continuity['event_watermark'] = watermark
     size = 0
     with artifact('.capture.ndjson').open('xb') as spool:
         for message in messages:
@@ -149,21 +171,26 @@ def write_segment(root, segment_id, messages, clock, *, history_root, continuity
                 _create(artifact('.quarantine.json'), canonical(dict(
                     state='QUARANTINED', raw_record=len(lines) - 1, message_sha256=seal(text.encode('utf-8')))))
                 raise
+            stream, event_time = event['stream'], event['exchange_event_time']
+            if event_time < watermark.get(stream, event_time):
+                late += 1
+            watermark[stream] = max(event_time, watermark.get(stream, event_time))
             if 'aggregate_id' in event:
                 identity = event['aggregate_id']
                 data_pin = seal(canonical(json.loads(text)['data']))
-                if identity in seen_trades:
-                    need(seen_trades[identity] == data_pin, 'LIVE_CONFLICTING_AGGREGATE_ID')
+                if not retain_identity(seen_trades, identity, data_pin, limit=MAX_CONTINUITY_TRADES,
+                                       conflict='LIVE_CONFLICTING_AGGREGATE_ID'):
+                    duplicates += 1
                     continue
-                seen_trades[identity] = data_pin
             if candle:
                 opened = candle['open_ms']
-                if opened in known_candles:
-                    need(known_candles[opened] == candle, 'LIVE_CONFLICTING_FINAL_CANDLE')
+                if opened not in known_candles:
+                    need(previous_open is None or opened > previous_open, 'LIVE_LATE_FINAL_CANDLE')
+                if not retain_identity(known_candles, opened, candle, limit=MAX_CONTINUITY_CANDLES,
+                                       conflict='LIVE_CONFLICTING_FINAL_CANDLE'):
+                    duplicates += 1
                     continue
-                need(previous_open is None or opened > previous_open, 'LIVE_LATE_FINAL_CANDLE')
                 candles[opened] = candle
-                known_candles[opened] = candle
             normalized.append(dict(event, raw_record=len(lines) - 1,
                                    local_receive_utc=message['local_receive_utc'],
                                    local_receive_monotonic=message['local_receive_monotonic'],
@@ -188,6 +215,7 @@ def write_segment(root, segment_id, messages, clock, *, history_root, continuity
     normalized_path = artifact('.parquet')
     _create(normalized_path, derived)
     need(normalized_path.read_bytes() == derived, 'LIVE_NORMALIZED_READBACK')
+    charge_work()
     opens = sorted(candles)
     gap_opens = ([previous_open] + opens) if previous_open is not None else opens
     all_outputs = indicators(known_candles[key] for key in sorted(known_candles))
@@ -195,6 +223,7 @@ def write_segment(root, segment_id, messages, clock, *, history_root, continuity
     manifest = dict(state='FINALIZED', segment_id=segment_id, source_identity=ENDPOINT,
                     symbol='BTCUSDT', interval='15m', schema='aql.btc-live-segment.v1',
                     raw_sha256=seal(retained), raw_records=len(lines), raw_bytes=len(raw),
+                    duplicate_records=duplicates, late_records=late,
                     normalized_sha256=seal(derived), normalized_records=len(normalized),
                     indicator_policy_sha256=POLICY_SHA256,
                     aggregate_id_discontinuities=[[left, right] for left, right in zip(trade_ids, trade_ids[1:])
@@ -202,6 +231,8 @@ def write_segment(root, segment_id, messages, clock, *, history_root, continuity
                     indicators=[item for item in all_outputs if item['open_ms'] in candles],
                     gaps=[[left + STEP, right] for left, right in zip(gap_opens, gap_opens[1:])
                           if right != left + STEP], completion_status='NOT_ATTESTED')
+    if transport_scope is not None:
+        manifest['transport_effects'] = transport_scope(opens, manifest['gaps'])
     _create(artifact('.finalized.json'), canonical(manifest))
     return manifest
 

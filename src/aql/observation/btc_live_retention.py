@@ -88,6 +88,9 @@ def _segment_inventory(root):
                 continue
             need(stat.S_ISREG(info.st_mode) and info.st_nlink == 1, 'LIVE_DESTINATION_LINK')
             segment, suffix = parse_artifact(root, path)
+            if suffix == '.terminal.json':
+                need(SEGMENT_ID.fullmatch(segment), 'LIVE_RUN_TERMINAL_SCOPE')
+                continue
             need(SEGMENT_ID.fullmatch(segment) and suffix not in files.get(segment, {}),
                  'LIVE_RESTART_UNRECOGNIZED_FILE')
             files.setdefault(segment, {})[suffix] = path

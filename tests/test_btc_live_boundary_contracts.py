@@ -87,6 +87,10 @@ def test_replay_continuity_dedupe_gap_and_conflict(tmp_path):
     new = next(key for key, state in next_inventory.items() if key not in first and 'manifest_sha256' in state)
     latest = json.loads((root / f'{new}.finalized.json').read_bytes())
     assert latest['raw_records'] == 2 and latest['normalized_records'] == 1
+    terminals = [json.loads(path.read_bytes()) for path in root.glob('*.terminal.json')]
+    resumed_terminal = next(item for item in terminals if new in item['segments'])
+    assert resumed_terminal['observation_counts']['duplicate_records'] == 1
+    assert resumed_terminal['segments'][new]['candle_gaps']['count'] == 1
     assert latest['gaps'] == [[2 * STEP, 3 * STEP]]
     assert latest['indicators'][0]['regime'] == 'UNKNOWN'
     conflict = json.dumps(kline(3, volume='2'))
@@ -141,6 +145,14 @@ def test_dated_capture_backup_and_restart_use_the_same_inventory(tmp_path):
     restart_manifest(root, run_id='restart', prior_segments=inventory,
                      prior_segments_pin=seal(canonical(inventory)), started_utc='2026-12-09T00:00:00Z')
     from aql.observation.btc_live_retention import backup_segment
+
+    terminal = next(root.rglob('*.terminal.json'))
+    terminal_record = json.loads(terminal.read_bytes())
+    assert terminal.read_bytes() == (backup / terminal.relative_to(root)).read_bytes()
+    assert terminal_record['segments'][key]['backed_up_inventory_sha256'] == seal(canonical(inventory[key]))
+    assert terminal_record['observation_counts']['raw_records'] == 1
+    assert terminal_record['final_indicator_state']['open_ms'] == 0
+    assert terminal_record['strategy'] == terminal_record['trades'] == terminal_record['performance'] == 'NOT_APPLICABLE'
 
     restored = tmp_path / 'restored'
     restored.mkdir()
@@ -208,3 +220,87 @@ def test_dated_inventory_rejects_moved_artifact_without_byte_changes(tmp_path):
     with pytest.raises(ValueError, match='LIVE_RESTART_FINALIZED_PIN'):
         restart_manifest(root, run_id='restart', prior_segments=inventory,
                          prior_segments_pin=seal(canonical(inventory)), started_utc='2026-12-09T00:00:00Z')
+
+
+def test_mid_candle_disconnect_keeps_candle_only_indicator_scope(tmp_path):
+    pytest.importorskip('pyarrow')
+    root = tmp_path / 'live'
+    root.mkdir()
+    now = 0
+    frames = iter([iter([('TEXT', json.dumps(kline(0))), ('ABNORMAL_CLOSE', None)]),
+                   iter([('TEXT', json.dumps(kline(1))), ('NORMAL_CLOSE', None)])])
+
+    class Socket:
+        def __init__(self):
+            self.frames = next(frames)
+        def receive(self, *, timeout):
+            return next(self.frames)
+        def close(self):
+            pass
+
+    def sleep(seconds):
+        nonlocal now
+        now += seconds * 10**9
+
+    def measure(session):
+        return dict(source='fixture', synchronized=True, measurement=dict(
+            session=session, utc_ns=now, monotonic_ns=now, offset_us=0, uncertainty_us=0))
+
+    plan = dict(run_id='gap', run_duration_ns=10**12, segment_duration_ns=10**12)
+    continuous.collect_stream(root, history_root=tmp_path / 'unopened',
+                              prior_segments={}, prior_segments_pin=seal(canonical({})),
+                              plan=plan, plan_pin=seal(canonical(plan)), measure=measure,
+                              connect=lambda *_a, **_k: Socket(), utc_ns=lambda: now, monotonic_ns=lambda: now,
+                              sleep=sleep, stop=lambda: False)
+    segment = json.loads(next(root.glob('*.finalized.json')).read_bytes())
+    effects = segment['transport_effects']
+    assert effects['trade_activity_coverage'] == 'NOT_ATTESTED'
+    assert effects['indicator_scope'] == dict(requires='SOURCE_CONFIRMED_FINAL_KLINES_ONLY',
+                                              final_candle_opens_ms=[0, STEP], reset_ranges=[],
+                                              trade_activity_used=False)
+    assert {row['event'] for row in effects['transport_gap_records']} >= {
+        'DISCONNECTED_GAP_OPEN', 'RECONNECTED_GAP_UNRESOLVED',
+    }
+    assert effects['log_sha256'] == seal(next(root.glob('*.transport.ndjson')).read_bytes())
+
+
+def test_empty_segment_still_emits_terminal_record(tmp_path):
+    pytest.importorskip('pyarrow')
+    root = tmp_path / 'live'
+    root.mkdir()
+    inventory = run(root, [], {})
+    manifest = json.loads(next(root.glob('*.terminal.json')).read_bytes())
+    assert manifest['status'] == 'ENDED' and manifest['stop_reason'] == 'TRANSPORT_NORMAL_CLOSE'
+    assert manifest['final_indicator_state'] is None
+    assert set(manifest['segments']) == set(inventory)
+    assert not next(iter(manifest['segments'].values()))['finalized']
+
+
+def test_state_cap_stops_without_dropping_captured_evidence(tmp_path, monkeypatch):
+    pytest.importorskip('pyarrow')
+    from aql.observation import btc_live_segment
+
+    root = tmp_path / 'live'
+    root.mkdir()
+    monkeypatch.setattr(btc_live_segment, 'MAX_CONTINUITY_CANDLES', 1)
+    payloads = [json.dumps(kline(i)) for i in range(2)]
+    with pytest.raises(ValueError, match='LIVE_CONTINUITY_STATE_LIMIT'):
+        run(root, payloads, {})
+    assert not list(root.glob('*.finalized.json'))
+    lines = next(root.glob('*.capture.ndjson')).read_bytes().splitlines()
+    assert [json.loads(line)['text'] for line in lines] == payloads
+    terminal = json.loads(next(root.glob('*.terminal.json')).read_bytes())
+    assert terminal['status'] == 'STOP' and terminal['stop_reason'] == 'LIVE_CONTINUITY_STATE_LIMIT'
+
+
+def test_recomputation_cap_stops_before_publication(tmp_path, monkeypatch):
+    pytest.importorskip('pyarrow')
+    from aql.observation import btc_live_segment
+
+    root = tmp_path / 'live'
+    root.mkdir()
+    monkeypatch.setattr(btc_live_segment, 'MAX_CONTINUITY_WORK', 1)
+    with pytest.raises(ValueError, match='LIVE_CONTINUITY_WORK_LIMIT'):
+        run(root, [json.dumps(kline(i)) for i in range(2)], {})
+    assert len(next(root.glob('*.capture.ndjson')).read_bytes().splitlines()) == 2
+    assert not list(root.glob('*.finalized.json'))

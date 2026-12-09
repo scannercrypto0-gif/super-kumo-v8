@@ -18,6 +18,7 @@ CATEGORIES = {
     '.indicators.json': 'indicators',
     '.gaps.json': 'gaps',
     '.stop.json': 'runs',
+    '.terminal.json': 'runs',
 }
 
 
