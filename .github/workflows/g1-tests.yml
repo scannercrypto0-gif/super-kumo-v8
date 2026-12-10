@@ -36,7 +36,7 @@ jobs:
           python-version: "3.11"
 
       - name: Upgrade pip and setuptools
-        run: pip install --upgrade pip setuptools wheel
+        run: pip install --upgrade "pip<26.3.1" setuptools wheel
 
       - name: Install dependencies
         run: pip install -e ".[dev]"
