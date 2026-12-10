@@ -1,11 +1,13 @@
 """Offline witness custody and fixture verification, without historical admission."""
 
+from contextlib import contextmanager
 from hashlib import sha256
 import json
 import os
 from pathlib import Path
 import re
 import stat
+import weakref
 
 from aql.holdout import HOLDOUT_START_MS
 from aql.warehouse.storage import canonical, need
@@ -32,24 +34,78 @@ def _time(value):
     return type(value) is int and 0 <= value <= 2**53 - 1
 
 
-def _read(path):
-    info = path.lstat()
-    need(stat.S_ISREG(info.st_mode) and info.st_nlink == 1
-         and not getattr(info, 'st_file_attributes', 0) & 0x400
-         and 0 < info.st_size <= MAX_OBJECT, 'WITNESS_OBJECT_SCOPE')
-    with path.open('rb') as handle:
-        need(os.path.samestat(info, os.fstat(handle.fileno())), 'WITNESS_OBJECT_SCOPE')
-        raw = handle.read(MAX_OBJECT + 1)
-    need(len(raw) == info.st_size, 'WITNESS_OBJECT_SCOPE')
-    return raw
+def _dirfd_supported():
+    return (hasattr(os, 'O_DIRECTORY') and hasattr(os, 'O_NOFOLLOW')
+            and os.open in os.supports_dir_fd and os.listdir in os.supports_fd)
 
 
-def _create(path, raw):
-    with path.open('xb') as handle:
-        handle.write(raw)
-        handle.flush()
-        os.fsync(handle.fileno())
-    need(_read(path) == raw, 'WITNESS_READBACK')
+@contextmanager
+def _directory_chain(root):
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    fd = os.open(root.anchor, flags)
+    try:
+        identities = [os.fstat(fd)]
+        for component in root.parts[1:]:
+            child = os.open(component, flags, dir_fd=fd)
+            os.close(fd)
+            fd = child
+            identities.append(os.fstat(fd))
+        yield fd, identities
+    finally:
+        os.close(fd)
+
+
+class _PinnedDirectory:
+    def __init__(self, root):
+        need(_dirfd_supported(), 'WITNESS_SAFE_DIRECTORY_UNSUPPORTED')
+        self.root = root
+        checked = [path.lstat() for path in (*reversed(root.parents), root)]
+        with _directory_chain(root) as (fd, identities):
+            need(all(os.path.samestat(prior, current)
+                     for prior, current in zip(checked, identities, strict=True)),
+                 'WITNESS_DIRECTORY_CHANGED')
+            self.fd = os.dup(fd)
+            self.identities = identities
+        weakref.finalize(self, os.close, self.fd)
+
+    def verify(self):
+        try:
+            with _directory_chain(self.root) as (_, identities):
+                unchanged = all(os.path.samestat(prior, current)
+                                for prior, current in zip(self.identities, identities, strict=True))
+        except OSError as error:
+            raise ValueError('WITNESS_DIRECTORY_CHANGED') from error
+        need(unchanged, 'WITNESS_DIRECTORY_CHANGED')
+
+    def read(self, name):
+        self.verify()
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=self.fd)
+        with os.fdopen(fd, 'rb') as handle:
+            info = os.fstat(handle.fileno())
+            need(stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+                 and 0 < info.st_size <= MAX_OBJECT, 'WITNESS_OBJECT_SCOPE')
+            raw = handle.read(MAX_OBJECT + 1)
+        self.verify()
+        need(len(raw) == info.st_size, 'WITNESS_OBJECT_SCOPE')
+        return raw
+
+    def create(self, name, raw):
+        self.verify()
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+        fd = os.open(name, flags, 0o600, dir_fd=self.fd)
+        with os.fdopen(fd, 'wb') as handle:
+            self.verify()
+            handle.write(raw)
+            handle.flush()
+            os.fsync(handle.fileno())
+        self.verify()
+        need(self.read(name) == raw, 'WITNESS_READBACK')
+
+    def files(self):
+        self.verify()
+        names = set(os.listdir(self.fd))
+        self.verify()
+        return names
 
 
 def _resolved_directory(root, *, missing_ok=False):
@@ -64,7 +120,8 @@ def _resolved_directory(root, *, missing_ok=False):
             raise
         need(stat.S_ISDIR(info.st_mode) and not getattr(info, 'st_file_attributes', 0) & 0x400,
              'WITNESS_STORE_PATH')
-    return root.resolve(strict=not missing_ok)
+    need(root.resolve(strict=not missing_ok) == root, 'WITNESS_STORE_PATH')
+    return root
 
 
 def _disjoint(left, right):
@@ -80,26 +137,26 @@ class WitnessStore:
         need(bool(exclusions) and all(_disjoint(root, path) for path in exclusions),
              'WITNESS_STORE_OVERLAP')
         self.root = _resolved_directory(root)
-        marker = root / 'witness-store'
+        self._directory = _PinnedDirectory(self.root)
         if initialize:
-            need(not any(root.iterdir()), 'WITNESS_STORE_NOT_EMPTY')
-            _create(marker, MARKER)
-        need(_read(marker) == MARKER, 'WITNESS_STORE_IDENTITY')
+            need(not self._directory.files(), 'WITNESS_STORE_NOT_EMPTY')
+            self._directory.create('witness-store', MARKER)
+        need(self._directory.read('witness-store') == MARKER, 'WITNESS_STORE_IDENTITY')
 
     def capture(self, raw):
         """Keep supplied bytes verbatim without asserting when they became available."""
         need(type(raw) is bytes and 0 < len(raw) <= MAX_OBJECT, 'WITNESS_OBJECT_SIZE')
         pin = digest(raw)
-        path = self.root / (pin + '.obj')
+        name = pin + '.obj'
         try:
-            _create(path, raw)
+            self._directory.create(name, raw)
         except FileExistsError:
-            need(_read(path) == raw, 'WITNESS_OBJECT_CONFLICT')
+            need(self._directory.read(name) == raw, 'WITNESS_OBJECT_CONFLICT')
         return pin
 
     def read(self, pin):
         need(_pin(pin), 'WITNESS_OBJECT_PIN')
-        raw = _read(self.root / (pin + '.obj'))
+        raw = self._directory.read(pin + '.obj')
         need(digest(raw) == pin, 'WITNESS_OBJECT_TAMPERED')
         return raw
 
@@ -113,19 +170,23 @@ class WitnessStore:
         need(type(expected) is list and len(expected) <= 4096
              and all(_pin(pin) for pin in expected) and expected == sorted(set(expected))
              and digest(canonical(expected)) == inventory_pin, 'WITNESS_INVENTORY_PIN')
-        actual = {path.name for path in self.root.iterdir()}
+        actual = self._directory.files()
         need(actual == {'witness-store'} | {pin + '.obj' for pin in expected}, 'WITNESS_INVENTORY_SCOPE')
-        need(_read(self.root / 'witness-store') == MARKER, 'WITNESS_STORE_IDENTITY')
+        need(self._directory.read('witness-store') == MARKER, 'WITNESS_STORE_IDENTITY')
         for pin in expected:
             self.read(pin)
 
     def backup(self, target, expected, inventory_pin):
         need(not target.root.is_relative_to(self.root) and not self.root.is_relative_to(target.root),
              'WITNESS_BACKUP_OVERLAP')
+        self._directory.verify()
+        target._directory.verify()
         self.verify_inventory(expected, inventory_pin)
         for pin in expected:
             need(target.capture(self.read(pin)) == pin, 'WITNESS_BACKUP_PIN')
         target.verify_inventory(expected, inventory_pin)
+        self._directory.verify()
+        target._directory.verify()
 
 
 SCOPE_FIELDS = 'source_id source_version market symbol interval observation_id observation_sha256 boundary'
@@ -274,16 +335,16 @@ class FixtureFactory:
     """
 
     def __init__(self, trusted_root, *, commitment_sha256):
-        self._trusted_root = _resolved_directory(trusted_root)
+        self._trusted_directory = _PinnedDirectory(_resolved_directory(trusted_root))
         need(_pin(commitment_sha256), 'WITNESS_FACTORY_COMMITMENT_PIN')
         self._commitment_sha256 = commitment_sha256
 
     def verify_factory_fixture(self, store, plan, *, expected_receipt):
         """Re-read the commitment and verify an untrusted submission."""
-        root = _resolved_directory(self._trusted_root)
-        need(_disjoint(root, _resolved_directory(store.root)), 'WITNESS_FACTORY_STORE_OVERLAP')
+        store._directory.verify()
+        need(_disjoint(self._trusted_directory.root, store.root), 'WITNESS_FACTORY_STORE_OVERLAP')
         try:
-            raw = _read(root / 'fixture-pins.json')
+            raw = self._trusted_directory.read('fixture-pins.json')
         except FileNotFoundError as error:
             raise ValueError('WITNESS_FACTORY_COMMITMENT_MISSING') from error
         need(digest(raw) == self._commitment_sha256, 'WITNESS_FACTORY_COMMITMENT_PIN')

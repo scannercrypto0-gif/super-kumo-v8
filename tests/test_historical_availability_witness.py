@@ -1,15 +1,18 @@
 from copy import deepcopy
 import json
+import os
 
 import pytest
 
 from aql.research.historical_availability_witness import (
-    FixtureFactory, WitnessStore, canonical, digest, verify_fixture,
+    FixtureFactory, WitnessStore, _dirfd_supported, canonical, digest, verify_fixture,
 )
 
 
 @pytest.fixture
 def evidence(tmp_path):
+    if not _dirfd_supported():
+        pytest.skip('secure directory handles required')
     root = tmp_path / 'witness'
     root.mkdir()
     history = tmp_path / 'untouched-history'
@@ -258,3 +261,71 @@ def test_factory_refuses_evidence_store_as_trust_store(evidence):
     factory = FixtureFactory(store.root, commitment_sha256=digest(b'fixture'))
     with pytest.raises(ValueError, match='WITNESS_FACTORY_STORE_OVERLAP'):
         factory.verify_factory_fixture(store, plan, expected_receipt=verify(store, plan))
+
+
+@pytest.mark.parametrize('component', ['root', 'ancestor'])
+def test_directory_swap_between_check_and_capture_refuses(tmp_path, monkeypatch, component):
+    if not _dirfd_supported():
+        pytest.skip('secure directory handles required')
+    parent = tmp_path / 'parent'
+    parent.mkdir()
+    root = parent / 'witness'
+    root.mkdir()
+    store = WitnessStore(root, excluded_roots=[tmp_path / 'history'], initialize=True)
+    prior = store.capture(b'prior evidence')
+    original_open = os.open
+    moved = tmp_path / 'moved'
+    victim = root if component == 'root' else parent
+    relocated_root = moved if component == 'root' else moved / 'witness'
+    new_payload = b'unapproved write after directory change'
+    new_name = digest(new_payload) + '.obj'
+
+    def swap_before_open(path, flags, *args, **kwargs):
+        if path == new_name:
+            victim.rename(moved)
+            root.mkdir(parents=True)
+        return original_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, 'open', swap_before_open)
+    with pytest.raises(ValueError, match='WITNESS_DIRECTORY_CHANGED'):
+        store.capture(new_payload)
+    assert not list(root.iterdir())
+    assert (relocated_root / (prior + '.obj')).read_bytes() == b'prior evidence'
+    assert (relocated_root / new_name).read_bytes() == b''
+
+
+def test_backup_target_symlink_swap_preserves_prior_evidence(evidence, tmp_path, monkeypatch):
+    source, history = evidence
+    payload = b'backup input'
+    pin = source.capture(payload)
+    destination = tmp_path / 'backup'
+    destination.mkdir()
+    target = WitnessStore(destination, excluded_roots=[history], initialize=True)
+    alternate = tmp_path / 'unapproved'
+    alternate.mkdir()
+    moved = tmp_path / 'original-backup'
+    original_open = os.open
+
+    def swap_before_open(path, flags, *args, **kwargs):
+        if path == pin + '.obj' and flags & os.O_CREAT:
+            destination.rename(moved)
+            destination.symlink_to(alternate, target_is_directory=True)
+        return original_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, 'open', swap_before_open)
+    with pytest.raises(ValueError, match='WITNESS_DIRECTORY_CHANGED'):
+        source.backup(target, [pin], digest(canonical([pin])))
+    assert not list(alternate.iterdir())
+    assert source.read(pin) == payload
+    assert (moved / 'witness-store').is_file()
+
+
+def test_unsupported_directory_binding_fails_before_initialization(tmp_path, monkeypatch):
+    from aql.research import historical_availability_witness as witness
+
+    root = tmp_path / 'witness'
+    root.mkdir()
+    monkeypatch.setattr(witness, '_dirfd_supported', lambda: False)
+    with pytest.raises(ValueError, match='WITNESS_SAFE_DIRECTORY_UNSUPPORTED'):
+        WitnessStore(root, excluded_roots=[tmp_path / 'history'], initialize=True)
+    assert not list(root.iterdir())
