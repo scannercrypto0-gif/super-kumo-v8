@@ -5,6 +5,8 @@ Python's system temporary directory; no guard is weakened by redirecting it.
 """
 from __future__ import annotations
 import argparse
+import base64
+import binascii
 import hashlib
 import json
 import os
@@ -14,6 +16,45 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
+CORE_MAP = 'docs/research/merge-readiness-20261128/core-six-source-map.json'
+MIGRATION = 'docs/research/merge-readiness-20261128/accepted-core-pin-migration-v2.json'
+WORKFLOW = '.github/workflows/g1-tests.yml'
+VERIFIER = 'tools/merge_readiness/run_acceptance.py'
+V1_HEAD = '1d1dfe913455d043c4269891e2e713b1e57ffc97'
+V1_MAP_SHA = '3d4df89e0fd3e946535b22a8988bb1b0ebf99a0bbd7938e6dce89d93be419b80'
+OLD_WORKFLOW_BLOB = '268e1bc3a2b1c11e36b915ef142f2574a7cc1e1f'
+OLD_WORKFLOW_SHA = '9c4ed0a5a3140a05824ba43c82327ccd98e7eef96825b40ca0d2e05488a8ba7a'
+NEW_WORKFLOW_SHA = '9accad05a1888854a876ce120533164817bb62e0147b23ccfdafd00e69110964'
+OLD_INVOCATION = 'pip install --upgrade pip setuptools wheel'
+NEW_INVOCATION = 'python -m ' + OLD_INVOCATION
+CARRIER_SHA = 'd0559fd16228b40ee1b1c12d90ff1e6ea02376231cdd79763355de07bf20f746'
+PROPOSAL = {
+    'schema': 'aql.accepted-core-pin-migration.v2',
+    'repository': 'scannercrypto0-gif/super-kumo-v8',
+    'status': 'PROPOSED',
+    'migration': {
+        'from': 'V1', 'to': 'V2',
+        'historical_head': V1_HEAD, 'historical_map_sha256': V1_MAP_SHA,
+        'old_workflow_blob': OLD_WORKFLOW_BLOB,
+        'old_workflow_sha256': OLD_WORKFLOW_SHA, 'new_workflow_sha256': NEW_WORKFLOW_SHA,
+    },
+    'scope': [WORKFLOW, VERIFIER, MIGRATION, 'tools/atlas_preflight.py',
+              'tests/test_atlas_preflight.py'],
+    'invocation': {'old': OLD_INVOCATION, 'new': NEW_INVOCATION},
+    'approval_requirement': {
+        'status': 'PENDING',
+        'requirement': 'EXTERNAL_AUTHENTICATED_EXACT_CANDIDATE_COMMIT_REVIEW',
+        'review_binds': [
+            'v2_sha256', 'verifier_sha256', 'old_workflow_sha256', 'new_workflow_sha256',
+        ],
+        'merge_identity_requirement': 'INDEPENDENTLY_VERIFIED_EXACT_MERGE_PARENTS_AND_TREE',
+    },
+    'historical_carrier_identity': {
+        'schema': 'aql.v1-git-blob-carrier.v1', 'encoding': 'base64',
+        'entries': 17, 'canonical_sha256': CARRIER_SHA,
+    },
+}
+
 PINS = {
     'research-baseline': 'eb49308d61ffdfc24ed5032df2cb541f37c48bfe',
     'warehouse': 'ae60b3e367241fec14753ac78e08147603b7af84',
@@ -71,19 +112,178 @@ def prepare(fetch=False):
         subprocess.run(cmd,check=True,cwd=ROOT)
 
 
-def verify_accepted_core_bytes():
-    mapping=ROOT/'docs/research/merge-readiness-20261128/core-six-source-map.json'
-    document=json.loads(mapping.read_text(encoding='utf-8'))
-    if document['accepted_core_head']!='1d1dfe913455d043c4269891e2e713b1e57ffc97':
+def sha256(raw):
+    return hashlib.sha256(raw).hexdigest()
+
+
+def evidence_git(repo, *args, index=None, data=None):
+    # This verifier reads only local objects, including in partial clones.
+    env = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
+    env.update(GIT_NO_LAZY_FETCH='1', GIT_ALLOW_PROTOCOL='', GIT_NO_REPLACE_OBJECTS='1')
+    if index is not None:
+        env['GIT_INDEX_FILE'] = str(index)
+    return subprocess.check_output(
+        ['git', '--no-optional-locks', '-c', 'core.fsmonitor=false', '-C', str(repo), *args],
+        env=env, input=data)
+
+
+def git_blob(repo, name):
+    return evidence_git(repo, 'cat-file', 'blob', name)
+
+
+def load_v1_map(repo):
+    mapping = git_blob(repo, f'HEAD:{CORE_MAP}')
+    checked_out = (repo / CORE_MAP).read_bytes()
+    if sha256(mapping) != V1_MAP_SHA or checked_out not in (
+            mapping, mapping.replace(b'\n', b'\r\n')):
         raise ValueError('ACCEPTED_CORE_SOURCE_PIN_MISMATCH')
-    for entry in document['accepted_files']:
-        raw=(ROOT/entry['path']).read_bytes()
-        if hashlib.sha256(raw).hexdigest()!=entry['sha256']:
-            raise ValueError('ACCEPTED_CORE_BYTES_MISMATCH:'+entry['path'])
-    return {'accepted_core_head':document['accepted_core_head'],
-            'source_mapping_sha256':hashlib.sha256(mapping.read_bytes()).hexdigest(),
-            'exact_accepted_files':len(document['accepted_files']),
-            'adapted':False,'pinned_296_kernel_changed':False}
+    document = json.loads(mapping)
+    entries = document['accepted_files']
+    if document['accepted_core_head'] != V1_HEAD or len(entries) != 17:
+        raise ValueError('ACCEPTED_CORE_SOURCE_PIN_MISMATCH')
+    return entries
+
+
+def validate_blob(entry, raw):
+    blob_header = f'blob {len(raw)}\0'.encode('ascii')
+    if (hashlib.sha1(blob_header + raw, usedforsecurity=False).hexdigest() != entry['git_blob']
+            or sha256(raw) != entry['sha256']):
+        raise ValueError('ACCEPTED_CORE_BYTES_MISMATCH:' + entry['path'])
+
+
+def verify_v1_carrier(repo, entries, carrier):
+    if type(carrier) is not dict or set(carrier) != {entry['path'] for entry in entries}:
+        raise ValueError('ACCEPTED_CORE_CARRIER_MEMBERSHIP')
+    digest = sha256(json.dumps(carrier, sort_keys=True, separators=(',', ':')).encode('ascii'))
+    if digest != CARRIER_SHA:
+        raise ValueError('ACCEPTED_CORE_CARRIER_PIN_MISMATCH')
+    historical = {}
+    for entry in entries:
+        path = entry['path']
+        item = carrier[path]
+        if type(item) is not dict or set(item) != {'size', 'base64'}:
+            raise ValueError('ACCEPTED_CORE_CARRIER_FORMAT:' + path)
+        try:
+            raw = base64.b64decode(item['base64'], validate=True)
+        except (TypeError, ValueError, binascii.Error) as exc:
+            raise ValueError('ACCEPTED_CORE_CARRIER_FORMAT:' + path) from exc
+        if type(item['size']) is not int or item['size'] != len(raw):
+            raise ValueError('ACCEPTED_CORE_CARRIER_SIZE:' + path)
+        validate_blob(entry, raw)
+        # Batch-check reports an absent object explicitly. Other object or Git
+        # failures propagate, so damaged local evidence cannot silently fall back.
+        oid = entry['git_blob']
+        info = evidence_git(repo, 'cat-file', '--batch-check',
+                            data=(oid + '\n').encode('ascii')).strip()
+        if info != f'{oid} missing'.encode('ascii'):
+            local = git_blob(repo, oid)
+            if info != f'{oid} blob {len(raw)}'.encode('ascii') or local != raw:
+                raise ValueError('ACCEPTED_CORE_CARRIER_LOCAL_CONFLICT:' + path)
+            raw = local
+        historical[path] = raw
+    return historical
+
+
+def core_evidence(count, *, adapted=False):
+    return {'accepted_core_head': V1_HEAD, 'source_mapping_sha256': V1_MAP_SHA,
+            'exact_accepted_files': count, 'adapted': adapted, 'pinned_296_kernel_changed': False}
+
+
+def verify_operational_core(repo):
+    """Verify the V1 operational pin. Stage 1 has no V2 release path."""
+    if (repo / MIGRATION).exists() or (repo / MIGRATION).is_symlink():
+        raise ValueError('ACCEPTED_CORE_V2_OPERATIONAL_RELEASE_UNAVAILABLE')
+    entries = load_v1_map(repo)
+    for entry in entries:
+        validate_blob(entry, (repo / entry['path']).read_bytes())
+    return core_evidence(len(entries))
+
+
+def verify_accepted_core_bytes():
+    """Engineering validation for the combined acceptance workflow."""
+    if not ((ROOT / MIGRATION).exists() or (ROOT / MIGRATION).is_symlink()):
+        return verify_operational_core(ROOT)
+    entries = load_v1_map(ROOT)
+    report, historical = verify_migration_candidate(entries)
+    for entry in entries:
+        path = entry['path']
+        current = (ROOT / path).read_bytes()
+        if path == WORKFLOW:
+            verify_workflow_proposal(entry, historical[path], current)
+        else:
+            validate_blob(entry, current)
+    evidence = core_evidence(len(entries) - 1, adapted=True)
+    evidence['migration_candidate'] = report
+    return evidence
+
+
+def verify_workflow_proposal(entry, historical, current):
+    invocation = ('        run: ' + OLD_INVOCATION + '\n').encode()
+    replacement = ('        run: ' + NEW_INVOCATION + '\n').encode()
+    if (entry['git_blob'] != OLD_WORKFLOW_BLOB or entry['sha256'] != OLD_WORKFLOW_SHA
+            or historical.count(invocation) != 1
+            or current != historical.replace(invocation, replacement)
+            or sha256(current) != NEW_WORKFLOW_SHA):
+        raise ValueError('ACCEPTED_CORE_WORKFLOW_MIGRATION_MISMATCH')
+
+
+# The reversible delta identifies the complete pinned base tree even when
+# its commit is absent from an offline shallow checkout.
+BASE_TREE = '91fe46affd3f2799fed8b05f4650515ad2e1e8ad'
+BASE_BLOBS = {
+    WORKFLOW: OLD_WORKFLOW_BLOB,
+    VERIFIER: 'eb0d430c4af949c1aed3e95e4549aaf167b7955d',
+    'tools/atlas_preflight.py': 'bdd417ce008cf03bdf18418303d7d52910e46c59',
+    'tests/test_atlas_preflight.py': 'b668328da04bae7a1c49e79a081af0041d34db1f',
+}
+
+
+def verify_migration_scope(repo, head):
+    if evidence_git(repo, 'status', '--porcelain', '--untracked-files=all'):
+        raise ValueError('ACCEPTED_CORE_MIGRATION_SCOPE_MISMATCH')
+    for path in PROPOSAL['scope']:
+        if not evidence_git(repo, 'ls-tree', head, '--', path).startswith(b'100644 blob '):
+            raise ValueError('ACCEPTED_CORE_MIGRATION_FILE_MODE_MISMATCH:' + path)
+    with tempfile.TemporaryDirectory(prefix='aql-migration-scope-') as tmp:
+        index = Path(tmp) / 'index'
+        evidence_git(repo, 'read-tree', head, index=index)
+        for path, blob in BASE_BLOBS.items():
+            if evidence_git(repo, 'rev-parse', f'{head}:{path}').strip() == blob.encode():
+                raise ValueError('ACCEPTED_CORE_MIGRATION_SCOPE_MISMATCH')
+        # hash-object is unnecessary: these cache entries name immutable
+        # original objects, even when their contents are absent locally.
+        replacements = ''.join(f'100644 {blob}\t{path}\n' for path, blob in BASE_BLOBS.items())
+        evidence_git(repo, 'update-index', '--index-info', index=index,
+                     data=replacements.encode('ascii'))
+        evidence_git(repo, 'update-index', '--force-remove', '--', MIGRATION, index=index)
+        restored = evidence_git(repo, 'write-tree', '--missing-ok', index=index).strip()
+        if restored != BASE_TREE.encode('ascii'):
+            raise ValueError('ACCEPTED_CORE_MIGRATION_SCOPE_MISMATCH')
+
+
+def verify_migration_candidate(entries):
+    head = evidence_git(ROOT, 'rev-parse', 'HEAD').decode('ascii').strip()
+    verify_migration_scope(ROOT, head)
+    record = git_blob(ROOT, f'{head}:{MIGRATION}')
+    document = json.loads(record)
+    carrier = document.pop('historical_carrier', None)
+    # Checking canonical bytes rejects duplicate keys and non-declarative claims.
+    canonical = (json.dumps({**PROPOSAL, 'historical_carrier': carrier}, indent=2) + '\n').encode()
+    if document != PROPOSAL or record != canonical:
+        raise ValueError('ACCEPTED_CORE_MIGRATION_DOCUMENT_MISMATCH')
+    historical = verify_v1_carrier(ROOT, entries, carrier)
+    return {
+        'schema': 'aql.accepted-core-pin-migration.candidate-integrity.v2',
+        'candidate_head': head,
+        'candidate_integrity': 'VERIFIED',
+        'release_status': 'PENDING',
+        'operational_acceptance': 'NOT_AUTHORIZED',
+        'v2_sha256': sha256(record),
+        'carrier_sha256': CARRIER_SHA,
+        'verifier_sha256': sha256(git_blob(ROOT, f'{head}:{VERIFIER}')),
+        'old_workflow_sha256': OLD_WORKFLOW_SHA,
+        'new_workflow_sha256': NEW_WORKFLOW_SHA,
+    }, historical
 
 
 def verify_code_rollback():
@@ -111,6 +311,7 @@ def main():
     p.add_argument('--group',choices=tuple(GROUPS)+('all',),default='all')
     p.add_argument('--output',type=Path,default=ROOT/'integration-acceptance.json')
     a=p.parse_args()
+    core_sources=verify_accepted_core_bytes()
     if a.prepare:prepare(a.fetch_code)
     selected=[g for g in GROUPS if g!='audit-realtime'] if a.group=='all' else [a.group]
     tests=[t for group in selected for t in GROUPS[group]]
@@ -123,7 +324,6 @@ def main():
     if not all((ROOT/t.split('::',1)[0]).is_file() for t in tests):raise ValueError('REQUIRED_TEST_MODULE_MISSING')
     env={**os.environ,'PYTHONPATH':os.pathsep.join((str(ROOT/'src'),str(ROOT/'tools'),str(ROOT))),
          'BINANCE_LIVE_TEST':'0','PYTHONDONTWRITEBYTECODE':'1'}
-    core_sources=verify_accepted_core_bytes()
     rollback=verify_code_rollback()
     result=subprocess.run([sys.executable,'-B','-m','pytest','-q','--timeout=300',
                           '--junitxml=integration-junit.xml',*tests],cwd=ROOT,env=env)
@@ -133,6 +333,8 @@ def main():
         'platform':sys.platform,'pytest_exit':result.returncode,'core_sources':core_sources,'code_rollback':rollback,'test_modules':tests,
         'dependency_pins':PINS,'host_inspected':False,'original_e2e_run':False,
         'independent_audit_accepted':False,'orders':0,'trading_authority':'NONE'}
+    if core_sources['adapted']:
+        evidence['schema'] = 'aql.integrated-merge.synthetic-candidate-validation.v2'
     a.output.write_text(json.dumps(evidence,indent=2)+'\n',encoding='utf-8')
     raise SystemExit(result.returncode)
 

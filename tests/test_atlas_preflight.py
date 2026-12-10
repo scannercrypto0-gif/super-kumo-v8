@@ -7,6 +7,7 @@ import pytest
 from tests.test_warehouse import DAY, KEY, fixture, warehouse
 from tools import atlas_preflight as preflight
 from tools import warehouse_nine as nine
+from tools.merge_readiness import run_acceptance as acceptance
 
 
 def git(repo, *args):
@@ -28,6 +29,16 @@ def checkout(tmp_path, monkeypatch):
     for directory in ('src', 'tools'):
         shutil.copytree(preflight.REPO / directory, repo / directory,
                         ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
+    # Build V1 from the immutable evidence, even on shallow offline CI.
+    source = preflight.REPO
+    entries = acceptance.load_v1_map(source)
+    carrier = json.loads((source / acceptance.MIGRATION).read_bytes())['historical_carrier']
+    historical = acceptance.verify_v1_carrier(source, entries, carrier)
+    for name, raw in {**historical, acceptance.CORE_MAP:
+                      (source / acceptance.CORE_MAP).read_bytes()}.items():
+        path = repo / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(raw)
     (repo / '.gitignore').write_text('ignored.bin\n')
     head = commit(repo)
     monkeypatch.setattr(preflight, 'disk', lambda _: ('PASS', 'synthetic reserve'))
@@ -125,3 +136,59 @@ def test_checkout_pin_and_cleanliness(tmp_path):
 def test_missing_atlas_stops_without_touching_files(tmp_path):
     assert preflight.run(tmp_path / 'absent', steps=['fred'], expected_head='') == 2
     assert not list(tmp_path.iterdir())
+
+
+def test_preflight_refuses_v2_even_at_exact_clean_head(tmp_path, checkout, capsys):
+    repo, base = checkout
+    record = repo / acceptance.MIGRATION
+    record.write_bytes((preflight.REPO / acceptance.MIGRATION).read_bytes())
+    head = commit(repo)
+    assert preflight.run(tmp_path, steps=['fred'], expected_head=head, repo=repo) == 2
+    assert 'ACCEPTED_CORE_V2_OPERATIONAL_RELEASE_UNAVAILABLE' in capsys.readouterr().out
+
+    claim = json.loads(record.read_bytes())
+    claim.update(approval='APPROVED', checks='SUCCESS', merge_identity=head)
+    record.write_text(json.dumps(claim), encoding='utf-8')
+    head = commit(repo)
+    assert preflight.run(tmp_path, steps=['fred'], expected_head=head, repo=repo) == 2
+    assert 'ACCEPTED_CORE_V2_OPERATIONAL_RELEASE_UNAVAILABLE' in capsys.readouterr().out
+
+    git(repo, 'checkout', '--detach', base)
+    git(repo, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+        'merge', '--no-ff', '-m', 'Fixture merge', head)
+    merge = git(repo, 'rev-parse', 'HEAD')
+    assert git(repo, 'show', '-s', '--format=%P', merge).split() == [base, head]
+    assert preflight.run(tmp_path, steps=['fred'], expected_head=merge, repo=repo) == 2
+    assert 'ACCEPTED_CORE_V2_OPERATIONAL_RELEASE_UNAVAILABLE' in capsys.readouterr().out
+
+
+def test_preflight_refuses_modified_v1_map(tmp_path, checkout, capsys):
+    repo, _ = checkout
+    path = repo / acceptance.CORE_MAP
+    path.write_bytes(path.read_bytes() + b' ')
+    head = commit(repo)
+    assert preflight.run(tmp_path, steps=['fred'], expected_head=head, repo=repo) == 2
+    assert 'ACCEPTED_CORE_SOURCE_PIN_MISMATCH' in capsys.readouterr().out
+
+
+@pytest.mark.parametrize('variant', ['missing', 'extra', 'changed'])
+def test_v1_carrier_checks_offline_membership_and_bytes(tmp_path, variant):
+    git(tmp_path, 'init')
+    entries = acceptance.load_v1_map(preflight.REPO)
+    carrier = json.loads((preflight.REPO / acceptance.MIGRATION).read_bytes())['historical_carrier']
+    path = acceptance.WORKFLOW
+    oid = next(entry['git_blob'] for entry in entries if entry['path'] == path)
+    missing = subprocess.run(['git', '-C', str(tmp_path), 'cat-file', '-e', oid],
+                             capture_output=True)
+    assert missing.returncode != 0
+    evidence = acceptance.verify_v1_carrier(tmp_path, entries, carrier)
+    assert acceptance.sha256(evidence[path]) == acceptance.OLD_WORKFLOW_SHA
+
+    if variant == 'missing':
+        del carrier[path]
+    elif variant == 'extra':
+        carrier['extra'] = carrier[path]
+    else:
+        carrier[path]['size'] += 1
+    with pytest.raises(ValueError, match='ACCEPTED_CORE_CARRIER_'):
+        acceptance.verify_v1_carrier(tmp_path, entries, carrier)

@@ -26,7 +26,7 @@ from tools.atlas_daily_health_evidence import verify_daily_success
 from tools.atlas_holdout import HOLDOUT_START_MS
 from tools.btc_pipeline_proof import END, START, read_slice
 from tools.btc_market_chunks import read_points
-from tools.merge_readiness.run_acceptance import verify_accepted_core_bytes
+from tools.merge_readiness.run_acceptance import verify_operational_core
 from tools.warehouse_nine import check_prerequisites
 
 
@@ -133,7 +133,7 @@ def run(atlas, *, steps, expected_head, repo=REPO, collector=(None,) * 5):
         ('Holdout', lambda: ('PASS' if HOLDOUT_START_MS == 1795392000000 else 'FAIL',
                              str(HOLDOUT_START_MS))),
         ('checkout', lambda: local_checkout(repo, expected_head)),
-        ('pinned files', lambda: ('PASS', f"{verify_accepted_core_bytes()['exact_accepted_files']} accepted files matched")),
+        ('pinned files', lambda: ('PASS', f"{verify_operational_core(repo)['exact_accepted_files']} accepted files matched")),
         ('entry points', lambda: entrypoints(repo, steps)),
     ]
     for step in NINE_STEPS.keys() & set(steps):
