@@ -1,0 +1,189 @@
+from copy import deepcopy
+
+import pytest
+
+from aql.research.historical_availability_witness import (
+    WitnessStore, canonical, digest, verify_factory_fixture, verify_fixture,
+)
+
+
+@pytest.fixture
+def evidence(tmp_path):
+    root = tmp_path / 'witness'
+    root.mkdir()
+    history = tmp_path / 'untouched-history'
+    return WitnessStore(root, excluded_roots=[history], initialize=True), history
+
+
+def build(store, *, cutoff=101, clock_changes=None, witness_changes=None, anchor_changes=None, boundary='RECEIPT'):
+    def retain(value):
+        return store.capture(canonical(value))
+
+    source_pin = store.capture(b'original fixture bytes')
+    constituent = store.capture(b'fixture constituent')
+    observation = dict(schema='aql.witness.observation.v1', observation_id='candle',
+                       source_id='fixture-feed', source_version='1', event_time=80, final=True,
+                       original_sha256=source_pin, ordered_constituents=[constituent])
+    scope = dict(source_id='fixture-feed', source_version='1', market='SPOT', symbol='BTCUSDT',
+                 interval='15m', observation_id='candle', observation_sha256=retain(observation),
+                 boundary=boundary)
+    recorder = dict(recorder_id='recorder', deployment_id='run',
+                    recorder_code_sha256=digest(b'code'), recorder_config_sha256=digest(b'config'))
+    timing = dict(schema='aql.witness.clock.v1', session='clock-a', time_source='fixture-time',
+                  synchronized=True, calibrated_utc_ms=80, calibrated_monotonic_ms=0,
+                  offset_ms=0, drift_ppm=0, uncertainty_ms=0, precision_ms=1)
+    timing.update(clock_changes or {})
+    clock = dict(timing, calibration_sha256=retain(timing))
+    boundary_record = dict(schema='aql.witness.boundary.v1', scope=scope, available_at=100,
+                           recorder=recorder, clock_session='clock-a')
+    witness = dict(schema='aql.witness.record.v1', evidence_class='SYNTHETIC_FIXTURE',
+                   source_kind='CONTEMPORANEOUS_CAPTURE', scope=scope, recorder=recorder,
+                   event_time=80, available_at=100, receipt_ms=100, persist_ms=None,
+                   availability_monotonic_ms=20, clock_session='clock-a', clock_sha256=retain(clock),
+                   boundary_evidence_sha256=retain(boundary_record), original_sha256=source_pin,
+                   constituents=[constituent], correction_of=None)
+    witness.update(witness_changes or {})
+    anchor = dict(schema='aql.witness.fixture-checkpoint.v1', custodian='independent-fixture-custodian',
+                  trust_root='fixture-trust', trust_root_version='1', witness_sha256=retain(witness),
+                  committed_ms=101)
+    anchor.update(anchor_changes or {})
+    return dict(schema='aql.witness.synthetic-plan.v1', decision_input_id='decision',
+                start_ms=0, end_ms=90, cutoff_ms=cutoff, scope=scope, recorder=recorder,
+                clock_policy=dict(time_source='fixture-time', max_age_ms=30, max_offset_ms=5,
+                                  max_drift_ppm=100, max_uncertainty_ms=5),
+                witness_sha256=witness_pin(store, witness), anchor_sha256=retain(anchor),
+                anchor_committed_ms=101, custodian='independent-fixture-custodian',
+                trust_root='fixture-trust', trust_root_version='1')
+
+
+def witness_pin(store, witness):
+    return store.capture(canonical(witness))
+
+
+def verify(store, plan):
+    return verify_fixture(store, plan, plan_pin=digest(canonical(plan)))
+
+
+def test_exact_cutoff_and_independent_factory_replay(evidence):
+    store, history = evidence
+    plan = build(store)
+    receipt = verify(store, plan)
+    assert receipt == verify(store, plan)
+    assert receipt['status'] == 'FIXTURE_VERIFIED'
+    assert receipt['conservative_available_at'] == receipt['cutoff_ms'] == 101
+    assert receipt['historical_admission'] == 'UNAVAILABLE'
+    assert receipt['historical_pit'] == 'NOT_ATTESTED'
+    replay = verify_factory_fixture(store, plan, plan_pin=digest(canonical(plan)),
+                                    expected_receipt=receipt, receipt_pin=digest(canonical(receipt)))
+    assert replay['evaluation'] == 'REFUSED' and not history.exists()
+    wrong = dict(receipt, historical_admission='ADMITTED')
+    with pytest.raises(ValueError, match='FACTORY_RECEIPT_MISMATCH'):
+        verify_factory_fixture(store, plan, plan_pin=digest(canonical(plan)),
+                               expected_receipt=wrong, receipt_pin=digest(canonical(wrong)))
+
+
+@pytest.mark.parametrize(('options', 'reason'), [
+    ({'cutoff': 100}, 'LATE_OR_UNCERTAIN_AT_CUTOFF'),
+    ({'clock_changes': {'uncertainty_ms': 1}}, 'LATE_OR_UNCERTAIN_AT_CUTOFF'),
+    ({'clock_changes': {'session': 'other'}}, 'CLOCK_UNVERIFIED'),
+    ({'clock_changes': {'synchronized': False}}, 'CLOCK_UNVERIFIED'),
+    ({'clock_changes': {'calibrated_utc_ms': 0}}, 'CLOCK_UNVERIFIED'),
+    ({'witness_changes': {'availability_monotonic_ms': 90}}, 'CLOCK_UNVERIFIED'),
+    ({'boundary': 'COMMITTED_VISIBILITY'}, 'BOUNDARY_UNPROVEN'),
+])
+def test_missing_late_or_unproven_availability(evidence, options, reason):
+    store, _ = evidence
+    result = verify(store, build(store, **options))
+    assert result['status'] == 'UNAVAILABLE' and result['reason'] == reason
+
+
+@pytest.mark.parametrize('change', ['missing-anchor', 'deleted-constituent', 'tampered-original',
+                                     'substituted-witness', 'wrong-source', 'backdated-anchor',
+                                     'self-issued-anchor', 'tampered-clock'])
+def test_independent_binding_refusals(evidence, change):
+    store, _ = evidence
+    options = {}
+    if change == 'backdated-anchor':
+        options['anchor_changes'] = {'committed_ms': 99}
+    elif change == 'self-issued-anchor':
+        options['anchor_changes'] = {'custodian': 'recorder'}
+    plan = build(store, **options)
+    retained = store.document(plan['witness_sha256'])
+    if change == 'missing-anchor':
+        plan['anchor_sha256'] = None
+        assert verify(store, plan)['reason'] == 'MISSING_INDEPENDENT_WITNESS_OR_ANCHOR'
+        return
+    if change == 'deleted-constituent':
+        (store.root / (retained['constituents'][0] + '.obj')).unlink()
+        assert verify(store, plan)['reason'] == 'MISSING_EVIDENCE_OBJECT'
+        return
+    if change == 'substituted-witness':
+        plan['witness_sha256'] = witness_pin(store, retained | {'available_at': 101})
+    if change == 'tampered-original':
+        (store.root / (retained['original_sha256'] + '.obj')).write_bytes(b'changed')
+    if change == 'tampered-clock':
+        (store.root / (retained['clock_sha256'] + '.obj')).write_bytes(b'{}')
+    if change == 'wrong-source':
+        plan['scope']['source_version'] = '2'
+    reason = {'tampered-original': 'OBJECT_TAMPERED', 'tampered-clock': 'OBJECT_TAMPERED',
+              'wrong-source': 'RECORD_SCOPE'}.get(change, 'ANCHOR_TRUST')
+    with pytest.raises(ValueError, match=reason):
+        verify(store, plan)
+
+
+def test_create_only_inventory_and_backup(evidence, tmp_path):
+    store, history = evidence
+    raw = b'message with original spacing \n'
+    pin = store.capture(raw)
+    assert store.capture(raw) == pin and store.read(pin) == raw
+    expected = [pin]
+    inventory_pin = digest(canonical(expected))
+    duplicate = tmp_path / 'backup'
+    duplicate.mkdir()
+    backup = WitnessStore(duplicate, excluded_roots=[history], initialize=True)
+    store.backup(backup, expected, inventory_pin)
+    assert backup.read(pin) == raw
+    store.capture(b'unapproved extra')
+    with pytest.raises(ValueError, match='INVENTORY_SCOPE'):
+        store.verify_inventory(expected, inventory_pin)
+    (backup.root / (pin + '.obj')).write_bytes(b'changed')
+    with pytest.raises(ValueError, match='OBJECT_TAMPERED'):
+        backup.verify_inventory(expected, inventory_pin)
+
+
+def test_file_capture_without_a_witness_never_admits(evidence):
+    store, history = evidence
+    store.capture(b'one observation')
+    plan = build(store)
+    plan['witness_sha256'] = None
+    assert verify(store, plan)['historical_admission'] == 'UNAVAILABLE'
+    with pytest.raises(ValueError, match='STORE_OVERLAP'):
+        WitnessStore(history, excluded_roots=[history], initialize=True)
+    wrong = deepcopy(plan)
+    wrong['cutoff_ms'] = 1795392000000
+    with pytest.raises(ValueError, match='PLAN_SCOPE'):
+        verify(store, wrong)
+    assert not history.exists()
+
+
+def test_search_prioritizes_original_then_pinned_log(evidence):
+    from aql.research.historical_availability_witness import verify_candidate_inventory
+
+    store, _ = evidence
+    original = build(store)
+    missing = original | {'anchor_sha256': None}
+    log = build(store, witness_changes={'source_kind': 'PRIOR_RECEIPT_OR_PERSIST_LOG'})
+    external = build(store, witness_changes={'source_kind': 'EXTERNAL_HISTORICAL_SOURCE'})
+
+    def candidate(kind, plan):
+        return dict(source_kind=kind, plan=plan, plan_pin=digest(canonical(plan)))
+
+    inventory = [candidate('EXTERNAL_HISTORICAL_SOURCE', external),
+                 candidate('PRIOR_RECEIPT_OR_PERSIST_LOG', log),
+                 candidate('CONTEMPORANEOUS_CAPTURE', missing)]
+    result = verify_candidate_inventory(store, inventory, inventory_pin=digest(canonical(inventory)))
+    assert [item['source_kind'] for item in result['candidates_checked']] == [
+        'CONTEMPORANEOUS_CAPTURE', 'PRIOR_RECEIPT_OR_PERSIST_LOG',
+    ]
+    assert result['candidates_checked'][-1]['result']['status'] == 'FIXTURE_VERIFIED'
+    assert result['historical_admission'] == 'UNAVAILABLE'
