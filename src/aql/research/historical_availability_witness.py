@@ -1,6 +1,6 @@
 """Offline witness custody and fixture verification, without historical admission."""
 
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
 from hashlib import sha256
 import json
 import logging
@@ -192,14 +192,18 @@ class WitnessStore:
     def backup(self, target, expected, inventory_pin):
         need(not target.root.is_relative_to(self.root) and not self.root.is_relative_to(target.root),
              'WITNESS_BACKUP_OVERLAP')
-        self._directory.verify()
-        target._directory.verify()
-        self.verify_inventory(expected, inventory_pin)
-        for pin in expected:
-            need(target.capture(self.read(pin)) == pin, 'WITNESS_BACKUP_PIN')
-        target.verify_inventory(expected, inventory_pin)
-        self._directory.verify()
-        target._directory.verify()
+        with ExitStack() as protection:
+            if sys.platform == 'win32':
+                protection.enter_context(self._directory.protected())
+                protection.enter_context(target._directory.protected())
+            self._directory.verify()
+            target._directory.verify()
+            self.verify_inventory(expected, inventory_pin)
+            for pin in expected:
+                need(target.capture(self.read(pin)) == pin, 'WITNESS_BACKUP_PIN')
+            target.verify_inventory(expected, inventory_pin)
+            self._directory.verify()
+            target._directory.verify()
 
 
 SCOPE_FIELDS = 'source_id source_version market symbol interval observation_id observation_sha256 boundary'

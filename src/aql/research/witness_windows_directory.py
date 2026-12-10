@@ -1,12 +1,11 @@
 """Windows directory-handle backend for the offline witness store."""
 
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import ctypes as C
 from ctypes import wintypes as W
 import os
 import re
 import struct
-import weakref
 
 from aql.warehouse.storage import need
 
@@ -14,6 +13,7 @@ SYNCHRONIZE = 0x100000
 READ_ATTRIBUTES = 0x80
 READ_DATA = 1
 WRITE_DATA = 2
+SHARE_READ_WRITE = 3
 SHARE_READ_WRITE_DELETE = 7
 DIRECTORY = 0x10
 REPARSE_POINT = 0x400
@@ -91,7 +91,7 @@ class _WindowsAPI:
     def open_root(self, anchor):
         need(re.fullmatch(r'[A-Za-z]:\\', anchor) is not None, 'WITNESS_WINDOWS_VOLUME')
         handle = self._open_root(anchor, READ_DATA | READ_ATTRIBUTES | SYNCHRONIZE,
-                                 SHARE_READ_WRITE_DELETE, None, 3,
+                                 SHARE_READ_WRITE, None, 3,
                                  0x02000000 | OPEN_REPARSE_POINT, None)
         if handle in (None, C.c_void_p(-1).value):
             raise C.WinError(C.get_last_error())
@@ -112,7 +112,8 @@ class _WindowsAPI:
         options |= DIRECTORY_FILE if directory else NON_DIRECTORY_FILE
         self._check_status(self._open_relative(
             C.byref(result), access, C.byref(attributes), C.byref(io), None, 0,
-            SHARE_READ_WRITE_DELETE, FILE_CREATE if create else FILE_OPEN, options, None, 0))
+            SHARE_READ_WRITE if directory else SHARE_READ_WRITE_DELETE,
+            FILE_CREATE if create else FILE_OPEN, options, None, 0))
         return result.value
 
     def information(self, handle):
@@ -159,56 +160,62 @@ class WindowsPinnedDirectory:
         self.root = root
         self.max_object = max_object
         self.api = _WindowsAPI() if api is None else api
-        self.identities = self._open_chain()
-        weakref.finalize(self, self.api.close, self.handle)
+        with self._open_chain() as (_, identities):
+            self.identities = identities
         self.verify()
 
+    @contextmanager
     def _open_chain(self):
         api = self.api
-        handle = api.open_root(self.root.anchor)
-        identities = []
+        handles = []
         try:
+            handles.append(api.open_root(self.root.anchor))
+            identities = []
             for component in (*self.root.parts[1:], None):
-                identity, attributes, _, _ = api.information(handle)
+                identity, attributes, _, _ = api.information(handles[-1])
                 need(attributes & DIRECTORY and not attributes & REPARSE_POINT,
                      'WITNESS_WINDOWS_REPARSE_OR_NOT_DIRECTORY')
                 identities.append(identity)
                 if component is not None:
-                    child = api.open_relative(handle, component, directory=True)
-                    api.close(handle)
-                    handle = child
-            if not hasattr(self, 'handle'):
-                self.handle, handle = handle, None
-            return identities
+                    handles.append(api.open_relative(handles[-1], component, directory=True))
+            yield handles[-1], identities
         finally:
-            if handle is not None:
+            for handle in reversed(handles):
                 api.close(handle)
 
+    @contextmanager
+    def protected(self):
+        # Each directory denies delete sharing until the operation finishes.
+        # Acquire the entire chain before yielding a handle for relative I/O.
+        with ExitStack() as cleanup:
+            try:
+                handle, identities = cleanup.enter_context(self._open_chain())
+            except OSError as error:
+                raise ValueError('WITNESS_DIRECTORY_CHANGED') from error
+            need(identities == self.identities, 'WITNESS_DIRECTORY_CHANGED')
+            yield handle
+
     def verify(self):
-        try:
-            same = self._open_chain() == self.identities
-        except OSError as error:
-            raise ValueError('WITNESS_DIRECTORY_CHANGED') from error
-        need(same and self.api.information(self.handle)[0] == self.identities[-1],
-             'WITNESS_DIRECTORY_CHANGED')
+        with self.protected():
+            pass
 
     @contextmanager
     def _file(self, name, *, create=False):
-        self.verify()
-        handle = self.api.open_relative(self.handle, name, create=create)
-        try:
-            _, attributes, links, size = self.api.information(handle)
-            need(not attributes & (DIRECTORY | REPARSE_POINT) and links == 1,
-                 'WITNESS_OBJECT_SCOPE')
+        with self.protected() as directory:
+            handle = self.api.open_relative(directory, name, create=create)
+            try:
+                _, attributes, links, size = self.api.information(handle)
+                need(not attributes & (DIRECTORY | REPARSE_POINT) and links == 1,
+                     'WITNESS_OBJECT_SCOPE')
+                self.verify()
+                fd = self.api.into_fd(handle, create=create)
+                handle = None  # Ownership moved to the CRT descriptor.
+                with os.fdopen(fd, 'wb' if create else 'rb') as stream:
+                    yield stream, size
+            finally:
+                if handle is not None:
+                    self.api.close(handle)
             self.verify()
-            fd = self.api.into_fd(handle, create=create)
-            handle = None  # Ownership moved to the CRT descriptor.
-            with os.fdopen(fd, 'wb' if create else 'rb') as stream:
-                yield stream, size
-        finally:
-            if handle is not None:
-                self.api.close(handle)
-        self.verify()
 
     def read(self, name):
         with self._file(name) as (stream, size):
@@ -218,14 +225,15 @@ class WindowsPinnedDirectory:
         return raw
 
     def create(self, name, raw):
-        with self._file(name, create=True) as (stream, _):
-            stream.write(raw)
-            stream.flush()
-            os.fsync(stream.fileno())
-        need(self.read(name) == raw, 'WITNESS_READBACK')
+        with self.protected():
+            with self._file(name, create=True) as (stream, _):
+                stream.write(raw)
+                stream.flush()
+                os.fsync(stream.fileno())
+            need(self.read(name) == raw, 'WITNESS_READBACK')
 
     def files(self):
-        self.verify()
-        names = self.api.names(self.handle)
-        self.verify()
-        return names
+        with self.protected() as directory:
+            names = self.api.names(directory)
+            self.verify()
+            return names
