@@ -1,0 +1,35 @@
+{
+  "schema": "aql.accepted-core-pin-migration.v2",
+  "repository": "scannercrypto0-gif/super-kumo-v8",
+  "status": "PROPOSED",
+  "migration": {
+    "from": "V1",
+    "to": "V2",
+    "historical_head": "1d1dfe913455d043c4269891e2e713b1e57ffc97",
+    "historical_map_sha256": "3d4df89e0fd3e946535b22a8988bb1b0ebf99a0bbd7938e6dce89d93be419b80",
+    "old_workflow_blob": "268e1bc3a2b1c11e36b915ef142f2574a7cc1e1f",
+    "old_workflow_sha256": "9c4ed0a5a3140a05824ba43c82327ccd98e7eef96825b40ca0d2e05488a8ba7a",
+    "new_workflow_sha256": "9accad05a1888854a876ce120533164817bb62e0147b23ccfdafd00e69110964"
+  },
+  "scope": [
+    ".github/workflows/g1-tests.yml",
+    "tools/merge_readiness/run_acceptance.py",
+    "docs/research/merge-readiness-20261128/accepted-core-pin-migration-v2.json"
+  ],
+  "invocation": {
+    "old": "pip install --upgrade pip setuptools wheel",
+    "new": "python -m pip install --upgrade pip setuptools wheel"
+  },
+  "authority": {
+    "verifier": "INDEPENDENT_AUTHENTICATED_GITHUB_REVIEW",
+    "reviewer": "drazezsebaey-art",
+    "state": "APPROVED",
+    "commit": "EXACT_FINAL_CANDIDATE_HEAD",
+    "review_body_binds": [
+      "v2_sha256",
+      "verifier_sha256",
+      "old_workflow_sha256",
+      "new_workflow_sha256"
+    ]
+  }
+}
