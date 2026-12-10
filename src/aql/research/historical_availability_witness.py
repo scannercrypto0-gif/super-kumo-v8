@@ -3,10 +3,12 @@
 from contextlib import contextmanager
 from hashlib import sha256
 import json
+import logging
 import os
 from pathlib import Path
 import re
 import stat
+import sys
 import weakref
 
 from aql.holdout import HOLDOUT_START_MS
@@ -108,6 +110,17 @@ class _PinnedDirectory:
         return names
 
 
+def _pin_directory(root):
+    if sys.platform == 'win32':
+        from aql.research.witness_windows_directory import WindowsPinnedDirectory
+
+        logging.getLogger(__name__).debug('Witness directory backend=windows-handle platform=%s', sys.platform)
+        return WindowsPinnedDirectory(root, MAX_OBJECT)
+    need(_dirfd_supported(), f'WITNESS_SAFE_DIRECTORY_UNSUPPORTED platform={sys.platform}')
+    logging.getLogger(__name__).debug('Witness directory backend=posix-dirfd platform=%s', sys.platform)
+    return _PinnedDirectory(root)
+
+
 def _resolved_directory(root, *, missing_ok=False):
     root = Path(root)
     need(root.is_absolute() and '..' not in root.parts, 'WITNESS_STORE_PATH')
@@ -137,7 +150,7 @@ class WitnessStore:
         need(bool(exclusions) and all(_disjoint(root, path) for path in exclusions),
              'WITNESS_STORE_OVERLAP')
         self.root = _resolved_directory(root)
-        self._directory = _PinnedDirectory(self.root)
+        self._directory = _pin_directory(self.root)
         if initialize:
             need(not self._directory.files(), 'WITNESS_STORE_NOT_EMPTY')
             self._directory.create('witness-store', MARKER)
@@ -335,7 +348,7 @@ class FixtureFactory:
     """
 
     def __init__(self, trusted_root, *, commitment_sha256):
-        self._trusted_directory = _PinnedDirectory(_resolved_directory(trusted_root))
+        self._trusted_directory = _pin_directory(_resolved_directory(trusted_root))
         need(_pin(commitment_sha256), 'WITNESS_FACTORY_COMMITMENT_PIN')
         self._commitment_sha256 = commitment_sha256
 

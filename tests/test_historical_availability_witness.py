@@ -11,7 +11,7 @@ from aql.research.historical_availability_witness import (
 
 @pytest.fixture
 def evidence(tmp_path):
-    if not _dirfd_supported():
+    if os.name != 'nt' and not _dirfd_supported():
         pytest.skip('secure directory handles required')
     root = tmp_path / 'witness'
     root.mkdir()
@@ -325,6 +325,9 @@ def test_unsupported_directory_binding_fails_before_initialization(tmp_path, mon
 
     root = tmp_path / 'witness'
     root.mkdir()
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(witness, 'sys', SimpleNamespace(platform='fixture-unsupported'))
     monkeypatch.setattr(witness, '_dirfd_supported', lambda: False)
     with pytest.raises(ValueError, match='WITNESS_SAFE_DIRECTORY_UNSUPPORTED'):
         WitnessStore(root, excluded_roots=[tmp_path / 'history'], initialize=True)
