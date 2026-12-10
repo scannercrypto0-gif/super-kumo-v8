@@ -1,9 +1,10 @@
 from copy import deepcopy
+import json
 
 import pytest
 
 from aql.research.historical_availability_witness import (
-    WitnessStore, canonical, digest, verify_factory_fixture, verify_fixture,
+    FixtureFactory, WitnessStore, canonical, digest, verify_fixture,
 )
 
 
@@ -64,7 +65,17 @@ def verify(store, plan):
     return verify_fixture(store, plan, plan_pin=digest(canonical(plan)))
 
 
-def test_exact_cutoff_and_independent_factory_replay(evidence):
+def provision_factory(root, plan, receipt, **overrides):
+    root.mkdir()
+    pins = dict(schema='aql.witness.factory-fixture-pins.v1',
+                plan_sha256=digest(canonical(plan)), receipt_sha256=digest(canonical(receipt)),
+                trust_root=plan['trust_root'], trust_root_version=plan['trust_root_version'])
+    raw = canonical(pins | overrides)
+    (root / 'fixture-pins.json').write_bytes(raw)
+    return FixtureFactory(root, commitment_sha256=digest(raw))
+
+
+def test_exact_cutoff_and_independent_factory_replay(evidence, tmp_path):
     store, history = evidence
     plan = build(store)
     receipt = verify(store, plan)
@@ -73,13 +84,12 @@ def test_exact_cutoff_and_independent_factory_replay(evidence):
     assert receipt['conservative_available_at'] == receipt['cutoff_ms'] == 101
     assert receipt['historical_admission'] == 'UNAVAILABLE'
     assert receipt['historical_pit'] == 'NOT_ATTESTED'
-    replay = verify_factory_fixture(store, plan, plan_pin=digest(canonical(plan)),
-                                    expected_receipt=receipt, receipt_pin=digest(canonical(receipt)))
+    factory = provision_factory(tmp_path / 'custodian', plan, receipt)
+    replay = factory.verify_factory_fixture(store, plan, expected_receipt=receipt)
     assert replay['evaluation'] == 'REFUSED' and not history.exists()
     wrong = dict(receipt, historical_admission='ADMITTED')
-    with pytest.raises(ValueError, match='FACTORY_RECEIPT_MISMATCH'):
-        verify_factory_fixture(store, plan, plan_pin=digest(canonical(plan)),
-                               expected_receipt=wrong, receipt_pin=digest(canonical(wrong)))
+    with pytest.raises(ValueError, match='WITNESS_FACTORY_RECEIPT_PIN'):
+        factory.verify_factory_fixture(store, plan, expected_receipt=wrong)
 
 
 @pytest.mark.parametrize(('options', 'reason'), [
@@ -187,3 +197,64 @@ def test_search_prioritizes_original_then_pinned_log(evidence):
     ]
     assert result['candidates_checked'][-1]['result']['status'] == 'FIXTURE_VERIFIED'
     assert result['historical_admission'] == 'UNAVAILABLE'
+
+
+def test_factory_refuses_rehashed_plan_and_matching_receipt(evidence, tmp_path):
+    store, _ = evidence
+    plan = build(store)
+    factory = provision_factory(tmp_path / 'custodian', plan, verify(store, plan))
+    substituted = dict(plan, cutoff_ms=102)
+    substituted_pin = digest(canonical(substituted))
+    receipt = verify_fixture(store, substituted, plan_pin=substituted_pin)
+    assert receipt['status'] == 'FIXTURE_VERIFIED'
+    with pytest.raises(ValueError, match='WITNESS_FACTORY_PLAN_PIN'):
+        factory.verify_factory_fixture(store, substituted, expected_receipt=receipt)
+
+
+def test_factory_refuses_rehashed_receipt_and_custodian_file_rewrite(evidence, tmp_path):
+    store, _ = evidence
+    plan = build(store)
+    receipt = verify(store, plan)
+    root = tmp_path / 'custodian'
+    factory = provision_factory(root, plan, receipt)
+    forged = dict(receipt, reason='SUBSTITUTED')
+    new_pin = digest(canonical(forged))
+    with pytest.raises(ValueError, match='WITNESS_FACTORY_RECEIPT_PIN'):
+        factory.verify_factory_fixture(store, plan, expected_receipt=forged)
+    path = root / 'fixture-pins.json'
+    pins = json.loads(path.read_bytes())
+    path.write_bytes(canonical(dict(pins, receipt_sha256=new_pin)))
+    with pytest.raises(ValueError, match='WITNESS_FACTORY_COMMITMENT_PIN'):
+        factory.verify_factory_fixture(store, plan, expected_receipt=forged)
+
+
+def test_factory_refuses_wrong_independent_trust_root(evidence, tmp_path):
+    store, _ = evidence
+    plan = build(store)
+    receipt = verify(store, plan)
+    factory = provision_factory(tmp_path / 'custodian', plan, receipt, trust_root='different-root')
+    with pytest.raises(ValueError, match='WITNESS_FACTORY_TRUST_ROOT'):
+        factory.verify_factory_fixture(store, plan, expected_receipt=receipt)
+
+
+@pytest.mark.parametrize('through_parent', [False, True])
+def test_exclusion_symlink_cannot_alias_witness_store(tmp_path, through_parent):
+    root = tmp_path / 'witness'
+    root.mkdir()
+    alias = tmp_path / 'alias'
+    try:
+        alias.symlink_to(tmp_path if through_parent else root, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip('directory symlinks unavailable')
+    exclusion = alias / root.name if through_parent else alias
+    with pytest.raises(ValueError, match='WITNESS_STORE_PATH'):
+        WitnessStore(root, excluded_roots=[exclusion], initialize=True)
+    assert not list(root.iterdir())
+
+
+def test_factory_refuses_evidence_store_as_trust_store(evidence):
+    store, _ = evidence
+    plan = build(store)
+    factory = FixtureFactory(store.root, commitment_sha256=digest(b'fixture'))
+    with pytest.raises(ValueError, match='WITNESS_FACTORY_STORE_OVERLAP'):
+        factory.verify_factory_fixture(store, plan, expected_receipt=verify(store, plan))

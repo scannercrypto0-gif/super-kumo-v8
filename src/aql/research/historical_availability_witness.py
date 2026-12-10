@@ -52,21 +52,34 @@ def _create(path, raw):
     need(_read(path) == raw, 'WITNESS_READBACK')
 
 
+def _resolved_directory(root, *, missing_ok=False):
+    root = Path(root)
+    need(root.is_absolute() and '..' not in root.parts, 'WITNESS_STORE_PATH')
+    for path in (*reversed(root.parents), root):
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            if missing_ok:
+                continue
+            raise
+        need(stat.S_ISDIR(info.st_mode) and not getattr(info, 'st_file_attributes', 0) & 0x400,
+             'WITNESS_STORE_PATH')
+    return root.resolve(strict=not missing_ok)
+
+
+def _disjoint(left, right):
+    return not left.is_relative_to(right) and not right.is_relative_to(left)
+
+
 class WitnessStore:
     """Create-only content-addressed evidence under an isolated root."""
 
     def __init__(self, root, *, excluded_roots, initialize=False):
-        root = Path(root)
-        exclusions = [Path(value) for value in excluded_roots]
-        need(root.is_absolute() and '..' not in root.parts and bool(exclusions)
-             and all(path.is_absolute() and '..' not in path.parts
-                     and not root.is_relative_to(path) and not path.is_relative_to(root)
-                     for path in exclusions), 'WITNESS_STORE_OVERLAP')
-        for path in (root, *root.parents):
-            info = path.lstat()
-            need(stat.S_ISDIR(info.st_mode) and not getattr(info, 'st_file_attributes', 0) & 0x400,
-                 'WITNESS_STORE_PATH')
-        self.root = root
+        root = _resolved_directory(root, missing_ok=True)
+        exclusions = [_resolved_directory(value, missing_ok=True) for value in excluded_roots]
+        need(bool(exclusions) and all(_disjoint(root, path) for path in exclusions),
+             'WITNESS_STORE_OVERLAP')
+        self.root = _resolved_directory(root)
         marker = root / 'witness-store'
         if initialize:
             need(not any(root.iterdir()), 'WITNESS_STORE_NOT_EMPTY')
@@ -253,13 +266,41 @@ def _verify_evidence(store, plan):
                     conservative_available_at=bound)
 
 
-def verify_factory_fixture(store, plan, *, plan_pin, expected_receipt, receipt_pin):
-    """Recompute from original custody; a matching fixture grants no execution."""
-    need(_pin(receipt_pin) and digest(canonical(expected_receipt)) == receipt_pin
-         and verify_fixture(store, plan, plan_pin=plan_pin) == expected_receipt,
-         'WITNESS_FACTORY_RECEIPT_MISMATCH')
-    return dict(**SAFETY, fixture_receipt_sha256=receipt_pin, evaluation='REFUSED',
-                historical_admission='UNAVAILABLE')
+class FixtureFactory:
+    """Read pins from Factory configuration supplied by the independent custodian.
+
+    Configure the root and commitment digest outside the evidence submitter's
+    request. The read-only verifier exposes no way to provision or rotate them.
+    """
+
+    def __init__(self, trusted_root, *, commitment_sha256):
+        self._trusted_root = _resolved_directory(trusted_root)
+        need(_pin(commitment_sha256), 'WITNESS_FACTORY_COMMITMENT_PIN')
+        self._commitment_sha256 = commitment_sha256
+
+    def verify_factory_fixture(self, store, plan, *, expected_receipt):
+        """Re-read the commitment and verify an untrusted submission."""
+        root = _resolved_directory(self._trusted_root)
+        need(_disjoint(root, _resolved_directory(store.root)), 'WITNESS_FACTORY_STORE_OVERLAP')
+        try:
+            raw = _read(root / 'fixture-pins.json')
+        except FileNotFoundError as error:
+            raise ValueError('WITNESS_FACTORY_COMMITMENT_MISSING') from error
+        need(digest(raw) == self._commitment_sha256, 'WITNESS_FACTORY_COMMITMENT_PIN')
+        pins = json.loads(raw)
+        _shape(pins, 'schema plan_sha256 receipt_sha256 trust_root trust_root_version', 'WITNESS_FACTORY_PINS')
+        need(pins['schema'] == 'aql.witness.factory-fixture-pins.v1'
+             and canonical(pins) == raw and _pin(pins['plan_sha256']) and _pin(pins['receipt_sha256'])
+             and all(type(pins[key]) is str and pins[key] for key in ('trust_root', 'trust_root_version')),
+             'WITNESS_FACTORY_PINS')
+        need(digest(canonical(plan)) == pins['plan_sha256'], 'WITNESS_FACTORY_PLAN_PIN')
+        need(all(plan[key] == pins[key] for key in ('trust_root', 'trust_root_version')),
+             'WITNESS_FACTORY_TRUST_ROOT')
+        need(digest(canonical(expected_receipt)) == pins['receipt_sha256'], 'WITNESS_FACTORY_RECEIPT_PIN')
+        need(verify_fixture(store, plan, plan_pin=pins['plan_sha256']) == expected_receipt,
+             'WITNESS_FACTORY_RECEIPT_MISMATCH')
+        return dict(**SAFETY, fixture_receipt_sha256=pins['receipt_sha256'], evaluation='REFUSED',
+                    reason='SYNTHETIC_FIXTURE_ONLY', historical_admission='UNAVAILABLE')
 
 
 def verify_candidate_inventory(store, candidates, *, inventory_pin):
