@@ -116,8 +116,12 @@ def git_blob(object_name):
 def verify_accepted_core_bytes():
     # The accepted map pins immutable Git blobs even on checkouts where the
     # original PR head is no longer reachable from a branch.
-    mapping = (ROOT / CORE_MAP).read_bytes()
-    if sha256(mapping) != V1_MAP_SHA:
+    mapping = git_blob(f'HEAD:{CORE_MAP}')
+    # The map has no checkout EOL attribute. Pin its Git bytes and allow
+    # only the two complete checkout representations of those same bytes.
+    checked_out = (ROOT / CORE_MAP).read_bytes()
+    if sha256(mapping) != V1_MAP_SHA or checked_out not in (
+            mapping, mapping.replace(b'\n', b'\r\n')):
         raise ValueError('ACCEPTED_CORE_SOURCE_PIN_MISMATCH')
     document = json.loads(mapping)
     entries = document['accepted_files']
