@@ -354,3 +354,49 @@ def test_resolved_journal_destination_cannot_overlap_or_change(tmp_path, monkeyp
         runner._resolved_output(nested, source, approved_output=nested)
     with pytest.raises(ValueError, match='JOURNAL_OUTPUT_SCOPE_CHANGED'):
         runner._resolved_output(nested, source, approved_output=approved)
+
+
+def test_forward_fixture_crosses_signed_registration_strategy_and_lab(qualified_job):
+    from aql.observation.paper_lifecycle import Observation, synthetic_lab_readback
+    from tools.atlas_holdout import HOLDOUT_START_MS
+    from tools.forward_paper_fixture import apply_fixture
+
+    job, output = qualified_job
+    bars = runner._warehouse_bars(warehouse(job['warehouse_root']), START, END)
+    candidates = runner._eval_strategy(
+        StrategyDefinition(job['definition']['definition'], registry=IndicatorRegistryV2()), bars)
+    entry = next(stamp for stamp, state in candidates if state == 'ENTRY_SIGNAL')
+    exit_ms = next(stamp for stamp, state in candidates if stamp > entry and state == 'EXIT_SIGNAL')
+    journal = output / 'forward-synthetic-events.jsonl'
+
+    def present(obs, presented_job=job, evidence='SYNTHETIC_TEST', source=None):
+        return apply_fixture(presented_job, start_ms=START, evidence_class=evidence, observation=obs,
+                             read_bars=source or (lambda: [row for row in bars if row['bar_close_ms'] <= obs.closed_ms]),
+                             holding_ms=10, max_age_ms=2)
+
+    denied_read = lambda: pytest.fail('payload opened before admission')
+    with pytest.raises(ValueError, match='ADMISSION'):
+        present(Observation('holdout', 'BTCUSDT', HOLDOUT_START_MS, HOLDOUT_START_MS, '99', True, True),
+                source=denied_read)
+    with pytest.raises(ValueError, match='ADMISSION'):
+        present(Observation('historical', 'BTCUSDT', entry, entry, '99', True, True),
+                evidence='BACKTEST', source=denied_read)
+    with pytest.raises((ValueError, OSError)):
+        present(Observation('unsigned', 'BTCUSDT', entry, entry, '99', True, True),
+                presented_job=dict(job, registration_sha256=''), source=denied_read)
+    assert not journal.exists()
+
+    assert present(Observation('entry', 'BTCUSDT', entry, entry, '100', True, True)) == 'OPEN_MONITORED'
+    assert present(Observation('outage', 'BTCUSDT', entry + 5, entry + 5, None, False, True),
+                   source=denied_read) == 'OPEN_DATA_INTERRUPTED'
+    assert present(Observation('due', 'BTCUSDT', entry + 10, entry + 10, None, False, True),
+                   source=denied_read) == 'EXIT_PENDING'
+    close = Observation('exit', 'BTCUSDT', exit_ms, exit_ms, '999', False, True)
+    assert present(close) == 'CLOSED_VERIFIED'
+    before = journal.read_bytes()
+    assert present(close) == 'CLOSED_VERIFIED'
+    assert journal.read_bytes() == before
+    report = synthetic_lab_readback(DurablePositionJournal(journal))
+    assert report['evidence_class'] == 'SYNTHETIC_TEST'
+    assert [row['exit_price'] for row in report['positions']] == [str(next(row['close'] for row in bars if row['bar_close_ms'] == exit_ms))]
+    assert report['positions'][0]['entry_price'] == str(next(row['close'] for row in bars if row['bar_close_ms'] == entry))
