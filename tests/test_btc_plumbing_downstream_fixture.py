@@ -281,3 +281,29 @@ runpy.run_path(sys.argv[0], run_name='__main__')
             fixture.verified_receipts(root, batch, run_id, source_pin, PIN)
     assert len(set(outcomes)) <= 1
     assert fixture.snapshot(source) == before
+
+
+def test_final_readback_rehashes_warm_runtime_inventory(tmp_path, monkeypatch):
+    source = produce(tmp_path, 'positive')
+    root = tmp_path / 'model'
+    original_pin = upstream.runtime_pin()
+    fixture.handoff(root, source, 'positive', PIN)
+    manifest = fixture.consume_into_model(root, source, 'positive', PIN)
+    assert json.loads((root / 'anchor.json').read_bytes())['runtime_sha256'] == original_pin
+
+    # Substitute reads of one inventoried dependency with an identical temporary
+    # copy. Leave the real dependency and the warmed inventory cache alone.
+    dependency = Path(upstream.sysconfig.get_path('stdlib')) / 'argparse.py'
+    representative = tmp_path / 'runtime-dependency.py'
+    representative.write_bytes(dependency.read_bytes())
+    original_read = Path.read_bytes
+
+    def read(path):
+        return original_read(representative if path == dependency else path)
+
+    monkeypatch.setattr(Path, 'read_bytes', read)
+    assert fixture.verify_model(root, source, 'positive', PIN) == manifest
+    representative.write_bytes(representative.read_bytes() + b'\n# changed dependency fixture\n')
+    assert upstream.runtime_pin() == original_pin
+    with pytest.raises(ValueError, match='UPSTREAM_RUNTIME_PIN'):
+        fixture.verify_model(root, source, 'positive', PIN)

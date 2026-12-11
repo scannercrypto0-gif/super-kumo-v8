@@ -26,9 +26,16 @@ def snapshot(root):
     return {file.name: digest(file.read_bytes()) for file in root.iterdir()}
 
 
+def fresh_runtime_pin():
+    # Keep the frozen upstream producer intact, but read the inventory afresh
+    # for each downstream evidence check.
+    return upstream.runtime_pin.__wrapped__()
+
+
 def upstream_projection(root, scenario):
     frames = upstream.generated(scenario)
     spec = upstream.plan(scenario, frames, upstream.CONFIG['limit'])
+    require(spec['runtime_sha256'] == fresh_runtime_pin(), 'UPSTREAM_RUNTIME_PIN')
     upstream_pin = upstream.verify(root, spec, frames)
     rows = upstream.read_ledger(root, spec['limit'])
     run_id = seal(spec)
@@ -62,7 +69,7 @@ def handoff_anchor(batch_pin, run_id, upstream_pin, consumer_pin):
     return {'schema': 'aql.btc.handoff-anchor.v1', 'run_id': run_id,
             'upstream_manifest_sha256': upstream_pin, 'batch_sha256': batch_pin,
             'consumer_code_sha256': consumer_pin, 'policy_sha256': seal(POLICY),
-            'runtime_sha256': upstream.runtime_pin()}
+            'runtime_sha256': fresh_runtime_pin()}
 
 
 def consumer_command(root, batch_pin, run_id, upstream_pin, consumer_pin):
