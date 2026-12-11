@@ -74,12 +74,26 @@ def run_close_tick(policy_path, expected_policy_sha256, *, fixed_close=False, ow
         from tools.realtime_market_feed.continuous_authority import authorize, monitor_close_witnesses
 
         grant_path, grant_pin, previous = owner_grant
+        receipts = []
         authority = authorize(grant_path, grant_pin, now_ms=cutoff, previous=previous,
-                              require_fresh=True, preflight=False)
+                              require_fresh=True, preflight=False, close_ms=cutoff // fr.STEP_MS * fr.STEP_MS,
+                              clock_evidence=receipts)
         fr._need(authority["close_policy"] == str(policy_path)
                  and authority["close_policy_sha256"] == expected_policy_sha256,
                  "CONTINUOUS_OWNER_POLICY_PIN")
         latest = cutoff // fr.STEP_MS * fr.STEP_MS
+        if authority.get("schema") == "aql.continuous-ws-owner-grant.v2":
+            from tools.realtime_market_feed.clock_receipt import verify_handoff
+
+            before = monotonic_ns()
+            wall = time_ns()
+            after = monotonic_ns()
+            fr._need(len(receipts) == 1, "CONTINUOUS_CLOCK_RECEIPT_UNBOUND")
+            verify_handoff(receipts[0], wall_ns=wall, before_ns=before, after_ns=after)
+            cutoff = wall // 1_000_000
+            uncertainty = (after - before + 999999) // 1000000
+            fr._need(uncertainty <= 2000 and cutoff // fr.STEP_MS * fr.STEP_MS == latest
+                     and cutoff < policy["valid_until_ms"], "CONTINUOUS_CLOCK_CLOSE_DRIFT")
         if latest >= close:
             close = latest
             begin = close - count * fr.STEP_MS

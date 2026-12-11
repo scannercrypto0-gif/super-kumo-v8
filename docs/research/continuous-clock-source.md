@@ -1,0 +1,15 @@
+# Automatic clock evidence for continuous closes
+
+1. Provide an independently maintained UTC clock service. Its owner-approved HTTPS endpoint must use a certificate trusted by the runtime host. It must sample UTC immediately while handling the request, with a documented source error under 1 ms. The endpoint accepts a single `nonce` query parameter and returns only `{"nonce":"<echo>","unix_time_us":<integer>}`. It should return `Cache-Control: no-store`. The clock service receives a nonce and no feed or grant data.
+2. Put `{"method":"HTTPS_NONCE_TIME_V1","url":"https://your-approved-host/path"}` in a separate file. In the continuous grant use schema `aql.continuous-ws-owner-grant.v2`, point `clock_measurement` to that file, and set `clock_measurement_sha256` to its raw SHA-256. Approve and independently pin the grant as usual. Grant renewals retain the exact source configuration. Retain the existing grant and close-policy isolation requirements.
+3. Start the continuous supervisor only on the release and host you approve. Confirm that the continuity evidence folder contains the preflight receipt and a distinct grant-bound receipt for each eligible close. An endpoint outage, late response, certificate error or unverifiable receipt prevents the close.
+
+The supervisor takes a fresh sample automatically for each attempted close. The receipt binds the grant SHA, source-config SHA, close time and nonce, and is written and read back before research proceeds. HTTPS uses standard certificate and hostname verification, forbids redirects and bypasses proxy environment variables. The calculation charges half the entire request elapsed time plus 1 ms of source error against the existing strictly less than 10 ms offset budget. Receipt age remains at most 60 seconds. A clock endpoint with slow handshakes or WAN latency can therefore fail closed. No market-data API is involved.
+
+The v1 operator-pinned evidence path and fixed-close path retain their existing rules. The receipt is local evidence of the runtime's TLS exchange. Its trust depends on the approved endpoint, host CA store, and the host's protection of the continuity folder.
+
+## Round-trip and cutoff limits
+
+The endpoint must be operationally independent of the trading host. The provisioner must document its UTC reference, calibration or monitoring, holdover behavior, and a total UTC error below 1 ms, including timestamp generation. The code checks the configured hostname through TLS and binds the nonce to the response. These checks cannot establish clock independence, calibration, or the 1 ms source error. The 1 ms source-error allowance is an operator assumption.
+
+The socket uses a one-second operation timeout. The body is capped at 512 bytes and checked against a monotonic one-second observation budget before and after reads. DNS and individual system calls can outlast that budget. A late reply cannot qualify, and the application does not promise a one-second wall-time return. The cutoff is bracketed by monotonic readings and compared with the persisted observation. The budget also reserves 1 ms for the permitted handoff variation.
