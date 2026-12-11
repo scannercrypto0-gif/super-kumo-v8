@@ -4,6 +4,18 @@ G0 = CLOSED (ممنوع أي تجربة على بيانات حقيقية لحد 
 
 Aziz’s WhatsApp approval on 2 December 2026 at 11:06 Asia/Riyadh is recorded in the [decision register](03_DECISIONS.md#g0-closure--2026-12-02). This ruling and [R09-01](03_DECISIONS.md#r09-01--permanent-prohibition-on-v7-reuse) supersede conflicting status and reuse statements in earlier records, including the work log, handoff register and dated evidence. R09 remains OPEN — CRITICAL/UNRESOLVED pending issuer-side revocation evidence.
 
+## BTC pipeline proof evidence — 3 December 2026
+
+The owner-run proof on main `10c2c71c` reported 263,520 BTCUSDT one-minute
+bars for April–September 2023. The deterministic SHA-256 was
+`79c08583dd8622db698798858a1dc3bc2c975e48a1a6a73213adeb04aa438fc6`.
+The report was `PIPELINE_PROOF_ONLY`, with zero orders and trading authority
+`NONE`.
+
+The linked gap audit records the remaining research and Paper wiring work.
+The defect register tracks the three review rounds and their exact-head
+remediations. [Gap audit](https://github.com/scannercrypto0-gif/super-kumo-v8/issues/335#issuecomment-7373132204) · [Defect register](docs/research/btc-research-defects.md)
+
 ## Historical snapshot — 1 December 2026
 
 > Preserved as evidence from its original date. Use the ruling above for current governance status.
