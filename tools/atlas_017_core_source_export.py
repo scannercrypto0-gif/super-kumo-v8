@@ -16,7 +16,7 @@ from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
 
-from tools.atlas_holdout import HOLDOUT_START_MS
+from tools.atlas_holdout import required_holdout
 from aql.warehouse.engine import HistoricalWarehouse
 from tools.atlas_017_canonical_export import export as export_day
 from aql.warehouse.storage import canonical, need
@@ -48,7 +48,7 @@ def export_and_prepare(args, *, fixture_source=False):
          and args.allowed_start_ms >= 0
          and args.allowed_start_ms % STEP == args.allowed_end_ms % STEP == 0
          and MIN_BARS <= (args.allowed_end_ms - args.allowed_start_ms) // STEP <= MAX_BARS
-         and args.allowed_end_ms <= args.holdout_start_ms == HOLDOUT_START_MS,
+         and args.allowed_end_ms <= args.holdout_start_ms == required_holdout(),
          "CORE017_WINDOW_OR_HOLDOUT_AUTHORITY")
     root = safe(args.source_root)
     live = safe(LIVE, required=False)
@@ -102,7 +102,7 @@ def export_and_prepare(args, *, fixture_source=False):
         target = escrow / "native-query.json"
         write_immutable(target, staged.read_bytes())
     pin = source["export_sha256"]
-    query = query_export(target, expected_sha256=pin, max_end_ms=HOLDOUT_START_MS)
+    query = query_export(target, expected_sha256=pin, max_end_ms=required_holdout())
     need(query["manifest_integrity_sha256"] == args.registry_sha256,
          "CORE017_EXPORT_REGISTRY_PIN")
     receipt = {

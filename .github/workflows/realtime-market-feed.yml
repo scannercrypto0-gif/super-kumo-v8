@@ -20,6 +20,9 @@ on:
 permissions:
   contents: read
 
+env:
+  PYTHONDONTWRITEBYTECODE: "1"
+
 jobs:
   offline-tests:
     strategy:
@@ -73,7 +76,13 @@ jobs:
             if ($errors.Count) { $errors | Out-String | Write-Error; exit 1 }
           }
       - name: Build machine-readable isolated evidence
-        run: python -B -m tools.realtime_market_feed.integration_acceptance --output integration-evidence.json
+        run: >-
+          python -B -c "import os,tempfile; from pathlib import Path;
+          from tests.holdout_fixture import provision_generated_owner_cutoff;
+          authority=tempfile.TemporaryDirectory();
+          os.environ.update(provision_generated_owner_cutoff(Path.cwd(), Path(authority.name)));
+          from tools.realtime_market_feed.integration_acceptance import main; main()"
+          --output integration-evidence.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:

@@ -10,7 +10,7 @@ from tempfile import TemporaryDirectory
 
 import tools
 from research_wp_r0.aql_warehouse_research_export_v1 import need, query_export
-from tools.atlas_holdout import HOLDOUT_START_MS
+from tools.atlas_holdout import required_holdout
 from tools.atlas_017_owner_one_shot import safe, write_immutable
 
 DISCOVERER = "9b60eb00aa890ecbd7e617925896e02963c1b5e3"
@@ -31,7 +31,7 @@ def review(export_path, export_sha, receipt_path, receipt_sha, destination):
     need(0 < len(raw) <= 131072 and sha256(raw).hexdigest() == receipt_sha,
          "017_DISCOVERER_BASELINE_PIN")
     receipt = json.loads(raw)
-    query = query_export(export_path, expected_sha256=export_sha, max_end_ms=HOLDOUT_START_MS)
+    query = query_export(export_path, expected_sha256=export_sha, max_end_ms=required_holdout())
     need(receipt.get("schema") == "aql.017.sanitized-research-status.v1"
          and receipt.get("status") == "017_BOUNDED_RETROSPECTIVE_RESEARCH_COMPLETED"
          and receipt.get("secretary_status") == "WAIT_RESEARCH_REVIEW"
