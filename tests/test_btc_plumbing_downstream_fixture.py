@@ -86,7 +86,7 @@ def test_consumer_refuses_invalid_envelopes(tmp_path, fault):
         batch['envelopes'][1] = first
     (tmp_path / 'handoff.json').write_bytes(fixture.encode(batch))
     pin = input_pin if fault == 'tampered' else fixture.seal(batch)
-    result = subprocess.run(fixture.consumer_command(tmp_path, pin, run_id, upstream_pin),
+    result = subprocess.run(fixture.consumer_command(tmp_path, pin, run_id, upstream_pin, PIN),
                             capture_output=True, text=True)
     assert result.returncode == 2, result.stderr
     assert not (tmp_path / 'receipts').exists()
@@ -115,7 +115,7 @@ def test_duplicate_interprocess_run_preserves_receipts(tmp_path):
     fixture.handoff(root, source, 'positive', PIN)
     batch, _, run_id, upstream_pin = fixture.upstream_projection(source, 'positive')
     before = fixture.snapshot(root / 'receipts')
-    result = subprocess.run(fixture.consumer_command(root, fixture.seal(batch), run_id, upstream_pin),
+    result = subprocess.run(fixture.consumer_command(root, fixture.seal(batch), run_id, upstream_pin, PIN),
                             capture_output=True, text=True)
     assert result.returncode == 2
     assert fixture.snapshot(root / 'receipts') == before
@@ -126,7 +126,7 @@ def test_consumer_isolated_import_inventory_and_socket_denial(tmp_path):
     source = produce(tmp_path, 'positive')
     batch, _, run_id, upstream_pin = fixture.upstream_projection(source, 'positive')
     (tmp_path / 'handoff.json').write_bytes(fixture.encode(batch))
-    command = fixture.consumer_command(tmp_path, fixture.seal(batch), run_id, upstream_pin)
+    command = fixture.consumer_command(tmp_path, fixture.seal(batch), run_id, upstream_pin, PIN)
     # Probe the very same entrypoint in the child process, without importing
     # it into the model or adding any fixture calls to its CLI.
     probe = """
@@ -137,7 +137,11 @@ try:
 except SystemExit as exc:
     assert exc.code == 0
 extras = set(name.split('.')[0] for name in sys.modules) - sys.stdlib_module_names - {'__main__'}
-assert not extras, extras
+import pathlib, sysconfig
+stdlib = pathlib.Path(sysconfig.get_path('stdlib')).resolve()
+assert all(name.startswith('_sysconfigdata_') and
+           pathlib.Path(sys.modules[name].__file__).resolve().is_relative_to(stdlib)
+           for name in extras), extras
 try:
     socket.socket()
 except PermissionError as exc:
@@ -145,12 +149,12 @@ except PermissionError as exc:
 else:
     raise AssertionError('socket permitted')
 """
-    parsed = ast.parse(Path(command[3]).read_bytes())
+    parsed = ast.parse(Path(command[4]).read_bytes())
     assert all(alias.name in sys.stdlib_module_names for node in ast.walk(parsed)
                if isinstance(node, ast.Import) for alias in node.names)
     assert all(node.module in sys.stdlib_module_names for node in ast.walk(parsed)
                if isinstance(node, ast.ImportFrom))
-    result = subprocess.run([*command[:3], '-c', probe, *command[3:]], capture_output=True, text=True)
+    result = subprocess.run([*command[:4], '-c', probe, *command[4:]], capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
 
 
@@ -187,3 +191,93 @@ def test_readonly_verifier_rechecks_upstream_and_consumer_artifacts(tmp_path):
     input_path.write_bytes(input_path.read_bytes() + b' ')
     with pytest.raises(ValueError, match='ARTIFACT_FORMAT'):
         fixture.verify_model(root, source, 'positive', PIN)
+
+
+@pytest.mark.parametrize('pin', ['--runtime-pin', '--anchor-pin'])
+def test_consumer_checks_independent_runtime_and_anchor_before_publication(tmp_path, pin):
+    source = produce(tmp_path, 'positive')
+    batch, _, run_id, upstream_pin = fixture.upstream_projection(source, 'positive')
+    (tmp_path / 'handoff.json').write_bytes(fixture.encode(batch))
+    command = fixture.consumer_command(tmp_path, fixture.seal(batch), run_id, upstream_pin, PIN)
+    command[command.index(pin) + 1] = '0' * 64
+    result = subprocess.run(command, capture_output=True, text=True)
+    assert result.returncode == 2
+    assert ('CONSUMER_RUNTIME_PIN' if pin == '--runtime-pin' else 'HANDOFF_ANCHOR_PIN') in result.stderr
+    assert not (tmp_path / 'receipts').exists()
+
+
+@pytest.mark.parametrize('artifact', ['anchor.json', 'receipts/terminal.json'])
+@pytest.mark.parametrize('fault', ['partial', 'changed'])
+def test_handoff_and_readonly_verifier_refuse_terminal_substitution(tmp_path, artifact, fault):
+    source = produce(tmp_path, 'positive')
+    before = fixture.snapshot(source)
+    root = tmp_path / 'model'
+    fixture.handoff(root, source, 'positive', PIN)
+    fixture.consume_into_model(root, source, 'positive', PIN)
+    path = root / artifact
+    raw = path.read_bytes()
+    if fault == 'partial':
+        path.write_bytes(raw[:40])
+    else:
+        path.write_bytes(fixture.encode(json.loads(raw) | {'status': 'PASS'}))
+    pattern = 'HANDOFF_ANCHOR_BINDING|CONSUMER_TERMINAL_BINDING'
+    with pytest.raises(ValueError, match=pattern):
+        fixture.consume_into_model(root, source, 'positive', PIN)
+    with pytest.raises(ValueError, match=pattern):
+        fixture.verify_model(root, source, 'positive', PIN)
+    assert fixture.snapshot(source) == before
+
+
+@pytest.mark.parametrize('failure', ['interrupt_receipt', 'interrupt_terminal', 'unavailable'])
+def test_interrupted_child_publication_seals_stop_or_reports_unavailable(tmp_path, failure):
+    source = produce(tmp_path, 'positive')
+    before = fixture.snapshot(source)
+    batch, _, run_id, source_pin = fixture.upstream_projection(source, 'positive')
+    anchor = fixture.seal(fixture.handoff_anchor(fixture.seal(batch), run_id, source_pin, PIN))
+    outcomes = []
+    for attempt in range(2):
+        root = tmp_path / f'model-{attempt}'
+        root.mkdir()
+        (root / 'handoff.json').write_bytes(fixture.encode(batch))
+        cmd = fixture.consumer_command(root, fixture.seal(batch), run_id, source_pin, PIN)
+        # Inject deterministic write faults in the isolated child, with no
+        # production injection switch and no timing or external dependency.
+        script = """
+import os, runpy, sys
+mode = sys.argv[1]
+sys.argv = sys.argv[2:]
+link = os.link
+def interrupt(source, target, *args, **kwargs):
+    name = os.fspath(target)
+    if name.endswith('97.json') and mode in ('interrupt_receipt', 'unavailable'):
+        raise KeyboardInterrupt
+    if name.endswith('terminal.json') and mode == 'interrupt_terminal':
+        raise KeyboardInterrupt
+    if name.endswith('stop.json') and mode == 'unavailable':
+        raise OSError('synthetic storage unavailable')
+    return link(source, target, *args, **kwargs)
+os.link = interrupt
+runpy.run_path(sys.argv[0], run_name='__main__')
+"""
+        result = subprocess.run([*cmd[:4], '-c', script, failure, *cmd[4:]],
+                                capture_output=True, text=True)
+        assert result.returncode == 2
+        directory = root / 'receipts'
+        assert (directory / '96.json').exists()
+        assert not (directory / 'terminal.json').exists()
+        assert sum(item.stat().st_size for item in directory.iterdir()) <= 9 * 4096
+        if failure == 'unavailable':
+            assert 'STOP_NOT_PERSISTED' in result.stderr
+            assert not (directory / 'stop.json').exists()
+        else:
+            assert 'STOP_PERSISTED' in result.stderr
+            outcomes.append(fixture.verify_consumer_stop(root, anchor))
+            partial = directory / ('97.pending' if failure == 'interrupt_receipt' else 'terminal.pending')
+            assert partial.is_file()
+            partial.write_bytes(partial.read_bytes() + b' ')
+            with pytest.raises(ValueError, match='STOP_BINDING'):
+                fixture.verify_consumer_stop(root, anchor)
+        with pytest.raises(ValueError, match='CONSUMER_RECEIPT_INVENTORY'):
+            fixture.verified_receipts(root, batch, run_id, source_pin, PIN)
+    assert len(set(outcomes)) <= 1
+    assert fixture.snapshot(source) == before

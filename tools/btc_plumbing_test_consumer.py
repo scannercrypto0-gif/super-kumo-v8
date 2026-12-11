@@ -3,8 +3,10 @@ import argparse
 import hashlib
 import json
 import os
+import platform
 from pathlib import Path
 import sys
+import sysconfig
 import tempfile
 
 POLICY = {'schema': 'aql.btc.test-consumer.v1', 'strategy': 'EMA_8_21_CROSS_LONG_ONLY_V1',
@@ -103,7 +105,84 @@ def decide(envelope, run_id, upstream, expected_slot):
     return {'ENTER_LONG': 'SIM_ENTER', 'EXIT_LONG': 'SIM_EXIT', 'HOLD': 'NO_ACTION'}[signal]
 
 
-def consume(batch_path, output, *, batch_pin, run_id, upstream, policy_pin):
+
+RECEIPT_LIMIT = 4096
+PUBLICATION_LIMIT = (8 + 1) * RECEIPT_LIMIT
+STOP_RESERVE = RECEIPT_LIMIT
+
+
+def publication_inventory(output):
+    result = {}
+    for path in sorted(output.iterdir()):
+        require(path.is_file() and not path.is_symlink() and path.stat().st_nlink == 1
+                and len(result) < 10 and path.stat().st_size <= RECEIPT_LIMIT,
+                'PUBLICATION_INVENTORY_SCOPE')
+        raw = path.read_bytes()
+        result[path.name] = {'size': len(raw), 'sha256': digest(raw)}
+    return result
+
+
+def publish_receipts(output, receipts, anchor_pin):
+    output.mkdir(mode=0o700)
+    written = 0
+    try:
+        for receipt in receipts:
+            size = len(encode(receipt))
+            require(size <= RECEIPT_LIMIT and written + size <= PUBLICATION_LIMIT - STOP_RESERVE,
+                    'RECEIPT_BUDGET')
+            write_once(output / f"{receipt['slot']}.json", receipt)
+            written += size
+        terminal = {'schema': 'aql.btc.consumer-publication.v1', 'status': 'COMPLETE',
+                    'handoff_anchor_sha256': anchor_pin, 'files': publication_inventory(output)}
+        require(len(encode(terminal)) <= STOP_RESERVE, 'TERMINAL_BUDGET')
+        write_once(output / 'terminal.json', terminal)
+    except (OSError, ValueError, KeyboardInterrupt) as error:
+        # Preserve any completed receipt and any staged bytes. A separate
+        # create-only marker also fails closed if terminal.json already exists.
+        try:
+            files = publication_inventory(output)
+            stop = {'schema': 'aql.btc.consumer-publication.v1', 'status': 'STOP',
+                    'reason': ('INTERRUPTED' if isinstance(error, KeyboardInterrupt)
+                               else 'STORAGE_IO' if isinstance(error, OSError) else 'INVALID_PUBLICATION'),
+                    'handoff_anchor_sha256': anchor_pin, 'files': files}
+            require(len(encode(stop)) <= STOP_RESERVE and
+                    sum(row['size'] for row in files.values()) + len(encode(stop)) <= PUBLICATION_LIMIT,
+                    'STOP_BUDGET')
+            write_once(output / 'stop.json', stop)
+        except (OSError, ValueError, KeyboardInterrupt) as stop_error:
+            raise ValueError('STOP_NOT_PERSISTED') from stop_error
+        raise ValueError('STOP_PERSISTED') from error
+
+
+def runtime_pin():
+    # Same inventory contract as the independently executed parent pin:
+    # Python executable, stdlib code and extensions, and Python runtime libraries.
+    # Isolated no-site execution excludes package/site customization.
+    stdlib = Path(sysconfig.get_path('stdlib'))
+    require(stdlib.is_dir(), 'RUNTIME_STDLIB_SCOPE')
+    inventory = {}
+    for directory, children, files in os.walk(stdlib):
+        children[:] = [name for name in children if name not in ('site-packages', '__pycache__')]
+        for name in files:
+            path = Path(directory) / name
+            if path.suffix in ('.py', '.pyc', '.so', '.pyd', '.dll'):
+                inventory[path.relative_to(stdlib).as_posix()] = digest(path.read_bytes())
+    require(bool(inventory), 'RUNTIME_STDLIB_SCOPE')
+    libraries = {}
+    candidates = [Path(sys.base_prefix) / 'DLLs', Path(sys.base_prefix),
+                  Path(sysconfig.get_config_var('LIBDIR') or sys.base_prefix)]
+    for directory in dict.fromkeys(candidates):
+        for pattern in ('python*.dll', 'libpython*.so*', 'libpython*.dylib', '*.pyd'):
+            for path in directory.glob(pattern):
+                libraries[str(path)] = digest(path.read_bytes())
+    return digest(encode({'implementation': platform.python_implementation(),
+                 'version': sys.version, 'platform': sys.platform,
+                 'byteorder': sys.byteorder, 'float': list(sys.float_info),
+                 'executable_sha256': digest(Path(sys.executable).read_bytes()),
+                 'stdlib': inventory, 'runtime_libraries': libraries}))
+
+
+def consume(batch_path, output, *, batch_pin, run_id, upstream, policy_pin, expected_runtime, anchor_pin):
     scoped(batch_path)
     scoped(output)
     require(batch_path.parent == output.parent and batch_path != output, 'FIXTURE_SIBLINGS')
@@ -114,6 +193,12 @@ def consume(batch_path, output, *, batch_pin, run_id, upstream, policy_pin):
             and len(batch['envelopes']) == POLICY['decision_slots'], 'BATCH_PIN_OR_SCOPE')
     receipts, decisions, frozen = [], set(), False
     code_pin = digest(Path(__file__).read_bytes())
+    require(runtime_pin() == expected_runtime, 'CONSUMER_RUNTIME_PIN')
+    anchor = {'schema': 'aql.btc.handoff-anchor.v1', 'run_id': run_id,
+              'upstream_manifest_sha256': upstream, 'batch_sha256': batch_pin,
+              'consumer_code_sha256': code_pin, 'policy_sha256': policy_pin,
+              'runtime_sha256': expected_runtime}
+    require(digest(encode(anchor)) == anchor_pin, 'HANDOFF_ANCHOR_PIN')
     for slot, envelope in enumerate(batch['envelopes'], 96):
         action = decide(envelope, run_id, upstream, slot)
         decision = envelope['decision_sha256']
@@ -123,29 +208,29 @@ def consume(batch_path, output, *, batch_pin, run_id, upstream, policy_pin):
         frozen |= action == 'UNAVAILABLE'
         receipts.append({'schema': 'aql.btc.test-consumer-receipt.v1', 'grade': 'SYNTHETIC_TESTED',
                          'run_id': run_id, 'batch_sha256': batch_pin, 'upstream_manifest_sha256': upstream,
+                         'handoff_anchor_sha256': anchor_pin,
                          'consumer_code_sha256': code_pin, 'policy_sha256': policy_pin,
                          'envelope_sha256': digest(encode(envelope)), 'decision_sha256': decision,
                          'producer_ack_sha256': envelope['ack_sha256'], 'slot': slot,
                          'receipt_fixture_ms': envelope['arrival_ms'], 'action': action})
     # Validate the entire batch before creating a receipt. Replays refuse the
     # existing root, and a partial publication cannot pass downstream inventory.
-    output.mkdir(mode=0o700)
-    for receipt in receipts:
-        write_once(output / f"{receipt['slot']}.json", receipt)
+    publish_receipts(output, receipts, anchor_pin)
 
 
 def main():
     args = argparse.ArgumentParser(description=__doc__)
     args.add_argument('batch', type=Path)
     args.add_argument('output', type=Path)
-    for name in ('batch-pin', 'run-id', 'upstream', 'policy-pin'):
+    for name in ('batch-pin', 'run-id', 'upstream', 'policy-pin', 'runtime-pin', 'anchor-pin'):
         args.add_argument('--' + name, required=True)
     options = args.parse_args()
-    require(sys.flags.isolated and sys.dont_write_bytecode, 'USE_PYTHON_I_B')
+    require(sys.flags.isolated and sys.flags.no_site and sys.dont_write_bytecode, 'USE_PYTHON_I_B_S')
     sys.addaudithook(no_network)
     try:
         consume(options.batch, options.output, batch_pin=options.batch_pin, run_id=options.run_id,
-                upstream=options.upstream, policy_pin=options.policy_pin)
+                upstream=options.upstream, policy_pin=options.policy_pin,
+                expected_runtime=options.runtime_pin, anchor_pin=options.anchor_pin)
     except (OSError, ValueError, KeyError, TypeError) as error:
         print(f'CONSUMER_REFUSED {type(error).__name__}: {error}', file=sys.stderr)
         return 2
