@@ -23,6 +23,7 @@ from urllib.parse import quote
 import websocket
 
 LOG = logging.getLogger("atlas.realtime_feed")
+_WINDOWS = os.name == "nt"
 WS_HOST = "data-stream.binance.vision"
 MAX_SYMBOLS = 64
 MAX_BACKOFF_SECONDS = 60
@@ -326,6 +327,13 @@ class Store:
                     return False
             def identity(st):
                 return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+            def windows_identity(st):
+                # On Windows CPython, path ctime is birthtime, but handle
+                # ctime is change time. Compare birthtime across APIs only.
+                born = getattr(st, "st_birthtime_ns", None)
+                if type(born) is not int:
+                    raise ValueError("WINDOWS_BIRTHTIME_UNAVAILABLE")
+                return (*identity(st)[:-1], born)
             def valid(st):
                 return (stat.S_ISREG(st.st_mode) and st.st_nlink == 1
                         and 0 < st.st_size <= 8192 and not getattr(st, "st_file_attributes", 0) & 1024)
@@ -336,10 +344,21 @@ class Store:
                      | getattr(os, "O_NONBLOCK", 0))
             with os.fdopen(os.open(target, flags), "rb") as stream:
                 opened = os.fstat(stream.fileno())
-                if not valid(opened) or identity(opened) != identity(expected):
+                cross_identity = windows_identity if _WINDOWS else identity
+                if not valid(opened) or cross_identity(opened) != cross_identity(expected):
                     return False
                 raw = stream.read(8193)
-            if (identity(expected) != identity(target.lstat()) or len(raw) != expected.st_size
+                if _WINDOWS:
+                    handle_after = os.fstat(stream.fileno())
+                    if (not valid(handle_after) or identity(opened) != identity(handle_after)
+                            or windows_identity(opened) != windows_identity(handle_after)):
+                        return False
+            path_after = target.lstat()
+            if (_WINDOWS and (not valid(path_after)
+                    or windows_identity(expected) != windows_identity(path_after)
+                    or windows_identity(handle_after) != windows_identity(path_after))):
+                return False
+            if (identity(expected) != identity(path_after) or len(raw) != expected.st_size
                     or _sha256(raw) != result.get("sha256")):
                 return False
             doc = json.loads(raw)

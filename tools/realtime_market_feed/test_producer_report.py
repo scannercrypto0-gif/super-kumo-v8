@@ -603,6 +603,97 @@ def test_cancel_during_cleanup_keeps_confirmed_publication(tmp_path, caplog):
         store.close_reporting(); store.db.close()
 
 
+def _assert_ntfs(path):
+    # Test-only filesystem check. Use the volume containing the actual report.
+    import ctypes
+    from ctypes import wintypes
+    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+    volume = ctypes.create_unicode_buffer(32768)
+    fs = ctypes.create_unicode_buffer(32)
+    volume_path = kernel.GetVolumePathNameW
+    volume_path.argtypes = [wintypes.LPCWSTR, wintypes.LPWSTR, wintypes.DWORD]
+    volume_path.restype = wintypes.BOOL
+    info = kernel.GetVolumeInformationW
+    info.argtypes = [wintypes.LPCWSTR, wintypes.LPWSTR, wintypes.DWORD,
+                     *[ctypes.POINTER(wintypes.DWORD)] * 3, wintypes.LPWSTR, wintypes.DWORD]
+    info.restype = wintypes.BOOL
+    if not volume_path(str(path), volume, len(volume)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    if not info(volume.value, None, 0, None, None, None, fs, len(fs)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    assert fs.value.upper() == 'NTFS', fs.value
+
+
+@pytest.mark.parametrize('variant', ['same_birthtime', 'different_birthtime', 'missing_birthtime',
+                                     'device', 'inode', 'handle_ctime_drift', 'path_ctime_drift',
+                                     'path_replaced', 'link_count', 'reparse', 'oversize',
+                                     'timestamp', 'sequence', 'deadline', 'posix_ctime'])
+def test_terminal_readback_metadata_comparisons(tmp_path, monkeypatch, variant):
+    import os
+    from types import SimpleNamespace
+
+    root = tmp_path / 'reports'; root.mkdir()
+    store = service.Store(tmp_path/'feed'/'db.sqlite', bounded_report_root=root)
+    try:
+        with patch.object(service, 'utc_ms', return_value=NOW):
+            run = store.begin_run(['btcusdt'], 3600)
+        assert wait_report(store)['status'] == 'PUBLISHED'
+        with patch.object(service, 'utc_ms', return_value=NOW + 1):
+            store.end_run(run)
+        health = wait_report(store)
+        assert health['status'] == 'PUBLISHED'
+        target = root / health['result']['name']
+        original_lstat = Path.lstat
+        path_stat = target.lstat()
+        with target.open('rb') as stream:
+            handle_stat = os.fstat(stream.fileno())
+        names = ('st_dev', 'st_ino', 'st_size', 'st_mtime_ns', 'st_mode', 'st_nlink')
+        path_meta = dict((n, getattr(path_stat, n)) for n in names)
+        fd_meta = dict((n, getattr(handle_stat, n)) for n in names)
+        path_meta.update(st_ctime_ns=100, st_birthtime_ns=100, st_file_attributes=0)
+        fd_meta.update(st_ctime_ns=200, st_birthtime_ns=100, st_file_attributes=0)
+        lstat_calls = fstat_calls = 0
+
+        def lstat(path, *args, **kwargs):
+            nonlocal lstat_calls
+            if path != target:
+                return original_lstat(path, *args, **kwargs)
+            lstat_calls += 1
+            meta = dict(path_meta)
+            if lstat_calls > 1 and variant == 'path_ctime_drift':
+                meta['st_ctime_ns'] += 1
+            if lstat_calls > 1 and variant == 'path_replaced':
+                meta['st_ino'] += 1
+            return SimpleNamespace(**meta)
+
+        def fstat(fd):
+            nonlocal fstat_calls
+            fstat_calls += 1
+            meta = dict(fd_meta)
+            if variant == 'different_birthtime': meta['st_birthtime_ns'] += 1
+            if variant == 'missing_birthtime': del meta['st_birthtime_ns']
+            if variant == 'device': meta['st_dev'] += 1
+            if variant == 'inode': meta['st_ino'] += 1
+            if variant == 'handle_ctime_drift' and fstat_calls > 1: meta['st_ctime_ns'] += 1
+            if variant == 'link_count': meta['st_nlink'] = 2
+            if variant == 'reparse': meta['st_file_attributes'] = 1024
+            if variant == 'oversize': meta['st_size'] = 8193
+            return SimpleNamespace(**meta)
+
+        with monkeypatch.context() as m:
+            m.setattr(service, '_WINDOWS', variant != 'posix_ctime')
+            m.setattr(Path, 'lstat', lstat)
+            m.setattr(os, 'fstat', fstat)
+            if variant == 'timestamp':
+                m.setattr(store, '_report_terminal_observed_ms', NOW + 2)
+            if variant == 'sequence':
+                health['result']['sequence'] += 1
+            deadline = time.monotonic() + (-1 if variant == 'deadline' else 1.5)
+            assert store._terminal_report_verified(health, deadline) is (variant == 'same_birthtime')
+    finally:
+        store.close_reporting(); store.db.close()
+
+
 @pytest.mark.parametrize('defect', ['missing', 'changed', 'wrong_ack', 'bad_inner_seal', 'blocked_read', 'verified'])
 def test_terminal_publication_requires_parent_readback(tmp_path, caplog, defect):
     root=tmp_path/'reports';root.mkdir()
@@ -641,32 +732,9 @@ def test_terminal_publication_requires_parent_readback(tmp_path, caplog, defect)
         else:
             store.close_reporting()
         if defect=='verified':
-            final_status = store.reporting_health['status']
-            if sys.platform == 'win32' and final_status == 'DEGRADED':
-                # Test-only post-mortem: after the original close has returned,
-                # compare the same fixture file without changing the verdict.
-                import os
-                attrs = ('st_dev', 'st_ino', 'st_size', 'st_mtime_ns',
-                         'st_ctime_ns', 'st_birthtime_ns', 'st_nlink',
-                         'st_file_attributes', 'st_mode')
-                try:
-                    before = path.lstat()
-                    with os.fdopen(os.open(path, os.O_RDONLY | os.O_BINARY), 'rb') as fp:
-                        opened = os.fstat(fp.fileno())
-                        same_bytes = fp.read(8193) == original
-                    after = path.lstat()
-                    diagnostic = {
-                        'stats': [{key: getattr(st, key, None) for key in attrs}
-                                  for st in (before, opened, after)],
-                        'same_bytes': same_bytes,
-                        'validator_with_fresh_deadline': store._terminal_report_verified(
-                            health, time.monotonic() + 1.5),
-                    }
-                    print('ATLAS_NTFS_READBACK', json.dumps(diagnostic, sort_keys=True))
-                except Exception as exc:
-                    print('ATLAS_NTFS_READBACK_ERROR', type(exc).__name__,
-                          getattr(exc, 'errno', None), getattr(exc, 'winerror', None))
-            assert final_status=='PUBLISHED' and path.read_bytes()==original
+            if sys.platform == 'win32':
+                _assert_ntfs(path)
+            assert store.reporting_health['status']=='PUBLISHED' and path.read_bytes()==original
         else:
             assert store.reporting_health['status']=='DEGRADED'
             assert store.reporting_health['reason']=='OPTIONAL_TERMINAL_REPORT_UNCONFIRMED'
