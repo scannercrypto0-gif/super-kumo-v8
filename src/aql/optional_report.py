@@ -166,6 +166,13 @@ class OptionalReportIsolation:
         self._closed = False
         self._cancel = False
         self._failed = False
+        # Lifecycle phase of the single worker: a cancel during the cleanup
+        # phase must not downgrade an already published result (r273).
+        self._phase = "idle"
+        self._cancel_phase = "publish"
+        # The completed publication verdict is recorded before janitorial
+        # cleanup starts, so cleanup can never consume or corrupt it (r273).
+        self._published_result = None
         self._started = None
         self._health = dict(status="IDLE", reason=None, dropped=0, worker_pid=None)
         atexit.register(self.close)
@@ -173,7 +180,8 @@ class OptionalReportIsolation:
     @property
     def health(self):
         with self._lock:
-            if (self._health["status"] == "IN_FLIGHT" and self._started is not None and
+            if (self._health["status"] == "IN_FLIGHT" and self._phase == "publish"
+                    and self._started is not None and
                     time.monotonic()-self._started > self.timeout_seconds+1.25):
                 self._failed = True; self._cancel = True
                 self._health = dict(status="DEGRADED", reason="OPTIONAL_REPORT_DEADLINE_UNCONFIRMED",
@@ -271,7 +279,13 @@ class OptionalReportIsolation:
         process = None; timer = None; job = None; ownership = None
         expired = threading.Event()
         result = dict(status="DEGRADED", reason="OPTIONAL_REPORT_WORKER_FAILURE")
+        cleanup_status = None
         started = time.monotonic()
+        with self._lock:
+            # Each run is one publication: never let a previous run's pinned
+            # verdict leak into this one.
+            self._published_result = None
+            self._phase = "publish"
         def expire():
             expired.set()
             if process is not None and process.poll() is None:
@@ -333,6 +347,12 @@ class OptionalReportIsolation:
                 result = dict(status="DEGRADED", reason=response["reason"])
             else:
                 raise ValueError("OPTIONAL_REPORT_WORKER_SCHEMA")
+            with self._lock:
+                # Pin the publication verdict the moment the worker's response
+                # is verified; everything after this point is janitorial and
+                # can never downgrade it (r274 M01).
+                self._published_result = dict(result)
+                self._phase = "cleanup"
         except Exception as exc:
             result = dict(status="DEGRADED", reason="OPTIONAL_REPORT_TIMEOUT" if expired.is_set() else _code(exc))
         finally:
@@ -344,24 +364,43 @@ class OptionalReportIsolation:
                     except OSError: pass
                 try: process.wait(timeout=1)
                 except (subprocess.SubprocessError, OSError):
-                    result = dict(status="DEGRADED", reason="OPTIONAL_REPORT_REAP_UNCONFIRMED")
+                    if self._published_result is None:
+                        result = dict(status="DEGRADED", reason="OPTIONAL_REPORT_REAP_UNCONFIRMED")
+                    else:
+                        cleanup_status = "OPTIONAL_REPORT_REAP_UNCONFIRMED"
                 for stream in (process.stdin, process.stdout):
                     if stream is not None:
                         try: stream.close()
                         except OSError: pass
             if job is not None:
                 job[0].CloseHandle(job[1])
+            with self._lock:
+                if self._published_result is None:
+                    self._published_result = dict(result)
+                self._phase = "cleanup"
             if ownership is not None and (process is None or process.poll() is not None):
                 try: self._cleanup_namespace(report_root, token, ownership, protected_roots)
                 except Exception:
-                    result = dict(status="DEGRADED", reason="OPTIONAL_REPORT_TEMP_CLEANUP_UNCONFIRMED")
+                    # Cleanup is janitorial and isolated from the publication
+                    # verdict: a published report stays published, and the
+                    # unconfirmed cleanup is surfaced as its own status (r273).
+                    cleanup_status = "OPTIONAL_REPORT_TEMP_CLEANUP_UNCONFIRMED"
             with self._lock:
                 self._process = None
-                if self._failed and result["status"] == "PUBLISHED":
+                self._phase = "done"
+                pinned = self._published_result
+                if pinned is not None and pinned.get("status") == "PUBLISHED":
+                    # The verified publication stands; cleanup/reap issues are
+                    # surfaced only as cleanup_status (r273/r274 M01).
+                    result = dict(pinned)
+                elif (self._failed and result["status"] == "PUBLISHED"
+                        and self._cancel_phase == "publish"):
                     result = dict(status="DEGRADED", reason=self._health.get("reason") or "OPTIONAL_REPORT_DEADLINE_UNCONFIRMED")
                 if result["status"] == "DEGRADED":
                     self._failed = True
                 self._health = dict(result, worker_pid=None, dropped=self._health["dropped"])
+                if cleanup_status is not None:
+                    self._health["cleanup_status"] = cleanup_status
 
     def close(self, timeout_seconds=1.5):
         with self._lock:
@@ -372,6 +411,7 @@ class OptionalReportIsolation:
         with self._lock:
             if thread is not None and thread.is_alive():
                 self._cancel = True
+                self._cancel_phase = self._phase
             process = self._process
         if process is not None and process.poll() is None:
             try: process.kill()
@@ -380,8 +420,20 @@ class OptionalReportIsolation:
             thread.join(timeout=0.2)
         with self._lock:
             if thread is not None and thread.is_alive():
-                self._failed = True
-                self._health.update(status="DEGRADED", reason="OPTIONAL_REPORT_CLEANUP_UNCONFIRMED")
+                pending = self._published_result
+                # cleanup and done are both post-verdict phases: a pinned
+                # publication is never downgraded there (r275 M01-B).
+                if (self._cancel_phase in ("cleanup", "done") and pending is not None
+                        and pending.get("status") == "PUBLISHED"):
+                    # The publication verdict was already reached; only the
+                    # janitorial cleanup is outstanding. Keep the publication
+                    # status and surface the cleanup warning separately (r273).
+                    self._health = dict(pending, worker_pid=None,
+                                        dropped=self._health["dropped"],
+                                        cleanup_status="OPTIONAL_REPORT_TEMP_CLEANUP_UNCONFIRMED")
+                else:
+                    self._failed = True
+                    self._health.update(status="DEGRADED", reason="OPTIONAL_REPORT_CLEANUP_UNCONFIRMED")
         try: atexit.unregister(self.close)
         except Exception: pass
 

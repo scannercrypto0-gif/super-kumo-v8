@@ -1,7 +1,9 @@
 """Generated-fixture commit-memory reports; no provider or active source reads."""
 import hashlib
 import json
+import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from unittest.mock import patch
@@ -297,3 +299,352 @@ def test_removed_report_root_degrades_worker_without_stopping_native_ingest(tmp_
     finally:
         store.close_reporting()
         store.db.close()
+
+
+@pytest.mark.parametrize("budget_exhausted", [False, True])
+def test_busy_optional_worker_does_not_lose_committed_terminal_report(tmp_path, caplog, budget_exhausted):
+    root = tmp_path / 'reports'; root.mkdir()
+    repo = Path(service.__file__).resolve().parents[2]
+    entered, release = tmp_path/'entered', tmp_path/'release'
+    fixture = tmp_path/'busy.py'
+    fixture.write_text(
+        'import os,sys,time\nfrom pathlib import Path\n'
+        f'sys.path[:0]={list(map(str,[repo/"src",repo]))!r}\n'
+        'from tools.realtime_market_feed import producer_report as p\n'
+        'from aql.optional_report import _worker_main\n'
+        'orig=p.RealtimeReporter.publish\n'
+        'def slow(self,*a,**k):\n'
+        f'    entered=Path({str(entered)!r}); release=Path({str(release)!r})\n'
+        '    if not entered.exists():\n'
+        '        entered.touch(); deadline=time.monotonic()+3\n'
+        '        while not release.exists() and time.monotonic()<deadline: time.sleep(.002)\n'
+        '    return orig(self,*a,**k)\n'
+        'p.RealtimeReporter.publish=slow\n'
+        'raise SystemExit(_worker_main(os.getppid()))\n')
+    store = service.Store(tmp_path/'feed'/'db.sqlite', bounded_report_root=root)
+    store._bounded_reporter.timeout_seconds = 3
+    store._bounded_reporter._command = lambda:[sys.executable,'-I',str(fixture)]
+    try:
+        with patch.object(service,'utc_ms',return_value=NOW):
+            run = store.begin_run(['btcusdt'],3600)
+        until=time.monotonic()+2
+        while not entered.exists() and time.monotonic()<until: time.sleep(.002)
+        assert entered.exists() and store.reporting_health['status']=='IN_FLIGHT'
+        with patch.object(service,'utc_ms',return_value=NOW+1):
+            store.end_run(run)
+        assert store.db.execute('SELECT stopped_ms FROM service_run').fetchone()==(NOW+1,)
+        assert store.active_run_id is None
+        assert list(root.glob('*.json'))==[]
+        if budget_exhausted:
+            store.close_reporting(timeout_seconds=0)
+            assert store.reporting_health['status']=='DEGRADED'
+            assert 'OPTIONAL_TERMINAL_REPORT_UNCONFIRMED' in caplog.text
+            assert not any(json.loads(p.read_bytes())['run_stopped'] for p in root.glob('*.json'))
+            assert store._report_terminal_sequence is None
+            assert store.db.execute('SELECT stopped_ms FROM service_run').fetchone()==(NOW+1,)
+            return
+        release.touch()
+        store.close_reporting()
+        docs=[json.loads(p.read_bytes()) for p in sorted(root.glob('*.json'))]
+        assert [d['sequence'] for d in docs]==[0,1]
+        assert [d['status'] for d in docs]==['UNKNOWN','STOPPED']
+        assert docs[-1]['observation_ms']==NOW+1
+        assert docs[-1]['run_stopped'] is True and docs[-1]['operational_24h_accepted'] is False
+        assert docs[-1]['orders']==0 and docs[-1]['trading_authority']=='NONE'
+        for doc in docs:
+            body=dict(doc); digest=body.pop('report_sha256')
+            assert digest==hashlib.sha256(reports._canonical(body)).hexdigest()
+        assert store.reporting_health['result']['sequence']==1
+        store.close_reporting()
+        assert len(list(root.glob('*.json')))==2
+    finally:
+        release.touch(exist_ok=True); store.close_reporting(); store.db.close()
+
+
+def test_terminal_waits_for_single_worker_exit_without_busy_drops(tmp_path, caplog):
+    # Regression for the PUBLISHED-but-thread-alive window flagged in review:
+    # a terminal submit inside that window is rejected as busy (dropped += 1)
+    # without publishing. The single terminal attempt must first drain the
+    # exiting worker, inside the same bounded shutdown budget.
+    root = tmp_path / 'reports'; root.mkdir()
+    store = service.Store(tmp_path/'feed'/'db.sqlite', bounded_report_root=root)
+    reporter = store._bounded_reporter
+    hold = threading.Event()
+    try:
+        with patch.object(service,'utc_ms',return_value=NOW):
+            run = store.begin_run(['btcusdt'],3600)
+        until = time.monotonic()+3
+        while reporter.poll()['status'] != 'PUBLISHED' and time.monotonic() < until:
+            time.sleep(.002)
+        assert reporter.poll()['status'] == 'PUBLISHED'
+        while reporter._thread is not None and reporter._thread.is_alive() and time.monotonic() < until:
+            time.sleep(.002)
+        assert reporter._thread is not None and not reporter._thread.is_alive()
+        # Re-open the exact window deterministically: health already PUBLISHED,
+        # single worker thread still exiting.
+        linger = threading.Thread(target=hold.wait, args=(5,), daemon=True)
+        reporter._thread = linger
+        linger.start()
+        dropped_before = reporter.poll()['dropped']
+        with patch.object(service,'utc_ms',return_value=NOW+1):
+            store.end_run(run)
+        # The native stop commit never waits: the immediate terminal attempt is
+        # dropped once as busy, and the stop is already durable in SQLite.
+        assert store.db.execute('SELECT stopped_ms FROM service_run').fetchone()==(NOW+1,)
+        assert store._report_terminal_sequence is None
+        assert reporter.poll()['dropped'] == dropped_before+1
+        threading.Timer(.15, hold.set).start()
+        store.close_reporting()
+        # The bounded drain absorbed the exit window: no further busy drops and
+        # exactly one terminal publication, readback-verified.
+        assert reporter.poll()['dropped'] == dropped_before+1
+        docs=[json.loads(p.read_bytes()) for p in sorted(root.glob('*.json'))]
+        assert [d['sequence'] for d in docs]==[0,1]
+        assert [d['status'] for d in docs]==['UNKNOWN','STOPPED']
+        assert docs[-1]['observation_ms']==NOW+1 and docs[-1]['run_stopped'] is True
+        assert docs[-1]['operational_24h_accepted'] is False
+        assert docs[-1]['orders']==0 and docs[-1]['trading_authority']=='NONE'
+        assert store.reporting_health['result']['sequence']==1
+    finally:
+        hold.set(); store.close_reporting(); store.db.close()
+
+
+def test_terminal_not_started_when_drain_consumes_deadline(tmp_path, caplog):
+    # Boundary regression: the worker exits exactly as the shutdown budget
+    # expires. No new terminal attempt may start, no sequence is recorded, the
+    # committed stop time is preserved, and the lane ends DEGRADED, never a
+    # false PASS.
+    root = tmp_path / 'reports'; root.mkdir()
+    store = service.Store(tmp_path/'feed'/'db.sqlite', bounded_report_root=root)
+    reporter = store._bounded_reporter
+    try:
+        with patch.object(service,'utc_ms',return_value=NOW):
+            run = store.begin_run(['btcusdt'],3600)
+        until = time.monotonic()+3
+        while reporter.poll()['status'] != 'PUBLISHED' and time.monotonic() < until:
+            time.sleep(.002)
+        assert reporter.poll()['status'] == 'PUBLISHED'
+        while reporter._thread is not None and reporter._thread.is_alive() and time.monotonic() < until:
+            time.sleep(.002)
+        assert reporter._thread is not None and not reporter._thread.is_alive()
+        clock = {'now': time.monotonic()}
+        class BoundaryWorker:
+            def __init__(self): self.alive = True
+            def is_alive(self): return self.alive
+            def join(self, timeout=None):
+                # Exits exactly as the caller's deadline is consumed.
+                self.alive = False
+                clock['now'] = clock.get('deadline', clock['now']) + .01
+        reporter._thread = BoundaryWorker()
+        dropped_before = reporter.poll()['dropped']
+        with patch.object(service.time, 'monotonic', side_effect=lambda: clock['now']):
+            with patch.object(service,'utc_ms',return_value=NOW+1):
+                store.end_run(run)
+            clock['deadline'] = clock['now'] + 1.5
+            store.close_reporting(timeout_seconds=1.5)
+        assert store.db.execute('SELECT stopped_ms FROM service_run').fetchone()==(NOW+1,)
+        assert store._report_terminal_sequence is None
+        assert reporter.poll()['dropped'] == dropped_before+1
+        assert store.reporting_health['status'] == 'DEGRADED'
+        assert store.reporting_health['reason'] == 'OPTIONAL_TERMINAL_REPORT_UNCONFIRMED'
+        assert 'OPTIONAL_TERMINAL_REPORT_UNCONFIRMED' in caplog.text
+        docs=[json.loads(p.read_bytes()) for p in sorted(root.glob('*.json'))]
+        assert [d['sequence'] for d in docs]==[0]
+        assert not any(d.get('run_stopped') for d in docs)
+    finally:
+        store.close_reporting(); store.db.close()
+
+
+def test_cleanup_failure_does_not_downgrade_published_terminal(tmp_path, caplog):
+    # r273: janitorial cleanup failure is an independent warning; a confirmed
+    # publication stands. The readback remains mandatory.
+    root = tmp_path / 'reports'; root.mkdir()
+    store = service.Store(tmp_path/'feed'/'db.sqlite', bounded_report_root=root)
+    reporter = store._bounded_reporter
+    def boom(*a, **k): raise OSError('simulated cleanup failure')
+    reporter._cleanup_namespace = boom
+    try:
+        with patch.object(service,'utc_ms',return_value=NOW):
+            run = store.begin_run(['btcusdt'],3600)
+        until = time.monotonic()+4
+        while reporter.poll()['status'] != 'PUBLISHED' and time.monotonic() < until:
+            time.sleep(.005)
+        assert reporter.poll()['status'] == 'PUBLISHED'
+        with patch.object(service,'utc_ms',return_value=NOW+1):
+            store.end_run(run)
+        store.close_reporting()
+        health = store.reporting_health
+        assert health['status'] == 'PUBLISHED'
+        assert health.get('cleanup_status') == 'OPTIONAL_REPORT_TEMP_CLEANUP_UNCONFIRMED'
+        assert health['result']['sequence'] == 1
+        docs = [json.loads(p.read_bytes()) for p in sorted(root.glob('*.json'))]
+        assert [d['status'] for d in docs] == ['UNKNOWN','STOPPED']
+        assert store.db.execute('SELECT stopped_ms FROM service_run').fetchone() == (NOW+1,)
+    finally:
+        store.close_reporting(); store.db.close()
+
+
+def test_pinned_verdict_survives_cancel_in_post_confirmation_window(tmp_path, caplog):
+    # r274 M01: deterministic simulation of a cancel landing in the window
+    # AFTER the worker's PUBLISHED response is verified and BEFORE cleanup
+    # starts. The pinned verdict must stand; cleanup issues are a separate
+    # warning; the independent readback still verifies the file.
+    root = tmp_path / 'reports'; root.mkdir()
+    store = service.Store(tmp_path/'feed'/'db.sqlite', bounded_report_root=root)
+    reporter = store._bounded_reporter
+    observed = {}
+    def window_probe(*a, **k):
+        observed['phase'] = reporter._phase
+        observed['pinned'] = dict(reporter._published_result or {})
+        # Simulate the racy cancel landing in this exact window.
+        reporter._failed = True
+        reporter._cancel_phase = 'publish'
+        raise OSError('simulated cleanup failure')
+    reporter = store._bounded_reporter
+    try:
+        with patch.object(service,'utc_ms',return_value=NOW):
+            run = store.begin_run(['btcusdt'],3600)
+        until = time.monotonic()+4
+        while reporter.poll()['status'] != 'PUBLISHED' and time.monotonic() < until:
+            time.sleep(.005)
+        assert reporter.poll()['status'] == 'PUBLISHED'
+        reporter._cleanup_namespace = window_probe
+        with patch.object(service,'utc_ms',return_value=NOW+1):
+            store.end_run(run)
+        store.close_reporting()
+        assert observed['phase'] == 'cleanup'
+        assert observed['pinned'].get('status') == 'PUBLISHED'
+        health = store.reporting_health
+        assert health['status'] == 'PUBLISHED'
+        assert health.get('cleanup_status') == 'OPTIONAL_REPORT_TEMP_CLEANUP_UNCONFIRMED'
+        assert health['result']['sequence'] == 1
+        assert store.db.execute('SELECT stopped_ms FROM service_run').fetchone() == (NOW+1,)
+    finally:
+        store.close_reporting(); store.db.close()
+
+
+def test_close_in_done_phase_window_keeps_pinned_publication(tmp_path, caplog):
+    # r275 M01-B: deterministic hold of the post-completion window - phase is
+    # done, the verdict is pinned, but the worker thread has not exited yet.
+    # close(timeout_seconds=0) must keep the confirmed publication.
+    root = tmp_path / 'reports'; root.mkdir()
+    store = service.Store(tmp_path/'feed'/'db.sqlite', bounded_report_root=root)
+    reporter = store._bounded_reporter
+    try:
+        with patch.object(service,'utc_ms',return_value=NOW):
+            store.begin_run(['btcusdt'],3600)
+        until = time.monotonic()+4
+        while reporter.poll()['status'] != 'PUBLISHED' and time.monotonic() < until:
+            time.sleep(.005)
+        assert reporter.poll()['status'] == 'PUBLISHED'
+        while reporter._phase != 'done' and time.monotonic() < until:
+            time.sleep(.005)
+        assert reporter._phase == 'done'
+        assert (reporter._published_result or {}).get('status') == 'PUBLISHED'
+        # Simulate the thread that has finished _run but not yet exited.
+        hold = threading.Event()
+        lingering = threading.Thread(target=hold.wait, args=(5,), daemon=True)
+        reporter._thread = lingering
+        lingering.start()
+        reporter.close(timeout_seconds=0)
+        hold.set()
+        health = store.reporting_health
+        assert health['status'] == 'PUBLISHED'
+        assert health.get('cleanup_status') == 'OPTIONAL_REPORT_TEMP_CLEANUP_UNCONFIRMED'
+        assert health['result']['sequence'] == 0
+    finally:
+        hold.set(); store.close_reporting(); store.db.close()
+
+
+def test_cancel_during_cleanup_keeps_confirmed_publication(tmp_path, caplog):
+    # r273: a cleanup subprocess that outlives the close budget is cancelled,
+    # surfaces as its own warning, and never consumes the terminal confirmation.
+    root = tmp_path / 'reports'; root.mkdir()
+    store = service.Store(tmp_path/'feed'/'db.sqlite', bounded_report_root=root)
+    reporter = store._bounded_reporter
+    try:
+        with patch.object(service,'utc_ms',return_value=NOW):
+            run = store.begin_run(['btcusdt'],3600)
+        until = time.monotonic()+4
+        while reporter.poll()['status'] != 'PUBLISHED' and time.monotonic() < until:
+            time.sleep(.005)
+        assert reporter.poll()['status'] == 'PUBLISHED'
+        def slow_cleanup(root, token, ownership, protected_roots):
+            proc = subprocess.Popen([sys.executable, '-I', '-c', 'import time;time.sleep(30)'])
+            with reporter._lock:
+                reporter._process = proc
+            try:
+                proc.wait(timeout=10)
+                if proc.returncode is not None and proc.returncode != 0:
+                    raise OSError('cleanup killed')
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+        reporter._cleanup_namespace = slow_cleanup
+        with patch.object(service,'utc_ms',return_value=NOW+1):
+            store.end_run(run)
+        # Deterministic on any platform speed: close only once the terminal
+        # worker has finished publishing and entered the cleanup phase.
+        until = time.monotonic()+6
+        while reporter._phase != 'cleanup' and time.monotonic() < until:
+            time.sleep(.005)
+        assert reporter._phase == 'cleanup'
+        store.close_reporting()
+        health = store.reporting_health
+        assert health['status'] == 'PUBLISHED'
+        assert health.get('cleanup_status') == 'OPTIONAL_REPORT_TEMP_CLEANUP_UNCONFIRMED'
+        assert health['result']['sequence'] == 1
+        docs = [json.loads(p.read_bytes()) for p in sorted(root.glob('*.json'))]
+        assert [d['status'] for d in docs] == ['UNKNOWN','STOPPED']
+        assert docs[-1]['run_stopped'] is True
+        assert store.db.execute('SELECT stopped_ms FROM service_run').fetchone() == (NOW+1,)
+        assert docs[-1]['orders'] == 0 and docs[-1]['trading_authority'] == 'NONE'
+    finally:
+        store.close_reporting(); store.db.close()
+
+
+@pytest.mark.parametrize('defect', ['missing', 'changed', 'wrong_ack', 'bad_inner_seal', 'blocked_read', 'verified'])
+def test_terminal_publication_requires_parent_readback(tmp_path, caplog, defect):
+    root=tmp_path/'reports';root.mkdir()
+    store=service.Store(tmp_path/'feed'/'db.sqlite',bounded_report_root=root)
+    try:
+        with patch.object(service,'utc_ms',return_value=NOW):
+            run=store.begin_run(['btcusdt'],3600)
+        assert wait_report(store)['status']=='PUBLISHED'
+        with patch.object(service,'utc_ms',return_value=NOW+1):
+            store.end_run(run)
+        health=wait_report(store)
+        assert health['status']=='PUBLISHED'
+        path=root/health['result']['name']; original=path.read_bytes()
+        if defect=='missing': path.unlink()
+        if defect=='changed': path.write_bytes(original+b' ')
+        if defect=='wrong_ack':
+            health['result']['name']='wrong.json'
+            store._bounded_reporter.poll=lambda:health
+        if defect=='bad_inner_seal':
+            doc=json.loads(original); doc['report_sha256']='0'*64
+            raw=reports._canonical(doc); path.write_bytes(raw)
+            health['result']['sha256']=hashlib.sha256(raw).hexdigest()
+            store._bounded_reporter.poll=lambda:health
+        if defect=='blocked_read':
+            import threading
+            release = threading.Event()
+            original_check = store._terminal_report_verified
+            def delayed(*args):
+                release.wait(2)
+                return original_check(*args)
+            store._terminal_report_verified = delayed
+            started = time.monotonic()
+            try: store.close_reporting(timeout_seconds=.1)
+            finally: release.set()
+            assert time.monotonic() - started < .7
+        else:
+            store.close_reporting()
+        if defect=='verified':
+            assert store.reporting_health['status']=='PUBLISHED' and path.read_bytes()==original
+        else:
+            assert store.reporting_health['status']=='DEGRADED'
+            assert store.reporting_health['reason']=='OPTIONAL_TERMINAL_REPORT_UNCONFIRMED'
+            assert 'OPTIONAL_TERMINAL_REPORT_UNCONFIRMED' in caplog.text
+        assert store.db.execute('SELECT stopped_ms FROM service_run').fetchone()==(NOW+1,)
+    finally:store.close_reporting();store.db.close()
