@@ -641,7 +641,32 @@ def test_terminal_publication_requires_parent_readback(tmp_path, caplog, defect)
         else:
             store.close_reporting()
         if defect=='verified':
-            assert store.reporting_health['status']=='PUBLISHED' and path.read_bytes()==original
+            final_status = store.reporting_health['status']
+            if sys.platform == 'win32' and final_status == 'DEGRADED':
+                # Test-only post-mortem: after the original close has returned,
+                # compare the same fixture file without changing the verdict.
+                import os
+                attrs = ('st_dev', 'st_ino', 'st_size', 'st_mtime_ns',
+                         'st_ctime_ns', 'st_birthtime_ns', 'st_nlink',
+                         'st_file_attributes', 'st_mode')
+                try:
+                    before = path.lstat()
+                    with os.fdopen(os.open(path, os.O_RDONLY | os.O_BINARY), 'rb') as fp:
+                        opened = os.fstat(fp.fileno())
+                        same_bytes = fp.read(8193) == original
+                    after = path.lstat()
+                    diagnostic = {
+                        'stats': [{key: getattr(st, key, None) for key in attrs}
+                                  for st in (before, opened, after)],
+                        'same_bytes': same_bytes,
+                        'validator_with_fresh_deadline': store._terminal_report_verified(
+                            health, time.monotonic() + 1.5),
+                    }
+                    print('ATLAS_NTFS_READBACK', json.dumps(diagnostic, sort_keys=True))
+                except Exception as exc:
+                    print('ATLAS_NTFS_READBACK_ERROR', type(exc).__name__,
+                          getattr(exc, 'errno', None), getattr(exc, 'winerror', None))
+            assert final_status=='PUBLISHED' and path.read_bytes()==original
         else:
             assert store.reporting_health['status']=='DEGRADED'
             assert store.reporting_health['reason']=='OPTIONAL_TERMINAL_REPORT_UNCONFIRMED'
