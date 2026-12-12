@@ -12,6 +12,7 @@ import logging
 import os
 import random
 import sqlite3
+import stat
 import time
 import threading
 import uuid
@@ -22,6 +23,7 @@ from urllib.parse import quote
 import websocket
 
 LOG = logging.getLogger("atlas.realtime_feed")
+_WINDOWS = os.name == "nt"
 WS_HOST = "data-stream.binance.vision"
 MAX_SYMBOLS = 64
 MAX_BACKOFF_SECONDS = 60
@@ -78,6 +80,9 @@ class Store:
         self._report_sequence = 0
         self._report_prior = None
         self._report_last_submitted_ms = None
+        self._report_terminal_observed_ms = None
+        self._report_terminal_sequence = None
+        self._report_closed = False
         self._report_root = None if bounded_report_root is None else str(bounded_report_root)
         self._report_health = {"status":"DISABLED", "reason":"NOT_REQUESTED"}
         if bounded_report_root is not None:
@@ -234,12 +239,144 @@ class Store:
         return dict(self._report_health)
 
     def close_reporting(self, timeout_seconds=1.5):
-        if self._bounded_reporter is not None:
+        reporter = self._bounded_reporter
+        if reporter is None or self._report_closed:
+            return
+        self._report_closed = True
+        deadline = time.monotonic() + max(0, min(float(timeout_seconds), 2))
+        try:
+            # Native stop is already committed. Give a healthy in-flight report
+            # a bounded chance to finish before submitting the one terminal intent.
+            # Do not queue routine snapshots, retry failed submissions, or reset
+            # the publisher. Both publications share the original shutdown budget.
+            while (self._report_terminal_observed_ms is not None
+                   and self._report_terminal_sequence is None and not self._report_blocked):
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                if reporter.poll()["status"] != "IN_FLIGHT":
+                    # The worker sets PUBLISHED shortly before its thread exits;
+                    # a submit in that window is rejected as busy (dropped += 1)
+                    # without publishing. Drain the single worker inside the same
+                    # shutdown budget before the one terminal attempt. Joining is
+                    # read-only on reporter state and never revives a dead worker.
+                    worker = getattr(reporter, "_thread", None)
+                    if worker is not None and worker.is_alive():
+                        worker.join(timeout=remaining)
+                        if worker.is_alive():
+                            break
+                    # The drain may have consumed the rest of the budget: never
+                    # start a new worker after the shutdown deadline has passed.
+                    if deadline - time.monotonic() <= 0:
+                        break
+                    sequence = self._publish_bounded(observed_ms=self._report_terminal_observed_ms, force=True)
+                    if sequence is not None:
+                        self._report_terminal_sequence = sequence
+                        break
+                time.sleep(min(0.01, max(0, deadline - time.monotonic())))
+        except Exception:
+            self._report_blocked = True
+            self._report_health = {"status":"DEGRADED", "reason":"OPTIONAL_REPORT_CLEANUP_UNCONFIRMED"}
+        finally:
             try:
-                self._bounded_reporter.close(timeout_seconds)
+                readback_reserve = 0.05 if self._report_terminal_sequence is not None else 0
+                reporter.close(max(0, deadline - time.monotonic() - readback_reserve))
+                if self._report_terminal_observed_ms is not None and not self._report_blocked:
+                    health = reporter.poll()
+                    if not self._terminal_report_readback(health, deadline):
+                        self._report_blocked = True
+                        self._report_health = health if health.get("status") == "DEGRADED" else {
+                            "status":"DEGRADED", "reason":"OPTIONAL_TERMINAL_REPORT_UNCONFIRMED"}
             except Exception:
                 self._report_blocked = True
                 self._report_health = {"status":"DEGRADED", "reason":"OPTIONAL_REPORT_CLEANUP_UNCONFIRMED"}
+            if self._report_terminal_observed_ms is not None and self._report_blocked:
+                LOG.warning("OPTIONAL_TERMINAL_REPORT_UNCONFIRMED reason=%s",
+                            self._report_health.get("reason", "UNKNOWN"))
+
+    def _terminal_report_readback(self, health, deadline):
+        # Even a tiny read can block on filesystem I/O. Keep it off the native
+        # shutdown path, with no retry, writes, or later health-state mutation.
+        result = []
+        def check():
+            result.append(self._terminal_report_verified(health, deadline))
+        if (self._report_terminal_sequence is None or health.get("status") != "PUBLISHED"
+                or time.monotonic() >= deadline):
+            return False
+        thread = threading.Thread(target=check, name="atlas-terminal-readback", daemon=True)
+        thread.start()
+        thread.join(max(0, deadline - time.monotonic()))
+        return (not thread.is_alive() and result == [True] and time.monotonic() < deadline)
+
+    def _terminal_report_verified(self, health, deadline):
+        sequence = self._report_terminal_sequence
+        if sequence is None or health.get("status") != "PUBLISHED" or time.monotonic() >= deadline:
+            return False
+        result = health.get("result", {})
+        run_id = self._report_state["run_id"]  # internally generated UUID
+        name = f"realtime-{run_id}-{sequence:06d}.json"
+        if result.get("sequence") != sequence or result.get("name") != name:
+            return False
+        try:
+            target = Path(self._report_root).absolute() / name
+            if ".." in target.parts:
+                return False
+            for parent in target.parents:
+                info = parent.lstat()
+                if not stat.S_ISDIR(info.st_mode) or getattr(info, "st_file_attributes", 0) & 1024:
+                    return False
+            def identity(st):
+                return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+            def windows_identity(st):
+                # On Windows CPython, path ctime is birthtime, but handle
+                # ctime is change time. Compare birthtime across APIs only.
+                born = getattr(st, "st_birthtime_ns", None)
+                if type(born) is not int:
+                    raise ValueError("WINDOWS_BIRTHTIME_UNAVAILABLE")
+                return (*identity(st)[:-1], born)
+            def valid(st):
+                return (stat.S_ISREG(st.st_mode) and st.st_nlink == 1
+                        and 0 < st.st_size <= 8192 and not getattr(st, "st_file_attributes", 0) & 1024)
+            expected = target.lstat()
+            if not valid(expected) or time.monotonic() >= deadline:
+                return False
+            flags = (os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+                     | getattr(os, "O_NONBLOCK", 0))
+            with os.fdopen(os.open(target, flags), "rb") as stream:
+                opened = os.fstat(stream.fileno())
+                cross_identity = windows_identity if _WINDOWS else identity
+                if not valid(opened) or cross_identity(opened) != cross_identity(expected):
+                    return False
+                raw = stream.read(8193)
+                if _WINDOWS:
+                    handle_after = os.fstat(stream.fileno())
+                    if (not valid(handle_after) or identity(opened) != identity(handle_after)
+                            or windows_identity(opened) != windows_identity(handle_after)):
+                        return False
+            path_after = target.lstat()
+            if (_WINDOWS and (not valid(path_after)
+                    or windows_identity(expected) != windows_identity(path_after)
+                    or windows_identity(handle_after) != windows_identity(path_after))):
+                return False
+            if (identity(expected) != identity(path_after) or len(raw) != expected.st_size
+                    or _sha256(raw) != result.get("sha256")):
+                return False
+            doc = json.loads(raw)
+            if type(doc) is not dict or raw != _canonical(doc):
+                return False
+            seal = doc.pop("report_sha256", None)
+            return (seal == _sha256(_canonical(doc))
+                    and doc.get("schema") == "aql.realtime.producer-bounded-report.v1"
+                    and doc.get("run_id") == run_id and type(doc.get("sequence")) is int
+                    and doc["sequence"] == sequence and doc.get("status") == "STOPPED"
+                    and doc.get("run_stopped") is True
+                    and doc.get("observation_ms") == self._report_terminal_observed_ms
+                    and type(doc.get("orders")) is int and doc["orders"] == 0
+                    and doc.get("trading_authority") == "NONE"
+                    and doc.get("operational_24h_accepted") is False
+                    and time.monotonic() < deadline)
+        except (OSError, TypeError, ValueError, RecursionError):
+            return False
 
     def _publish_bounded(self, *, observed_ms, force=False):
         if self._bounded_reporter is None or self._report_state is None or self._report_blocked:
@@ -260,9 +397,11 @@ class Store:
                 published_ms=max(observed_ms, utc_ms()), sequence=self._report_sequence,
                 prior=self._report_prior)
             if self._bounded_reporter.submit("realtime", kwargs):
+                sequence = self._report_sequence
                 self._report_sequence += 1
                 self._report_last_submitted_ms = observed_ms
                 self._report_prior = {"state":snapshot, "observed_ms":observed_ms}
+                return sequence
         except Exception:
             # Only this optional boundary is caught. Native DB/source/custody
             # validation above remains unchanged and is never reclassified.
@@ -275,9 +414,11 @@ class Store:
         with self.db:
             self.db.execute("""UPDATE service_run SET stopped_ms=?,stopped_monotonic_ms=?
                 WHERE run_id=? AND stopped_ms IS NULL""",(stopped,mono,run_id))
-        if self._report_state is not None and self._report_state["run_id"] == run_id:
+        if (self._report_state is not None and self._report_state["run_id"] == run_id
+                and self._report_terminal_observed_ms is None):
             self._report_state["run_stopped"] = True
-            self._publish_bounded(observed_ms=stopped, force=True)
+            self._report_terminal_observed_ms = stopped
+            self._report_terminal_sequence = self._publish_bounded(observed_ms=stopped, force=True)
         if self.active_run_id == run_id:
             self.active_run_id = None
 
